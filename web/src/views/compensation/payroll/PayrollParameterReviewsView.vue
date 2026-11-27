@@ -70,6 +70,9 @@ function scopeEmployeeLabel(id: string) {
   const person = selected.value?.scopeEmployees?.find(employee => employee.id === id);
   return person ? `${person.name}${person.employeeNo ? ` · ${person.employeeNo}` : ''}` : `记录不可用（${id.slice(-8)}）`;
 }
+function scopeCompanyLabel(id: string) {
+  return selected.value?.scopeCompanies?.find(company => company.id === id)?.name ?? `原公司记录（${id.slice(-8)}）`;
+}
 const time = payrollTime;
 function goToStandards() { void router.push({ path: '/payroll/standards', query: { subjectId: subjectId.value, month: month.value, tab: 'standards' } }); }
 </script>
@@ -111,9 +114,11 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
           <p v-if="selected.kind === 'standard' && selected.snapshot.performanceBase == null" class="review-path">个人绩效基数：未配置（人工金额不使用）</p>
           <template v-if="selected.snapshot.config">
             <section v-if="selected.snapshot.config.employeeScope" class="parameter-section">
-              <h4>发薪人员 · {{ selected.snapshot.config.employeeScope.employeeIds.length }}人</h4>
+              <h4>发薪归属</h4>
               <p>{{ selected.snapshot.config.employeeScope.evidenceRef }}</p>
-              <p>{{ selected.snapshot.config.employeeScope.employeeIds.map(scopeEmployeeLabel).join('、') }}</p>
+              <p v-if="selected.snapshot.config.employeeScope.affiliationCompanyIds?.length">按归属公司纳入 · {{ selected.snapshot.config.employeeScope.affiliationCompanyIds.map(scopeCompanyLabel).join('、') }}</p>
+              <p v-if="selected.snapshot.config.employeeScope.employeeIds.length">指定人员 · {{ selected.snapshot.config.employeeScope.employeeIds.map(scopeEmployeeLabel).join('、') }}</p>
+              <p v-if="selected.snapshot.config.employeeScope.excludedEmployeeIds?.length">从归属公司范围排除 · {{ selected.snapshot.config.employeeScope.excludedEmployeeIds.map(scopeEmployeeLabel).join('、') }}</p>
             </section>
             <section v-if="Object.keys(selected.snapshot.config.attendanceMappings ?? {}).length" class="parameter-section">
               <h4>钉钉假勤分类</h4><dl class="manual-amounts"><div v-for="(mapping, key) in selected.snapshot.config.attendanceMappings" :key="key"><dt>{{ key }}</dt><dd>{{ attendanceTypeLabels[mapping.type] }}{{ mapping.overtimeKind ? ` · ${{ weekday: '工作日', restday: '休息日', holiday: '节假日' }[mapping.overtimeKind]}` : '' }}</dd></div></dl>

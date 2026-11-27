@@ -11,7 +11,7 @@ import { normalizeAttendance, PayrollAttendanceInput, PayrollAttendanceResult } 
 import { normalizePayrollPolicy } from './payroll-policy';
 import { normalizeDeductionSettings } from './payroll-deduction-settings';
 import { hasHrCapability } from '@/auth/hr-capabilities';
-import { PayrollEmploymentOverlapException, PayrollPolicyWithScope, payrollScopeEmploymentDays, readFormalPayrollEmployments, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
+import { PayrollEmploymentOverlapException, PayrollPolicyWithScope, payrollScopeEmploymentDays, payrollScopeMatches, payrollScopeSources, readFormalPayrollEmployments, readPayrollScopeCandidates, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
 
 export interface PayrollAttendanceScope { employeeIds: string[]; from: string; to: string }
 export interface PayrollAttendanceSync {
@@ -27,6 +27,11 @@ type AttendancePayload = PayrollAttendanceResult & { dingtalk?: Prisma.InputJson
 const attendanceKey = (row: { employeeId: string; workDate: string }) => JSON.stringify([row.employeeId, row.workDate]);
 const orderAttendance = (a: { employeeId: string; workDate: string }, b: { employeeId: string; workDate: string }) =>
   attendanceKey(a) < attendanceKey(b) ? -1 : attendanceKey(a) > attendanceKey(b) ? 1 : 0;
+
+function candidateAffiliations(records: { contractSubjectId: string | null }[]) {
+  const ids = [...new Set(records.flatMap(row => row.contractSubjectId ?? []))].sort();
+  return ids.length ? { affiliationCompanyIds: ids } : {};
+}
 
 export const payrollJson = (value: unknown): Prisma.InputJsonValue => JSON.parse(JSON.stringify(value));
 
@@ -194,15 +199,17 @@ export class PayrollDataService {
     const records = await readPayrollScopeEmployments(this.prisma, month);
     const groups = new Map<string, typeof records>();
     for (const row of records) groups.set(row.userId, [...(groups.get(row.userId) ?? []), row]);
-    const candidates: Array<{ id: string; name: string; employeeNo: string | null; unavailableReason?: string }> = [];
+    const candidates: Array<{ id: string; name: string; employeeNo: string | null; affiliationCompanyIds?: string[]; unavailableReason?: string }> = [];
     for (const [id, employments] of groups) {
       try {
-        const employment = payrollScopeEmploymentDays(employments, month, { from, to })[0]?.employment;
-        if (employment) candidates.push({ id, name: employment.user.name, employeeNo: employment.employeeNo ?? employment.user.employeeNo });
+        const days = payrollScopeEmploymentDays(employments, month, { from, to });
+        const employment = days[0]?.employment;
+        if (employment) candidates.push({ id, name: employment.user.name, employeeNo: employment.employeeNo ?? employment.user.employeeNo,
+          ...candidateAffiliations(days.map(row => row.employment)) });
       } catch (error) {
         if (!(error instanceof PayrollEmploymentOverlapException)) throw error;
         const user = employments[0].user;
-        candidates.push({ id, name: user.name, employeeNo: user.employeeNo, unavailableReason: '任职记录冲突，请先核对员工档案' });
+        candidates.push({ id, name: user.name, employeeNo: user.employeeNo, ...candidateAffiliations(employments), unavailableReason: '任职记录冲突，请先核对员工档案' });
       }
     }
     return candidates;
@@ -210,7 +217,16 @@ export class PayrollDataService {
   private async employeeForWrite(tx: Prisma.TransactionClient, subjectId: string, employeeId: string, domain: PayrollDomain) {
     if (domain === 'formal') {
       const { policies } = await readReviewedPayrollScopePolicies(tx, subjectId);
-      if (!policies.some(row => (row.config as unknown as PayrollPolicyWithScope).employeeScope?.employeeIds.includes(employeeId))) {
+      const scopes = policies.flatMap(row => {
+        const scope = (row.config as unknown as PayrollPolicyWithScope).employeeScope;
+        return scope ? [{ rule: row, scope }] : [];
+      });
+      const companyClauses = scopes.flatMap(({ rule, scope }) => scope.affiliationCompanyIds?.length && !scope.excludedEmployeeIds?.includes(employeeId)
+        ? [{ contractSubjectId: { in: scope.affiliationCompanyIds }, ...(rule.effectiveTo ? { effectiveFrom: { lte: rule.effectiveTo } } : {}),
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: rule.effectiveFrom } }] }] : []);
+      if (!scopes.some(({ scope }) => scope.employeeIds.includes(employeeId)) && (!companyClauses.length || !await tx.employmentRecord.findFirst({
+        where: { AND: [approvedEmploymentSourceWhere, { userId: employeeId, OR: companyClauses }] }, select: { id: true },
+      }))) {
         throw new BadRequestException('正式发薪人员范围待配置，或员工尚未纳入已审范围');
       }
     }
@@ -242,10 +258,10 @@ export class PayrollDataService {
       return this.prisma.assessmentCycle.findMany({ where: { id: { in: ids } }, select, orderBy: { id: 'asc' } });
     }
     const { policies } = await readReviewedPayrollScopePolicies(this.prisma, subjectId);
-    const scopeIds = [...new Set(policies.flatMap(row => (row.config as unknown as PayrollPolicyWithScope).employeeScope?.employeeIds ?? []))];
-    if (!scopeIds.length) return [];
+    const scopeSources = payrollScopeSources(policies.flatMap(row => (row.config as unknown as PayrollPolicyWithScope).employeeScope ?? []));
+    if (!scopeSources.length) return [];
     const employments = await this.prisma.employmentRecord.findMany({ where: { AND: [approvedEmploymentSourceWhere,
-      { userId: { in: scopeIds }, employeeStatus: { in: ['active', 'probation', 'resigned'] } }] }, select: { userId: true } });
+      { ...(scopeSources.length === 1 ? scopeSources[0] : { OR: scopeSources }), employeeStatus: { in: ['active', 'probation', 'resigned'] } }] }, select: { userId: true } });
     const employeeIds = [...new Set(employments.map(row => row.userId))];
     if (!employeeIds.length) return [];
     const taskScope: Prisma.AssessmentTaskWhereInput = { isExempt: false, participantDisposition: 'active', status: { not: 'exempted' } };
@@ -417,11 +433,15 @@ export class PayrollDataService {
       if (to && to < from) throw new BadRequestException('生效结束日期不能早于开始日期');
       if (!input.config || typeof input.config !== 'object' || Array.isArray(input.config) || JSON.stringify(input.config).length > 50000) throw new BadRequestException('规则参数不正确');
       const config = normalizePayrollPolicy(input.config);
+      if (config.employeeScope?.affiliationCompanyIds?.length && !hasHrCapability(actor, 'employee_archive_edit')) {
+        throw new ForbiddenException('按归属公司配置发薪人员还需员工档案维护权限');
+      }
       for (const [month, mapping] of Object.entries(config.performance)) if (mapping.sourceKind === 'manual') {
-        const eligible = domain === 'formal'
-          ? new Set(payrollScopeEmploymentDays(await readPayrollScopeEmployments(tx, month, config.employeeScope?.employeeIds ?? []), month)
-            .filter(row => config.employeeScope?.employeeIds.includes(row.employeeId)).map(row => row.employeeId))
-          : new Set(employmentDays(await payrollEmployments(tx, input.subjectId, month), input.subjectId, month).map(row => row.employeeId));
+        const scope = config.employeeScope;
+        const eligible = domain !== 'formal'
+          ? new Set(employmentDays(await payrollEmployments(tx, input.subjectId, month), input.subjectId, month).map(row => row.employeeId))
+          : new Set(scope ? payrollScopeEmploymentDays(await readPayrollScopeCandidates(tx, month, [scope]), month,
+            scope.affiliationCompanyIds?.length ? { from, to } : undefined).filter(row => payrollScopeMatches(scope, row.employeeId, row.employment.contractSubjectId)).map(row => row.employeeId) : []);
         if (Object.keys(mapping.manualAmounts ?? {}).some(id => !eligible.has(id))) throw new BadRequestException('人工绩效人员不在本主体当月有效任职范围');
       }
       const latest = await tx.payrollPolicy.findFirst({ where: { subjectId: input.subjectId, domain }, orderBy: { version: 'desc' } });

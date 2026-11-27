@@ -15,7 +15,7 @@ import PayrollEmployeeScopeEditor from './PayrollEmployeeScopeEditor.vue';
 import PayrollAttendanceMappingsEditor from './PayrollAttendanceMappingsEditor.vue';
 import PayrollParameterComparison from './PayrollParameterComparison.vue';
 import { attendanceMappingPayload, type AttendanceMappingDraft } from './payroll-attendance-mappings';
-import { employeeScopeErrors } from './payroll-employee-scope-form';
+import { employeeScopeErrors, isInPayrollScope } from './payroll-employee-scope-form';
 import { isLocalPreview } from '@/utils/preview-mode';
 import { newPerformanceMapping, manualPerformanceErrors, performanceMappingsPayload } from './payroll-manual-performance-form';
 import { usePayrollScope } from './usePayrollScope';
@@ -28,6 +28,7 @@ const parameterStatus = (value: string) => ({ active: '已发布', draft: '草�
 const standards = ref<PayrollStandard[]>([]), rules = ref<PayrollRule[]>([]);
 const employees = ref<PayrollEmployee[]>([]), operators = ref<PayrollOperator[]>([]), cycles = ref<PayrollCycle[]>([]);
 const open = ref(false), busy = ref(false), kind = ref<'standard' | 'rule'>('standard');
+const draftMonth = ref('');
 const formError = ref('');
 const fields = reactive<Record<string, string>>({});
 const standard = ref<PayrollStandardInput>(emptyStandard());
@@ -38,7 +39,7 @@ const activeRule = computed(() => rules.value.find(row => row.status === 'active
 const historyPresentation = computed(() => history.value ? { kind: 'config' in history.value ? 'rule' as const : 'standard' as const, snapshot: { ...history.value, effectiveTo: history.value.effectiveTo ?? null }, previousParameterId: null, scopeEmployees: employees.value, manualEmployees: employees.value } : undefined);
 const rows = computed<Array<PayrollStandard | PayrollRule>>(() => tab.value === 'standards' ? standards.value : rules.value);
 const mappings = ref<Array<PayrollPerformanceMapping & { month: string }>>([]);
-const manualPeople = reactive<Record<string, { employees: PayrollEmployee[]; loading: boolean; error: string }>>({});
+const manualPeople = reactive<Record<string, { employees: PayrollScopeCandidate[]; loading: boolean; error: string }>>({});
 const scopePeople = ref<PayrollScopeCandidate[]>([]), scopeLoading = ref(false), scopeError = ref('');
 const attendanceMappings = ref<AttendanceMappingDraft[]>([]);
 const attendanceMappingErrors = computed(() => Object.fromEntries(Object.entries(fields).filter(([key]) => key.startsWith('attendanceMappings.')).map(([key, value]) => [key.slice('attendanceMappings.'.length), value])));
@@ -90,6 +91,7 @@ function edit(type: 'standard' | 'rule', row?: unknown) {
   standard.value = type === 'standard' && row ? clone(row as PayrollStandard) : emptyStandard();
   rule.value = type === 'rule' && row ? clone(row as PayrollRule) : emptyRule();
   standard.value.subjectId = subjectId.value; rule.value.subjectId = subjectId.value;
+  draftMonth.value = month.value;
   for (const value of [standard.value, rule.value]) {
     value.effectiveFrom = value.effectiveFrom.slice(0, 10);
     value.effectiveTo = value.effectiveTo?.slice(0, 10);
@@ -118,30 +120,40 @@ async function loadScopePeople() {
 }
 function updateEmployeeScope(value: NonNullable<PayrollRuleInput['config']['employeeScope']>) {
   rule.value.config.employeeScope = value;
-  delete fields['employeeScope.employeeIds']; delete fields['employeeScope.evidenceRef'];
+  for (const key of Object.keys(fields)) if (key.startsWith('employeeScope.')) delete fields[key];
 }
-const scopeErrors = computed(() => ({ employeeIds: fields['employeeScope.employeeIds'] ?? '', evidenceRef: fields['employeeScope.evidenceRef'] ?? '' }));
+const scopeErrors = computed(() => Object.fromEntries(Object.entries(fields).filter(([key]) => key.startsWith('employeeScope.'))
+  .map(([key, message]) => [key.slice('employeeScope.'.length), message])));
 function addMapping() { mappings.value.push(newPerformanceMapping(mappings.value.some(mapping => mapping.month === month.value) ? '' : month.value)); }
-function peopleKey(attributionMonth: string) { return `${subjectId.value}:${attributionMonth}`; }
+const companyScope = computed(() => !isLocalPreview && !!rule.value.config.employeeScope?.affiliationCompanyIds?.length);
+function peopleKey(attributionMonth: string) {
+  return JSON.stringify([subjectId.value, attributionMonth, companyScope.value ? [rule.value.effectiveFrom, rule.value.effectiveTo] : null]);
+}
 async function loadManualPeople(attributionMonth: string, retry = false) {
   if (!subjectId.value || !/^\d{4}-(0[1-9]|1[0-2])$/.test(attributionMonth)) return;
   const key = peopleKey(attributionMonth);
   if (!retry && manualPeople[key]) return;
-  const state = reactive({ employees: [] as PayrollEmployee[], loading: true, error: '' });
+  const state = reactive({ employees: [] as PayrollScopeCandidate[], loading: true, error: '' });
   manualPeople[key] = state;
-  try { state.employees = await payrollApi.employees(subjectId.value, attributionMonth); }
+  try {
+    state.employees = companyScope.value
+      ? await payrollApi.employeeScopeCandidates(subjectId.value, attributionMonth, { effectiveFrom: rule.value.effectiveFrom || undefined, effectiveTo: rule.value.effectiveTo || undefined })
+      : await payrollApi.employees(subjectId.value, attributionMonth);
+  }
   catch (cause) { state.error = await payrollError(cause); }
   finally { state.loading = false; }
 }
 function manualPeopleState(attributionMonth: string) {
   if (!isLocalPreview && attributionMonth === month.value && rule.value.config.employeeScope) {
-    const selected = rule.value.config.employeeScope.employeeIds;
-    return { employees: scopePeople.value.filter(person => selected.includes(person.id) && !person.unavailableReason),
+    return { employees: scopePeople.value.filter(person => isInPayrollScope(person, rule.value.config.employeeScope) && !person.unavailableReason),
       loading: scopeLoading.value || scopeLoadedFor.value !== scopeRequestKey(), error: scopeError.value };
   }
-  return manualPeople[peopleKey(attributionMonth)] ?? { employees: [], loading: true, error: '' };
+  const state = manualPeople[peopleKey(attributionMonth)];
+  if (!state) return { employees: [], loading: true, error: '' };
+  return companyScope.value ? { ...state, employees: state.employees.filter(person => !person.unavailableReason && isInPayrollScope(person, rule.value.config.employeeScope)) } : state;
 }
-watch(() => [subjectId.value, ...mappings.value.filter(mapping => mapping.sourceKind === 'manual').map(mapping => mapping.month)], () => {
+watch(() => [subjectId.value, companyScope.value, rule.value.effectiveFrom, rule.value.effectiveTo,
+  ...mappings.value.filter(mapping => mapping.sourceKind === 'manual').map(mapping => mapping.month)], () => {
   for (const mapping of mappings.value) if (mapping.sourceKind === 'manual') void loadManualPeople(mapping.month);
 });
 function mappingErrors(index: number) {
@@ -162,6 +174,10 @@ function removeMapping(index: number) {
 async function save() {
   Object.keys(fields).forEach(key => delete fields[key]); formError.value = '';
   const value = kind.value === 'standard' ? standard.value : rule.value;
+  if (value.subjectId !== subjectId.value || draftMonth.value !== month.value) {
+    formError.value = '发薪公司或归属月已切换，请关闭草稿并在目标月份重新打开';
+    return;
+  }
   if (!value.effectiveFrom) fields.effectiveFrom = '请选择生效日期';
   if (value.effectiveTo && value.effectiveTo < value.effectiveFrom) fields.effectiveTo = '结束日期不能早于生效日期';
   if (kind.value === 'standard') {
@@ -304,7 +320,8 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <el-form-item label="确认依据" :error="fields.evidence"><el-input v-model="standard.evidence" type="textarea" :rows="3" maxlength="500" /></el-form-item>
           </template>
           <template v-else>
-            <PayrollEmployeeScopeEditor v-if="!isLocalPreview" :model-value="rule.config.employeeScope" :employees="scopePeople" :loading="scopeLoading" :load-error="scopeError" :errors="scopeErrors" @retry="loadScopePeople" @update:model-value="updateEmployeeScope" />
+            <PayrollEmployeeScopeEditor v-if="!isLocalPreview" :model-value="rule.config.employeeScope" :employees="scopePeople" :loading="scopeLoading" :load-error="scopeError" :errors="scopeErrors"
+              :payer-name="subjects.find(item => item.id === rule.subjectId)?.name" :month="draftMonth" @retry="loadScopePeople" @update:model-value="updateEmployeeScope" />
             <h3>计薪参数</h3>
             <el-form-item label="固定工资折算"><el-select v-model="rule.config.fixedSalaryBasis"><el-option label="按当月应出勤工作日" value="monthly_workdays" /></el-select></el-form-item>
             <PayrollWorkCalendarEditor v-if="rule.config.fixedSalaryBasis === 'monthly_workdays'" v-model="rule.config.workCalendars![month]" :month="month" :error="fields.calendar" @update:model-value="fields.calendar = ''" />

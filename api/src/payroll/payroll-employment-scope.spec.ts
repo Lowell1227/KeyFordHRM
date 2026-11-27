@@ -73,4 +73,53 @@ describe('explicit reviewed formal payer scope', () => {
     const s = fixture(); s.state.releases = [];
     await expect(assertFormalPayrollScopeAvailable(s.tx, policy('candidate', otherSubject), null)).resolves.toBeUndefined();
   });
+  it('assigns employees by approved affiliation for the effective days, including new arrivals', async () => {
+    const s = fixture(), companyA = randomUUID(), companyB = randomUUID();
+    s.state.policies[0].config.employeeScope = { employeeIds: [], affiliationCompanyIds: [companyA, companyB], evidenceRef: 'Group payroll' };
+    s.state.releases[0] = approved(s.state.policies[0]);
+    Object.assign(s.state.employments[0], { contractSubjectId: companyA });
+    s.state.employments.push({ ...s.state.employments[0], id: 'new-arrival', userId: otherEmployee, contractSubjectId: companyB,
+      effectiveFrom: date('2026-12-03'), entryDate: date('2026-12-03'), effectiveTo: null, leaveDate: null });
+    expect((await readFormalPayrollAssignments(s.tx, subject, '2026-11')).get(employee)).toHaveLength(7);
+    expect((await readFormalPayrollAssignments(s.tx, subject, '2026-12')).get(otherEmployee)).toHaveLength(29);
+  });
+  it('rejects overlapping defaults and allows an explicit second payer for an employee excluded by the default', async () => {
+    const s = fixture(), company = randomUUID();
+    s.state.policies[0].config.employeeScope = { employeeIds: [], affiliationCompanyIds: [company], evidenceRef: 'Default' };
+    s.state.releases[0] = approved(s.state.policies[0]);
+    Object.assign(s.state.employments[0], { contractSubjectId: company });
+    const duplicate = policy('duplicate', otherSubject, []);
+    duplicate.config.employeeScope.affiliationCompanyIds = [company];
+    await expect(assertFormalPayrollScopeAvailable(s.tx, duplicate, null)).rejects.toThrow(ConflictException);
+    await expect(assertFormalPayrollScopeAvailable(s.tx, policy('split', otherSubject), null)).rejects.toThrow(ConflictException);
+    s.state.policies[0].config.employeeScope.excludedEmployeeIds = [employee];
+    s.state.releases[0] = approved(s.state.policies[0]);
+    const split = policy('split', otherSubject);
+    await expect(assertFormalPayrollScopeAvailable(s.tx, split, null)).resolves.toBeUndefined();
+    s.state.policies.push(split); s.state.releases.push(approved(split));
+    expect(await readFormalPayrollEmployments(s.tx, subject, '2026-11')).toHaveLength(0);
+    expect(await readFormalPayrollEmployments(s.tx, otherSubject, '2026-11')).toHaveLength(1);
+  });
+  it('blocks a duplicate assignment introduced by a later employment transfer', async () => {
+    const s = fixture(), company = randomUUID(), mapped = policy('mapped', otherSubject, []);
+    mapped.config.employeeScope.affiliationCompanyIds = [company];
+    s.state.policies.push(mapped); s.state.releases.push(approved(mapped));
+    expect(await readFormalPayrollEmployments(s.tx, subject, '2026-11')).toHaveLength(1);
+    Object.assign(s.state.employments[0], { contractSubjectId: company });
+    await expect(readFormalPayrollEmployments(s.tx, subject, '2026-11')).rejects.toThrow(ConflictException);
+    await expect(readFormalPayrollEmployments(s.tx, otherSubject, '2026-11')).rejects.toThrow(ConflictException);
+  });
+  it('lets two company rules split the month cleanly when an employee changes affiliation', async () => {
+    const s = fixture(), companyA = randomUUID(), companyB = randomUUID();
+    s.state.policies[0].config.employeeScope = { employeeIds: [], affiliationCompanyIds: [companyA], evidenceRef: 'First' };
+    s.state.releases[0] = approved(s.state.policies[0]);
+    const second = policy('second', otherSubject, []);
+    second.config.employeeScope.affiliationCompanyIds = [companyB];
+    await expect(assertFormalPayrollScopeAvailable(s.tx, second, null)).resolves.toBeUndefined();
+    s.state.policies.push(second); s.state.releases.push(approved(second));
+    Object.assign(s.state.employments[0], { contractSubjectId: companyA, effectiveTo: date('2026-11-14') });
+    s.state.employments.push({ ...s.state.employments[0], id: 'transfer', contractSubjectId: companyB, effectiveFrom: date('2026-11-15'), effectiveTo: null });
+    expect((await readFormalPayrollAssignments(s.tx, subject, '2026-11')).get(employee)).toEqual(['2026-11-12', '2026-11-13', '2026-11-14']);
+    expect((await readFormalPayrollAssignments(s.tx, otherSubject, '2026-11')).get(employee)).toEqual(['2026-11-15', '2026-11-16', '2026-11-17', '2026-11-18']);
+  });
 });

@@ -2,13 +2,13 @@
 import { computed } from 'vue';
 import type { PayrollParameterRelease } from '@/types/payroll.types';
 import { parameterChanges, payrollTracePerson } from './payroll-workflow-presentation';
-const props = defineProps<{ release: Pick<PayrollParameterRelease, 'kind' | 'snapshot' | 'previousParameterId' | 'previousSnapshot' | 'comparisonUnavailable' | 'scopeEmployees' | 'manualEmployees'>; currentOnly?: boolean }>();
+const props = defineProps<{ release: Pick<PayrollParameterRelease, 'kind' | 'snapshot' | 'previousParameterId' | 'previousSnapshot' | 'comparisonUnavailable' | 'scopeEmployees' | 'scopeCompanies' | 'manualEmployees'>; currentOnly?: boolean }>();
 const people = computed(() => [...(props.release.scopeEmployees ?? []), ...(props.release.manualEmployees ?? [])]);
 const rows = computed(() => {
   const changes = parameterChanges(props.release, id => {
     const person = people.value.find(person => person.id === id);
     return person ? `${person.name}${person.employeeNo ? ` · ${person.employeeNo}` : ''}` : payrollTracePerson(id);
-  });
+  }, id => props.release.scopeCompanies?.find(company => company.id === id)?.name ?? `公司待核（${id.slice(-8)}）`);
   return props.currentOnly ? changes.filter(row => !['发薪人员 · 新增', '发薪人员 · 移除'].includes(row.label)) : changes;
 });
 </script>

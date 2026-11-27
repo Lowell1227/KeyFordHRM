@@ -6,7 +6,7 @@ const { resolve } = require('node:path');
 // Standalone, after preview build: node api/test/payroll/payroll-formal-entry.integration.cjs
 // Formal service context, fictional run-owned records, existing isolated PostgreSQL only.
 // PAYROLL_VERIFY_CONTAINER may select only the shared preview or the task-owned verification API.
-async function inPreview(guardsOnly, sourceHashes) {
+async function inPreview(guardsOnly, sourceHashes, companyScope) {
   require('./prisma/preview-guard.cjs').assertPreviewEnvironment(process.env);
   require('tsconfig-paths').register({ baseUrl: process.cwd(), paths: { '@/*': ['dist/src/*'] } });
   const assert = require('node:assert/strict');
@@ -442,7 +442,8 @@ async function inPreview(guardsOnly, sourceHashes) {
     await check('formal_scope_requires_review_not_contract_inference', async () => {
       assert.deepEqual(await s.data.employees(contractSubjectId, month, actor('hr')), []);
       assert.deepEqual(await s.data.employees(subjectId, month, actor('hr')), []);
-      ruleConfig = { employeeScope: { employeeIds: [users.employee], evidenceRef: `${prefix}:fictional-payer-assignment` },
+      ruleConfig = { employeeScope: { ...(companyScope ? { employeeIds: [], affiliationCompanyIds: [contractSubjectId] }
+        : { employeeIds: [users.employee] }), evidenceRef: `${prefix}:fictional-payer-assignment` },
         fixedSalaryBasis: 'monthly_workdays', workCalendars: { [month]: { sourceVersion: `${prefix}:calendar-v1`,
           evidenceRef: 'fictional calendar, not a statutory calendar', days: days.map((workDate, index) => ({ workDate, units: index < 20 ? '1' : '0' })) } },
         rounding: 'item_half_up', cutoverMonth: month, monthlyUnits: {}, normalHourly: null, paidHourly: {}, overtime: {},
@@ -459,6 +460,7 @@ async function inPreview(guardsOnly, sourceHashes) {
       assert.deepEqual(await s.data.employees(contractSubjectId, month, actor('hr')), []);
       const assigned = await s.releases.list(subjectId, actor('manager'));
       assert.ok(assigned.some(row => row.id === release.id));
+      if (companyScope) assert.deepEqual(assigned.find(row => row.id === release.id).scopeCompanies.map(company => company.id), [contractSubjectId]);
       await assert.rejects(() => s.data.employees(subjectId, month, actor('manager')), status(403));
       const overlap = await saveRule(ruleConfig, otherSubjectId);
       const pending = await s.releases.submit('rule', overlap.id, overlap.version, actor('hr'));
@@ -806,8 +808,8 @@ async function inPreview(guardsOnly, sourceHashes) {
 function launch() {
   const emit = (name, count) => process.stdout.write(JSON.stringify({ case: name, count }) + '\n');
   try {
-    const args = process.argv.slice(2), guardsOnly = args.length === 1 && args[0] === '--guards-only';
-    if (args.length && !guardsOnly) throw new Error();
+    const args = process.argv.slice(2), guardsOnly = args[0] === '--guards-only', companyScope = args[0] === '--company-scope';
+    if (args.length > 1 || args.length === 1 && !guardsOnly && !companyScope) throw new Error();
     const containerName = process.env.PAYROLL_VERIFY_CONTAINER ?? 'hrm-api-1';
     const allowed = {
       'hrm-api-1': { project: 'hrm', service: 'api' },
@@ -826,11 +828,13 @@ function launch() {
     if (container.name !== `/${containerName}` || container.project !== expected.project || container.service !== expected.service || !container.running || container.cwd !== '/app') throw new Error();
     const normalize = value => value.replace(/\\/g, '/').replace(/\/$/, '').toLowerCase();
     const mount = container.mounts.find(row => row.Destination === '/app');
-    if (!mount || normalize(mount.Source) !== normalize(api)) {
+    const paths = [api];
+    if (process.platform === 'win32') paths.push(`/run/desktop/mnt/host/${api[0]}${api.slice(2)}`);
+    if (!mount || !paths.map(normalize).includes(normalize(mount.Source))) {
       emit('preview_source_mount_mismatch', 0); process.exitCode = 1; return;
     }
     const execution = spawnSync('docker', ['exec', '-i', '-w', '/app', containerName, 'node'], {
-      input: `(${inPreview.toString()})(${guardsOnly},${JSON.stringify(sourceHashes)}).catch(() => {process.stdout.write(JSON.stringify({case:'guarded_runner_failed',count:0})+'\\n');process.exitCode=1;});`,
+      input: `(${inPreview.toString()})(${guardsOnly},${JSON.stringify(sourceHashes)},${companyScope}).catch(() => {process.stdout.write(JSON.stringify({case:'guarded_runner_failed',count:0})+'\\n');process.exitCode=1;});`,
       encoding: 'utf8', timeout: 300000, maxBuffer: 1024 * 1024,
     });
     let messages = 0;

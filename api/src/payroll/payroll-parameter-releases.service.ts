@@ -136,18 +136,27 @@ export class PayrollParameterReleasesService {
       const manualIds = (row: { kind: string; snapshot: unknown }) => row.kind === 'rule' ? Object.values(
         (row.snapshot as unknown as { config?: PayrollPolicyConfig })?.config?.performance ?? {},
       ).flatMap(mapping => mapping.sourceKind === 'manual' ? Object.keys(mapping.manualAmounts ?? {}) : []) : [];
-      const scopeIds = (row: { kind: string; snapshot: unknown }) => row.kind === 'rule'
-        ? (row.snapshot as unknown as { config?: PayrollPolicyConfig })?.config?.employeeScope?.employeeIds ?? [] : [];
+      const scope = (row: { kind: string; snapshot: unknown }) => row.kind === 'rule'
+        ? (row.snapshot as { config?: PayrollPolicyConfig })?.config?.employeeScope : undefined;
+      const scopeIds = (row: { kind: string; snapshot: unknown }) => {
+        const value = scope(row);
+        return [...(value?.employeeIds ?? []), ...(value?.excludedEmployeeIds ?? [])];
+      };
       const priorRow = (row: typeof rows[number]) => ({ kind: row.kind, snapshot: prior.get(row.id) });
       const ids = [...new Set(rows.flatMap(row => [...manualIds(row), ...scopeIds(row), ...manualIds(priorRow(row)), ...scopeIds(priorRow(row))]))].sort();
       const employees = ids.length ? await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, employeeNo: true } }) : [];
+      const rowCompanies = (row: typeof rows[number]) => [...(scope(row)?.affiliationCompanyIds ?? []), ...(scope(priorRow(row))?.affiliationCompanyIds ?? [])];
+      const companyIds = [...new Set(rows.flatMap(rowCompanies))];
+      const companies = companyIds.length ? await tx.contractSubject.findMany({ where: { id: { in: companyIds } }, select: { id: true, name: true } }) : [];
       return rows.map(row => {
         const visible = new Set([...manualIds(row), ...manualIds(priorRow(row))]);
-        const scope = new Set([...scopeIds(row), ...scopeIds(priorRow(row))]);
+        const people = new Set([...scopeIds(row), ...scopeIds(priorRow(row))]);
+        const companySet = new Set(rowCompanies(row));
         return { ...row, ...(prior.has(row.id) ? { previousSnapshot: prior.get(row.id) }
           : row.previousParameterId ? { comparisonUnavailable: '前版依据已变化或不可用，请先核查，不能按零值比较' } : {}),
           ...(visible.size ? { manualEmployees: employees.filter(person => visible.has(person.id)) } : {}),
-          ...(scope.size ? { scopeEmployees: employees.filter(person => scope.has(person.id)) } : {}) };
+          ...(people.size ? { scopeEmployees: employees.filter(person => people.has(person.id)) } : {}),
+          ...(companySet.size ? { scopeCompanies: companies.filter(company => companySet.has(company.id)) } : {}) };
       });
     });
   }

@@ -6,8 +6,9 @@ export type PayrollDomain = 'validation' | 'formal';
 export type PayrollPurpose = 'trial' | 'reconciliation' | PayrollDomain;
 export const PAYROLL_ITEM_CODES = ['fixed', 'absence', 'overtime', 'performance', 'adjustment'] as const;
 export type PayrollItemCode = typeof PAYROLL_ITEM_CODES[number];
+export type PayrollEmployeeScope = { employeeIds: string[]; evidenceRef: string; affiliationCompanyIds?: string[]; excludedEmployeeIds?: string[] };
 export interface PayrollPolicyConfig {
-  employeeScope?: { employeeIds: string[]; evidenceRef: string };
+  employeeScope?: PayrollEmployeeScope;
   attendanceMappings?: Record<string, { type: 'paid_leave' | 'unpaid_leave' | 'sick_leave' | 'business_trip' | 'outing' | 'makeup' | 'overtime'; overtimeKind?: PayrollOvertimeKind }>;
   fixedSalaryBasis?: 'monthly_workdays' | null;
   workCalendars?: Record<string, PayrollWorkCalendar>;

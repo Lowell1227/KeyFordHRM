@@ -188,7 +188,7 @@ describe('PayrollDataService focused regressions', () => {
     await expect(s.service.employeeScopeCandidates(other, month, hr)).rejects.toThrow(ForbiddenException);
     s.state.employments[0].contractSubjectId = other;
     const result = await s.service.employeeScopeCandidates(subject, month, hr);
-    expect(result).toHaveLength(2); expect(result[0]).toEqual({ id: 'employee-a', name: 'employee-a', employeeNo: 'employee-a' });
+    expect(result).toHaveLength(2); expect(result[0]).toEqual({ id: 'employee-a', name: 'employee-a', employeeNo: 'employee-a', affiliationCompanyIds: [other] });
     expect(JSON.stringify(result)).not.toContain('privateWage');
   });
   it('uses reviewed formal assignments for employee lists even when contract subjects differ', async () => {
@@ -206,7 +206,7 @@ describe('PayrollDataService focused regressions', () => {
     const result = await s.service.employeeScopeCandidates(subject, month, hr);
     expect(result).toHaveLength(2);
     expect(result.find(row => row.id === 'employee-a')).toMatchObject({ unavailableReason: '任职记录冲突，请先核对员工档案' });
-    expect(result.find(row => row.id === 'employee-b')).toEqual({ id: 'employee-b', name: 'employee-b', employeeNo: 'employee-b' });
+    expect(result.find(row => row.id === 'employee-b')).toEqual({ id: 'employee-b', name: 'employee-b', employeeNo: 'employee-b', affiliationCompanyIds: [subject] });
     expect(s.state).toEqual(before); expect(JSON.stringify(result)).not.toContain('privateWage');
   });
   it('does not turn an unexpected candidate database failure into an empty or partial success', async () => {

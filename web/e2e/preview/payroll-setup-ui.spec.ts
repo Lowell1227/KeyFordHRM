@@ -160,3 +160,32 @@ test('candidate dates isolate conflicts; selected conflicts remain removable and
     expect(writes).toEqual([]); expect(errors).toEqual([]);
   } finally { await zeroState(fixture.subjectId); await context.close(); }
 });
+
+test('affiliation uses the company directory and individual exclusions update the monthly scope', async ({ browser }, info) => {
+  const fixture = await control('create'), { context, page, writes, errors } = await ownedPage(browser, info.project.use);
+  try {
+    await login(page, fixture, 'hr', `/payroll/standards?subjectId=${fixture.subjectId}&month=2026-10&tab=rules`);
+    await page.getByRole('button', { name: '新增规则', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
+    const companyField = drawer.locator('.el-form-item').filter({ hasText: '纳入的归属公司' });
+    await expect(drawer.getByText(`发薪公司 ${fixture.subjectName} · 工资归属月 2026-10`)).toBeVisible();
+    const companies = drawer.getByRole('combobox', { name: '纳入的归属公司', exact: true });
+    await companyField.locator('.el-select__wrapper').click();
+    await companies.fill(fixture.prefix);
+    await page.getByRole('option', { name: fixture.subjectName, exact: true }).click();
+    await expect(drawer.getByRole('status').filter({ hasText: '本月预计纳入 1 人' })).toBeVisible();
+    await expect(drawer).toContainText('任职记录冲突');
+    await drawer.getByRole('heading', { name: '发薪人员', exact: true }).click();
+    const exclusionField = drawer.locator('.el-form-item').filter({ hasText: '从归属公司范围排除' });
+    const people = drawer.getByRole('combobox', { name: '从归属公司范围排除', exact: true });
+    await exclusionField.locator('.el-select__wrapper').click();
+    await people.fill(fixture.prefix);
+    await page.getByRole('option').filter({ hasText: fixture.employeeName }).click();
+    await expect(drawer.getByRole('status').filter({ hasText: '本月预计纳入 0 人' })).toBeVisible();
+    await drawer.getByRole('heading', { name: '发薪人员', exact: true }).click();
+    await expect(people).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByRole('option').filter({ hasText: fixture.employeeName })).toBeHidden();
+    await screenshot(page, info.project.name, 'company-scope');
+    expect(writes).toEqual([]); expect(errors).toEqual([]);
+  } finally { await zeroState(fixture.subjectId); await context.close(); }
+});

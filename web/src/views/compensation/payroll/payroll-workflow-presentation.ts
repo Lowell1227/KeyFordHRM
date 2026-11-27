@@ -12,7 +12,8 @@ const hourlyLabels: Record<string, string> = { unpaid_leave: '事假', sick_leav
 const overtimeLabels: Record<string, string> = { hourlyBase: '小时基数', weekday: '工作日倍率', restday: '休息日倍率', holiday: '节假日倍率' };
 export const payrollTracePerson = (id: string) => `人员待核（${id.slice(-8)}）`;
 
-export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' | 'snapshot' | 'previousParameterId' | 'previousSnapshot'>, person: (id: string) => string = payrollTracePerson): PayrollChangeRow[] {
+export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' | 'snapshot' | 'previousParameterId' | 'previousSnapshot'>,
+  person: (id: string) => string = payrollTracePerson, company: (id: string) => string = id => `公司待核（${id.slice(-8)}）`): PayrollChangeRow[] {
   const before = object(release.previousSnapshot), after = object(release.snapshot);
   const missing = release.previousParameterId ? '原值未提供' : '首次配置';
   const rows: PayrollChangeRow[] = [];
@@ -34,6 +35,13 @@ export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' |
     const oldIds = list(oldScope.employeeIds).map(String), nextIds = list(nextScope.employeeIds).map(String);
     const names = (ids: string[]) => ids.length ? ids.map(person).join('、') : '无';
     add('发薪人员', names(oldIds), names(nextIds));
+    const companies = (value: unknown) => list(value).map(id => company(String(id))).join('、') || '无';
+    if (list(oldScope.affiliationCompanyIds).length || list(nextScope.affiliationCompanyIds).length) {
+      add('按归属公司纳入', companies(oldScope.affiliationCompanyIds), companies(nextScope.affiliationCompanyIds));
+    }
+    if (list(oldScope.excludedEmployeeIds).length || list(nextScope.excludedEmployeeIds).length) {
+      add('从归属公司范围排除', names(list(oldScope.excludedEmployeeIds).map(String)), names(list(nextScope.excludedEmployeeIds).map(String)));
+    }
     add('发薪范围依据', oldScope.evidenceRef, nextScope.evidenceRef);
     if (release.previousSnapshot || !release.previousParameterId) {
       const added = nextIds.filter(id => !oldIds.includes(id)), removed = oldIds.filter(id => !nextIds.includes(id));

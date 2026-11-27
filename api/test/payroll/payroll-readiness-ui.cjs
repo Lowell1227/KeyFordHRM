@@ -84,6 +84,8 @@ async function serve() {
   let gatewayCalls = 0;
   const setupControllers = [], setupProviders = [];
   if (setupOnly) {
+    setupControllers.push(load('contract-subjects/contract-subjects.controller', 'ContractSubjectsController'));
+    setupProviders.push(load('contract-subjects/contract-subjects.service', 'ContractSubjectsService'));
     const SyncController = load('payroll/payroll-attendance-sync.controller', 'PayrollAttendanceSyncController');
     const SyncService = load('payroll/payroll-attendance-sync.service', 'PayrollAttendanceSyncService');
     const Gateway = load('dingtalk/dingtalk-attendance.service', 'DingtalkAttendanceService');
@@ -191,7 +193,7 @@ async function serve() {
       await services.grants.save({ subjectId, userId: users[role], capabilities, expectedUpdatedAt: null, reason: `${prefix}:fictional-setup` }, actor('admin'));
     }
     assert.ok(Object.values(await emptySetupState(subjectId)).every(count => count === 0));
-    return { subjectId, prefix, month: fixture.month, employeeId: users.employee, employeeName: `${prefix}_employee_fictional`, conflictId: users.conflict,
+    return { subjectId, subjectName: `${prefix}_subject_fictional`, prefix, month: fixture.month, employeeId: users.employee, employeeName: `${prefix}_employee_fictional`, conflictId: users.conflict,
       conflictName: `${prefix}_conflict_fictional`, credentials: Object.fromEntries(['hr', 'reviewer', 'approver'].map(role => [role, { employeeNo: `${prefix}_${role}`, password }])) };
   }
   async function createFixture() {
@@ -422,6 +424,7 @@ async function run() {
     if (process.argv.includes('--desktop-only')) args.push('--project=desktop');
     if (process.argv.includes('--mobile-only')) args.push('--project=mobile');
     if (process.argv.includes('--candidates-only')) args.push('--grep', 'candidate dates isolate conflicts');
+    if (process.argv.includes('--company-scope-only')) args.push('--grep', 'affiliation uses the company directory');
     test = spawn(process.execPath, args, { cwd: webRoot,
       env: { ...process.env, HRM_READINESS_UI_RUN: controlToken, HRM_READINESS_UI_COLD: process.argv.includes('--cold') ? '1' : '0', HRM_PAYROLL_SETUP_UI: setupOnly ? '1' : '0' }, stdio: 'inherit' });
     const code = await new Promise(resolve => test.once('exit', resolve));

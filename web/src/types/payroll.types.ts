@@ -2,7 +2,7 @@ export type PayrollCapability = 'attendance_edit' | 'attendance_seal' | 'payroll
 export interface PayrollSubject { id: string; name: string; capabilities: string[] }
 export interface PayrollAccess { enabled: boolean; subjects: PayrollSubject[] }
 export interface PayrollEmployee { id: string; name: string; employeeNo: string }
-export interface PayrollScopeCandidate extends PayrollEmployee { unavailableReason?: string }
+export interface PayrollScopeCandidate extends PayrollEmployee { affiliationCompanyIds?: string[]; unavailableReason?: string }
 export interface PayrollOperator { id: string; name: string; capabilities: string[] }
 export interface PayrollCycle { id: string; name: string; type?: string; startDate?: string; endDate?: string }
 export interface AttendanceIssue { employeeId?: string; workDate?: string; code: string; message: string }
@@ -21,7 +21,7 @@ export interface PayrollStandard extends PayrollStandardInput { id: string; vers
 export interface PayrollPerformanceMapping { cycleIds: string[]; coefficients: Partial<Record<'A' | 'B' | 'C' | 'D', string>>; sourceKind?: 'manual' | 'official' | 'fictional' | null; manualAmounts?: Record<string, string>; coefficientVersion?: string | null; evidenceRef?: string | null }
 export interface PayrollWorkCalendar { sourceVersion: string; evidenceRef: string; days: Array<{ workDate: string; units: string }> }
 export interface PayrollRuleConfig {
-  employeeScope?: { employeeIds: string[]; evidenceRef: string };
+  employeeScope?: { employeeIds: string[]; evidenceRef: string; affiliationCompanyIds?: string[]; excludedEmployeeIds?: string[] };
   attendanceMappings?: Record<string, { type: 'paid_leave' | 'unpaid_leave' | 'sick_leave' | 'business_trip' | 'outing' | 'makeup' | 'overtime'; overtimeKind?: 'weekday' | 'restday' | 'holiday' }>;
   fixedSalaryBasis?: 'monthly_workdays' | null;
   workCalendars?: Record<string, PayrollWorkCalendar>;
@@ -62,6 +62,7 @@ export interface PayrollParameterRelease {
   deduction?: { employee: { name: string; employeeNo: string | null } } | null;
   manualEmployees?: Array<{ id: string; name: string; employeeNo: string | null }>;
   scopeEmployees?: Array<{ id: string; name: string; employeeNo: string | null }>;
+  scopeCompanies?: Array<{ id: string; name: string }>;
   snapshot: { effectiveFrom: string; effectiveTo: string | null; fixedMonthly?: string | null; performanceBase?: string | null;
     performanceMode?: string | null; evidence?: string; config?: PayrollRuleConfig; payDate?: string; settings?: PayrollDeductionSettings };
   previousSnapshot?: PayrollParameterRelease['snapshot'];
