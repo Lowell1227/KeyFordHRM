@@ -1,6 +1,8 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { PayrollAccessService } from './payroll-access.service';
-import { payrollReadinessRequestHash } from './dto/payroll-readiness.dto';
+import { parsePayrollReadinessRecord, payrollReadinessRequestHash } from './dto/payroll-readiness.dto';
+import { compareHistoricalRows } from './payroll-reconciliation';
+import { netSnapshotHash } from './payroll-net';
 
 describe('live payroll access', () => {
   function fixture(values: Record<string, string> = { PAYROLL_ENABLED: 'true', HRM_PREVIEW: 'true' }) {
@@ -87,16 +89,31 @@ describe('formal payroll first-month acceptance', () => {
   const pending = { ready: false, reason: '正式发薪待首月签收' };
   const receipt = () => ({ subjectId, state: 'approved', firstMonth: '2026-11',
     reference: 'Fictional first-month acceptance', approvedAt: '2020-01-01T08:00:00+08:00', approvedById: signerId, requestId });
+  function netSnapshot(): any {
+    const body = { schema: 1, subjectId, domain: 'formal', payDate: '2026-11-10',
+      rows: [{ employeeId: '99999999-9999-4999-8999-999999999999', employeeName: 'Fictional person', employeeNo: 'F01',
+        result: { status: 'ready', issues: [], gross: '100.00', socialInsurance: '10.00', housingFund: '5.00', incomeTax: '2.00', net: '83.00',
+          evidence: { parameter: {} } }, ledger: {} }],
+      totals: { gross: '100.00', socialInsurance: '10.00', housingFund: '5.00', incomeTax: '2.00', net: '83.00' } };
+    return { ...body, sourceHash: netSnapshotHash(body) };
+  }
   function approvedRequest(): any {
     const reviewer = '55555555-5555-4555-8555-555555555555', submitter = '66666666-6666-4666-8666-666666666666';
-    const row: any = { schema: 1, id: requestId, subjectId, batchId: '77777777-7777-4777-8777-777777777777',
+    const row: any = { schema: 2, id: requestId, subjectId, batchId: '77777777-7777-4777-8777-777777777777',
       versionId: '88888888-8888-4888-8888-888888888888', calculationVersion: 1, version: 3, batchVersion: 4,
-      month: '2026-10', firstMonth: '2026-11', sourceHash: 'a'.repeat(64), netHash: 'b'.repeat(64),
+      month: '2026-10', firstMonth: '2026-11', sourceHash: 'a'.repeat(64), netHash: netSnapshotHash(netSnapshot()),
       reference: receipt().reference, status: 'approved', approvalStep: 2, approvalPath: [reviewer, signerId], reviewerCount: 1,
       submittedById: submitter, submittedAt: '2019-12-30T00:00:00Z', approvedAt: receipt().approvedAt,
       closedAt: null, closedById: null, closeNote: null,
       decisions: [{ step: 0, actorId: reviewer, decision: 'approve', note: '', decidedAt: '2019-12-31T00:00:00Z' },
         { step: 1, actorId: signerId, decision: 'approve', note: '', decidedAt: receipt().approvedAt }] };
+    const comparison = { schema: 1, subjectId, batchId: row.batchId, month: row.month, batchVersion: row.batchVersion,
+      versionId: row.versionId, calculationVersion: row.calculationVersion, sourceHash: row.sourceHash, netHash: row.netHash,
+      revision: 1, requestId: otherSubject, savedById: submitter, savedAt: '2019-12-29T00:00:00Z', reason: 'Fictional finance check', requestHash: 'c'.repeat(64),
+      rows: compareHistoricalRows(netSnapshot(), [{ employeeId: netSnapshot().rows[0].employeeId,
+        payments: [{ paidOn: '2026-11-10', amount: '83.00', reference: 'F-PAY' }], socialInsurance: '10.00', housingFund: '5.00', incomeTax: '2.00',
+        deductionReference: 'F-DEDUCTION', differenceReason: '', differenceReference: '' }]) };
+    row.comparison = { ...comparison, hash: netSnapshotHash(comparison) };
     row.requestHash = payrollReadinessRequestHash(row);
     return row;
   }
@@ -107,6 +124,8 @@ describe('formal payroll first-month acceptance', () => {
       $transaction: jest.fn(),
       $queryRaw: jest.fn(),
       systemConfig: { findUnique: jest.fn(async ({ where }: any) => ({ value: where.key === `payroll_readiness_request:${requestId}` ? accepted : receipt() })) },
+      payrollVersion: { findUnique: jest.fn(async () => ({ id: accepted.versionId, batchId: accepted.batchId,
+        version: accepted.calculationVersion, status: 'calculated', voidedAt: null, sourceHash: accepted.sourceHash, netSnapshot: netSnapshot() })) },
       user: { findFirst: jest.fn().mockResolvedValue({ id: signerId }) },
       payrollGrant: { findMany: jest.fn().mockResolvedValue([
         { userId: actor.id, subjectId, capabilities: ['payroll_view'], revokedAt: null },
@@ -123,6 +142,30 @@ describe('formal payroll first-month acceptance', () => {
     expect(prisma.systemConfig.findUnique).toHaveBeenCalledWith({ where: { key: `payroll_formal_readiness:${subjectId}` }, select: { value: true } });
     expect(prisma.user.findFirst).toHaveBeenCalledWith({ where: { id: signerId }, select: { id: true } });
     expect(config.get.mock.calls.every(([key]) => ['PAYROLL_ENABLED', 'PAYROLL_FORMAL_ENABLED', 'HRM_PREVIEW'].includes(key))).toBe(true);
+  });
+  it('retains readable legacy history but refuses to authorize new formal payroll from schema1', async () => {
+    const { service, prisma, accepted } = fixture();
+    delete accepted.comparison; accepted.schema = 1; accepted.requestHash = payrollReadinessRequestHash(accepted);
+    expect(parsePayrollReadinessRecord(accepted, requestId).status).toBe('approved');
+    await expect(service.assertFormalPayrollReady(prisma, subjectId, '2026-11')).rejects.toThrow(ConflictException);
+    expect(await service.readiness(subjectId, actor)).toEqual(pending);
+  });
+  it.each(['absent', 'empty', 'missing', 'unexplained', 'false-matched', 'hash', 'foreign', 'wrong-version'])('refuses schema2 without complete authentic actual comparison (%s)', async fault => {
+    const { service, prisma, accepted } = fixture();
+    const c = accepted.comparison;
+    if (fault === 'absent') delete accepted.comparison;
+    if (fault === 'empty') c.rows = [];
+    if (fault === 'missing') { c.rows[0].payments = null; c.rows[0].actualNet = null; c.rows[0].status = 'missing'; c.rows[0].missing = ['net']; }
+    if (fault === 'unexplained') { c.rows[0].payments[0].amount = '84.00'; c.rows[0].actualNet = '84.00'; c.rows[0].difference.net = '1.00'; c.rows[0].status = 'difference'; c.rows[0].explained = false; }
+    if (fault === 'false-matched') c.rows[0].payments = null;
+    if (fault === 'foreign') c.subjectId = otherSubject;
+    if (fault === 'wrong-version') prisma.payrollVersion.findUnique.mockResolvedValue(null);
+    if (accepted.comparison) {
+      const { hash: _hash, ...body } = c; c.hash = fault === 'hash' ? 'f'.repeat(64) : netSnapshotHash(body);
+    }
+    accepted.requestHash = payrollReadinessRequestHash(accepted);
+    await expect(service.assertFormalPayrollReady(prisma, subjectId, '2026-11')).rejects.toThrow(ConflictException);
+    expect(await service.readiness(subjectId, actor)).toEqual(pending);
   });
 
   it('uses the caller transaction rather than the service connection', async () => {

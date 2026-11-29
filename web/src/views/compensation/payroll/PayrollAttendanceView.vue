@@ -114,6 +114,14 @@ async function cancelJob(job: PayrollAttendanceSyncJob) {
   catch (cause) { syncError.value = await payrollError(cause); }
   finally { syncBusy.value = false; }
 }
+async function inspectSyncDay(day: { employeeId: string; workDate: string }) {
+  const subject = subjectId.value, period = month.value;
+  await load();
+  if (disposed || subject !== subjectId.value || period !== month.value) return;
+  const selected = current.value?.payload.days.find(row => row.employeeId === day.employeeId && row.workDate === day.workDate);
+  if (!selected) { syncError.value = '该人日尚无已接收依据，请补取后核对'; return; }
+  syncOpen.value = false; await openDay(selected);
+}
 watch([subjectId, month], () => { sourceOpen.value = false; sourceText.value = ''; sourceKey.value = ''; employeeFilter.value = ''; syncJobs.value = []; syncOpen.value = false; syncError.value = ''; ++jobsSequence; stopPolling(); void load(); void loadJobs(); });
 onMounted(refresh);
 onMounted(() => { void loadJobs(); });
@@ -336,7 +344,7 @@ async function seal() {
         </template>
         <template #footer><el-button :disabled="busy" @click="closeScopeRecovery">取消</el-button><el-button type="primary" :loading="busy" :disabled="!!scopeDiff?.blockedReason" @click="recoverScope">确认范围并生成新版本</el-button></template>
       </BusinessDetailDrawer>
-      <BusinessDetailDrawer v-if="!isLocalPreview" v-model="syncOpen" title="钉钉考勤同步" :saving="syncBusy"><PayrollAttendanceSyncPanel :jobs="syncJobs" :busy="syncBusy" :error="syncError" @cancel="cancelJob" @retry="syncDingtalk" @refresh="loadJobs" /><template #footer><el-button :disabled="syncBusy" @click="syncOpen = false">关闭</el-button></template></BusinessDetailDrawer>
+      <BusinessDetailDrawer v-if="!isLocalPreview" v-model="syncOpen" title="钉钉考勤同步" :saving="syncBusy"><PayrollAttendanceSyncPanel :jobs="syncJobs" :employees="employees" :busy="syncBusy" :error="syncError" @cancel="cancelJob" @retry="syncDingtalk" @refresh="loadJobs" @inspect="inspectSyncDay" /><template #footer><el-button :disabled="syncBusy" @click="syncOpen = false">关闭</el-button></template></BusinessDetailDrawer>
       <BusinessDetailDrawer v-if="isLocalPreview" v-model="sourceOpen" title="接收考勤" :saving="busy">
         <el-form label-position="top"><el-form-item label="来源标识" :error="!sourceKey ? sourceError : ''"><el-input v-model="sourceKey" /></el-form-item><el-form-item label="考勤来源 JSON" :error="sourceKey ? sourceError : ''"><el-input v-model="sourceText" type="textarea" :rows="14" /></el-form-item></el-form>
         <el-form label-position="top">

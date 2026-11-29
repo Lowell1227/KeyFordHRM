@@ -22,6 +22,11 @@ const { access, subjects, subjectId, month, has, error, loading, refreshAccess }
 const batches = ref<PayrollBatch[]>([]), employees = ref<PayrollEmployee[]>([]);
 const readiness = ref<{ ready: boolean; firstMonth?: string; reason?: string }>({ ready: false });
 const formalReady = computed(() => readiness.value.ready && !!readiness.value.firstMonth && month.value >= readiness.value.firstMonth);
+const availablePurposes = computed<PayrollBatchInput['purpose'][]>(() => previewMode ? ['trial', 'validation'] : formalReady.value ? ['reconciliation', 'formal'] : ['reconciliation']);
+const routePurpose = computed(() => {
+  const purpose = route.query.purpose;
+  return (purpose === 'reconciliation' || purpose === 'formal') && availablePurposes.value.includes(purpose) ? purpose : undefined;
+});
 const open = ref(false), busy = ref(false), detailBusy = ref(false), formError = ref('');
 const fields = reactive<Record<string, string>>({});
 const form = ref<PayrollBatchInput>({ subjectId: '', month: '', payMonth: '', purpose: previewMode ? 'trial' : 'reconciliation' });
@@ -66,7 +71,7 @@ watch(() => props.mode, () => { status.value = ''; void refresh(); });
 onMounted(refresh);
 function create(correction?: PayrollBatch) {
   if (!subjectId.value || correction?.purpose === 'reconciliation') return;
-  form.value = { subjectId: correction?.subjectId ?? subjectId.value, month: correction?.month ?? month.value, payMonth: '', purpose: correction?.purpose ?? (previewMode ? 'trial' : formalReady.value ? 'formal' : 'reconciliation'), ...(correction ? { correctionOfId: correction.id } : {}) };
+  form.value = { subjectId: correction?.subjectId ?? subjectId.value, month: correction?.month ?? month.value, payMonth: '', purpose: correction?.purpose ?? routePurpose.value ?? (previewMode ? 'trial' : formalReady.value ? 'formal' : 'reconciliation'), ...(correction ? { correctionOfId: correction.id } : {}) };
   additionalMonths.value = [...(correction?.additionalMonths ?? [])];
   formError.value = ''; Object.keys(fields).forEach(key => delete fields[key]); open.value = true;
 }

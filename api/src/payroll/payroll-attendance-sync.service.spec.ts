@@ -149,6 +149,149 @@ function approvalFixture() {
 describe('formal attendance durable jobs (fictional persistence and gateway only)', () => {
   beforeAll(() => jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Live requests forbidden in this suite')));
   afterAll(() => jest.restoreAllMocks());
+  it('keeps an incomplete person-day pending while persisting later days and another employee, then retries only that day', async () => {
+    const f = fixture(), secondId = '20000000-0000-4000-8000-000000000005';
+    f.state.users.push({ ...f.state.users[1], id: secondId, dingtalkId: 'private-second', dingtalkUnionId: 'private-union-second' });
+    f.state.policies[0].config.employeeScope.employeeIds.push(secondId);
+    f.state.employments.push({ ...f.state.employments[0], id: randomUUID(), userId: secondId }); f.refreshRule();
+    const original = f.gateway.readRange.getMockImplementation()!;
+    let broken = true;
+    f.gateway.readRange.mockImplementation(async query => {
+      const read = await original(query);
+      if (broken && query.bindings[0].employeeId === employeeId) {
+        const day = read.days.find(row => row.workDate === '2035-11-02');
+        if (day) { day.complete = false; day.schedule = []; read.complete = false; }
+      }
+      return read;
+    });
+    const job = await f.start(); await f.service.dispatch();
+    const listed = (await f.service.list(subjectId, month, actor))[0];
+    expect(listed).toMatchObject({ status: 'blocked', totalCells: 12, completedCells: 11, pendingCells: 1 });
+    expect(listed.issues).toContainEqual(expect.objectContaining({ employeeId, workDate: '2035-11-02', kind: 'fetch' }));
+    const latest = f.state.snapshots.at(-1);
+    expect(latest.payload.days.filter((day: any) => day.employeeId === secondId)).toHaveLength(6);
+    expect(latest.payload.sync.coverage.filter((day: any) => day.complete)).toHaveLength(11);
+    const sources = structuredClone(f.state.sources);
+    const sealerId = randomUUID(); f.state.users.push({ ...f.state.users[0], id: sealerId });
+    f.state.grants.push({ userId: sealerId, subjectId, revokedAt: null, capabilities: ['attendance_seal'] });
+    await expect(f.data.seal(latest.id, latest.version, { id: sealerId } as any)).rejects.toThrow();
+    broken = false; f.gateway.readRange.mockClear();
+    const requestId = randomUUID(), retried = await f.service.retry(job.id, { requestId }, actor);
+    expect((await f.service.retry(job.id, { requestId }, actor)).id).toBe(retried.id);
+    await Promise.all([f.service.dispatch(), f.worker().dispatch()]);
+    expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ status: 'completed', completedCells: 12, pendingCells: 0, issues: [] });
+    expect(f.gateway.readRange.mock.calls.map(([q]: any) => [q.bindings[0].employeeId, q.from, q.to])).toEqual([[employeeId, '2035-11-02', '2035-11-02']]);
+    for (const source of sources) expect(f.state.sources.find((row: any) => row.sourceId === source.sourceId)).toEqual(source);
+    expect(f.state.snapshots.at(-1).payload.sync.complete).toBe(true);
+  });
+  it.each(['UPSTREAM_REJECTED', 'TOKEN_UNAVAILABLE', 'TRANSPORT_OR_RESPONSE_FAILED', 'DEADLINE_EXCEEDED', 'APPROVAL_PERSON_MISMATCH'])('pauses the entire job on returned global %s even when it is attached to one day', async code => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementationOnce(async query => ({ ...await original(query), complete: false,
+      pending: [{ code, employeeId, workDate: query.from, httpStatus: 403 }] } as any));
+    await f.start(); await f.service.dispatch();
+    expect(f.state.jobs[0]).toMatchObject({ status: 'blocked', cursor: 0 });
+    expect(f.state.snapshots).toEqual([]); expect(f.state.sources).toEqual([]);
+    expect(f.gateway.readRange).toHaveBeenCalledTimes(1);
+    expect((await f.service.list(subjectId, month, actor))[0].issues).toContainEqual(expect.objectContaining({ code }));
+  });
+  it.each(['cancel', 'expire', 'revoke'])('fences %s between proven and pending subranges of one upstream response', async action => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementationOnce(async query => {
+      const read = await original(query); read.days[1].complete = false; read.days[1].schedule = []; read.complete = false; return read;
+    });
+    const job = await f.start(), sync = f.data.syncVerified.bind(f.data);
+    jest.spyOn(f.data, 'syncVerified').mockImplementationOnce(async (...args) => {
+      const result = await sync(...args);
+      if (action === 'cancel') await f.service.cancel(job.id, actor);
+      if (action === 'expire') f.state.jobs[0].leaseUntil = new Date(0);
+      if (action === 'revoke') f.state.grants[0].revokedAt = new Date();
+      return result;
+    });
+    await f.service.dispatch();
+    expect(f.state.snapshots).toHaveLength(1);
+    expect(f.state.jobs[0].cursor).toBe(1);
+    expect(f.state.sources.every((row: any) => row.workDate.toISOString().startsWith('2035-11-01'))).toBe(true);
+    if (action === 'expire') {
+      await f.worker().dispatch();
+      expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ status: 'completed', completedCells: 6 });
+      expect(f.gateway.readRange.mock.calls[1][0]).toMatchObject({ from: '2035-11-02', to: '2035-11-05' });
+    } else expect(f.state.jobs[0].status).toBe(action === 'cancel' ? 'cancelled' : 'blocked');
+  });
+  it.each(['empty', 'falseComplete', 'restWithoutProof'])('does not count %s as complete coverage', async mode => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementation(async query => {
+      const read = await original(query);
+      if (mode === 'empty') read.days = [];
+      if (mode === 'falseComplete') read.complete = false;
+      if (mode === 'restWithoutProof') read.days.forEach(day => { day.punches = []; day.schedule = []; });
+      return read;
+    });
+    await f.start(); await f.service.dispatch();
+    expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ status: 'blocked', completedCells: 0, pendingCells: 6 });
+    expect(f.state.snapshots.at(-1).payload.sync.complete).toBe(false);
+    if (mode !== 'falseComplete') expect(f.state.sources).toEqual([]);
+  });
+  it('covers explicit full-month rest days without punches but never treats missing punches as absence', async () => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.state.employments[0].effectiveTo = date('2035-11-30');
+    f.gateway.readRange.mockImplementation(async query => {
+      const read = await original(query);
+      for (const day of read.days) if (day.workDate > '2035-11-06') {
+        day.schedule = [{ ...day.schedule[0], isRest: true }]; day.punches = [];
+      }
+      const missing = read.days.find(day => day.workDate === '2035-11-03');
+      if (missing) missing.punches = [];
+      return read;
+    });
+    await f.start(); await f.service.dispatch();
+    const listed = (await f.service.list(subjectId, month, actor))[0];
+    expect(listed).toMatchObject({ status: 'blocked', totalCells: 30, completedCells: 29, pendingCells: 1 });
+    expect(listed.issues).toContainEqual(expect.objectContaining({ employeeId, workDate: '2035-11-03', kind: 'review' }));
+    const payload = f.state.snapshots.at(-1).payload;
+    expect(payload.days.filter((day: any) => day.workDate > '2035-11-06')).toHaveLength(24);
+    expect(payload.days.flatMap((day: any) => day.records).some((record: any) => record.type === 'absence')).toBe(false);
+    expect(payload.dingtalk.absenceCandidates).toHaveLength(1);
+    expect(payload.sync.complete).toBe(false);
+  });
+  it('resumes legacy jobs with no per-cell progress without fetching the committed prefix', async () => {
+    const f = fixture(), job = await f.start(); await dispatchOneChunk(f);
+    f.state.jobs[0].cells.forEach((cell: any) => { delete cell.covered; });
+    await f.service.cancel(job.id, actor);
+    await f.service.retry(job.id, { requestId: randomUUID() }, actor); await f.service.dispatch();
+    expect(f.gateway.readRange.mock.calls.map(([q]: any) => q.from)).toEqual(['2035-11-01', '2035-11-05']);
+    expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ status: 'completed', completedCells: 6 });
+  });
+  it('retains a different day absence proposal when upstream marks only one date incomplete', async () => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementation(async query => {
+      const read = await original(query);
+      const bad = read.days.find(day => day.workDate === '2035-11-02');
+      const missing = read.days.find(day => day.workDate === '2035-11-03');
+      if (bad) { bad.complete = false; read.complete = false; (read.pending as any[]).push({ code: 'DAY_COVERAGE_INCOMPLETE', workDate: bad.workDate }); }
+      if (missing) missing.punches = [];
+      return read;
+    });
+    await f.start(); await f.service.dispatch();
+    expect(f.state.snapshots.at(-1).payload.dingtalk.absenceCandidates).toEqual([expect.objectContaining({ employeeId, workDate: '2035-11-03' })]);
+    expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ completedCells: 4, pendingCells: 2 });
+  });
+  it('retains local issues and refuses retry over a newer source observation', async () => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementationOnce(async query => {
+      const read = await original(query); read.days[1].complete = false; read.days[1].schedule = []; read.complete = false; return read;
+    });
+    const job = await f.start(); await f.service.dispatch();
+    const newer = { subjectId, month, domain: 'formal', sourceId: 'newer-local-observation', employeeId, workDate: date('2035-11-02'), sourceVersion: 999,
+      fingerprint: 'c'.repeat(64), record: { employeeId, workDate: '2035-11-02', sourceId: 'newer-local-observation', sourceVersion: 999 } };
+    f.state.sources.push(newer); f.gateway.readRange.mockClear();
+    await f.service.retry(job.id, { requestId: randomUUID() }, actor); await f.worker().dispatch();
+    const listed = (await f.service.list(subjectId, month, actor))[0];
+    expect(listed).toMatchObject({ status: 'blocked', completedCells: 5, pendingCells: 1 });
+    expect(listed.issues).toContainEqual(expect.objectContaining({ code: 'SOURCE_VERSION_NOT_NEWER' }));
+    expect(listed.issues).toContainEqual(expect.objectContaining({ employeeId, workDate: '2035-11-02' }));
+    expect(f.gateway.readRange).not.toHaveBeenCalled();
+    expect(f.state.sources.find((row: any) => row.sourceId === newer.sourceId)).toEqual(newer);
+  });
   it('persists confirmed absence through restart, resync and sealing, but blocks changed plan evidence', async () => {
     const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
     let changed = false;
@@ -259,7 +402,7 @@ describe('formal attendance durable jobs (fictional persistence and gateway only
     expect(f.gateway.readRange).not.toHaveBeenCalled(); expect(f.dingtalk.fetchUserDetail).not.toHaveBeenCalled();
     expect(JSON.stringify(job)).not.toMatch(/private-|fictional-secret-token|leaseToken|contextHash|cells"/);
   });
-  it.each(['complete', 'employeeIds', 'bindings', 'input', 'observationVersion', 'operator'])('rejects forged client field %s', async key => {
+  it.each(['complete', 'employeeIds', 'bindings', 'input', 'observationVersion', 'operator', 'cells', 'issues', 'completedCells', 'pendingCells', 'cursor'])('rejects forged client field %s', async key => {
     const f = fixture(); await expect(f.service.start({ subjectId, month, requestId: randomUUID(), [key]: true } as any, actor)).rejects.toBeInstanceOf(BadRequestException);
     expect(f.state.jobs).toHaveLength(0);
   });

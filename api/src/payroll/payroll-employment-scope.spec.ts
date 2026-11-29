@@ -73,6 +73,12 @@ describe('explicit reviewed formal payer scope', () => {
     const s = fixture(); s.state.releases = [];
     await expect(assertFormalPayrollScopeAvailable(s.tx, policy('candidate', otherSubject), null)).resolves.toBeUndefined();
   });
+  it('rechecks duplicate explicit payer assignments when reading a month, not just when publishing a rule', async () => {
+    const s = fixture(), duplicate = policy('duplicate', otherSubject);
+    s.state.policies.push(duplicate); s.state.releases.push(approved(duplicate));
+    await expect(readFormalPayrollAssignments(s.tx, subject, '2026-11')).rejects.toThrow(ConflictException);
+    await expect(readFormalPayrollAssignments(s.tx, otherSubject, '2026-11')).rejects.toThrow(ConflictException);
+  });
   it('assigns employees by approved affiliation for the effective days, including new arrivals', async () => {
     const s = fixture(), companyA = randomUUID(), companyB = randomUUID();
     s.state.policies[0].config.employeeScope = { employeeIds: [], affiliationCompanyIds: [companyA, companyB], evidenceRef: 'Group payroll' };

@@ -20,7 +20,7 @@ const canPayRow = (row: PayrollNetRow) => props.canPay && !reconciliation.value 
 </script>
 <template>
   <section class="net-results" data-testid="payroll-net-results">
-    <header><h3>{{ reconciliation ? '历史全额扣缴与实发对账' : '本批扣缴与实发' }}</h3><span>{{ reconciliation ? '历史实际发薪日' : '核算发薪日' }}：{{ snapshot.payDate }}</span></header>
+    <header><h3>{{ reconciliation ? '历史全额扣缴与实发对账' : '本批扣缴与实发' }}</h3><span>{{ reconciliation ? '对账核算发放日' : '核算发薪日' }}：{{ snapshot.payDate }}</span></header>
     <p v-if="reconciliation" role="status">以下为历史全额对账值，不是本次待付余额，不生成付款或扣缴累计事实。</p>
     <div class="net-desktop">
       <el-table :data="snapshot.rows" row-key="employeeId" empty-text="暂无实发结果">

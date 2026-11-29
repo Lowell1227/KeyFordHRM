@@ -1,4 +1,25 @@
 import type { PayrollAttendanceReview, PayrollConfirmedAbsence } from '@/types/payroll-absence.types';
+import type { PayrollAttendanceSyncJob } from '@/types/payroll.types';
+
+type SyncIssue = PayrollAttendanceSyncJob['issues'][number] & { employeeId?: string; workDate?: string; kind?: 'fetch' | 'review' };
+type SyncDay = { employeeId: string; workDate: string; kind: 'fetch' | 'review'; issues: SyncIssue[] };
+export function attendanceSyncDays(job?: PayrollAttendanceSyncJob) {
+  const days = new Map<string, SyncDay>();
+  for (const issue of (job?.issues ?? []) as SyncIssue[]) {
+    if (!issue.employeeId || !issue.workDate) continue;
+    const key = `${issue.employeeId}:${issue.workDate}`;
+    const day: SyncDay = days.get(key) ?? { employeeId: issue.employeeId, workDate: issue.workDate, kind: 'review', issues: [] };
+    if (issue.kind === 'fetch') day.kind = 'fetch';
+    if (!day.issues.some(row => row.code === issue.code && row.mappingKey === issue.mappingKey)) day.issues.push(issue);
+    days.set(key, day);
+  }
+  return [...days.values()].sort((a, b) => a.employeeId.localeCompare(b.employeeId) || a.workDate.localeCompare(b.workDate));
+}
+export function attendanceSyncProgress(job?: PayrollAttendanceSyncJob) {
+  const total = job?.totalCells ?? 0, covered = job?.completedCells ?? 0;
+  const review = Math.min(Math.max(0, total - covered), attendanceSyncDays(job).filter(day => day.kind === 'review').length);
+  return { total, covered, fetch: Math.max(0, total - covered - review), review };
+}
 
 const types: Record<string, string> = { normal: '正常出勤', paid_leave: '带薪假', unpaid_leave: '事假', sick_leave: '病假',
   business_trip: '出差', outing: '外出', makeup: '补卡', overtime: '加班', missing_punch: '缺卡', absence: '已核定缺勤', not_required: '无需出勤' };

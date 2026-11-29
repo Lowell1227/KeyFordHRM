@@ -1,6 +1,6 @@
 import { Inject } from '@nestjs/common';
 import { RuntimeSettingsService } from '@/system-configuration/runtime-settings.service';
-import { ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -8,8 +8,10 @@ import { assertPayrollGrant, payrollAccess, PayrollActor, PayrollCapability } fr
 import { PayrollDomain, PayrollPurpose } from './payroll-contracts';
 import { resolve } from 'node:path';
 import { payrollParameterReviewerWhere } from './payroll-parameter-access';
-import { isISO8601, isUUID } from 'class-validator';
+import { isISO8601, isUUID, validateSync } from 'class-validator';
+import { plainToInstance } from 'class-transformer';
 import { parsePayrollReadinessRecord } from './dto/payroll-readiness.dto';
+import { assertComparisonBinding, comparisonSummary, PayrollComparisonRowDto } from './payroll-reconciliation';
 
 const FORMAL_PENDING = '正式发薪待首月签收';
 const PAYROLL_MONTH = /^[2-9]\d{3}-(0[1-9]|1[0-2])$/;
@@ -85,6 +87,19 @@ export class PayrollAccessService {
     if (request.status !== 'approved' || request.subjectId !== subjectId || request.firstMonth !== value.firstMonth
       || request.reference !== value.reference || request.approvedAt !== value.approvedAt
       || request.approvalPath.at(-1) !== value.approvedById) return null;
+    const comparison = request.comparison;
+    if (request.schema !== 2 || !comparison || !comparisonSummary(comparison, comparison.rows.length).ready
+      || comparison.rows.some(row => !row || validateSync(plainToInstance(PayrollComparisonRowDto, row)).length)) return null;
+    const version = await tx.payrollVersion.findUnique({ where: { id: request.versionId }, select: {
+      id: true, batchId: true, version: true, status: true, voidedAt: true, sourceHash: true, netSnapshot: true,
+    } });
+    if (!version || version.batchId !== request.batchId || version.status !== 'calculated' || version.voidedAt) return null;
+    try {
+      assertComparisonBinding(comparison, { id: request.batchId, subjectId, month: request.month, version: request.batchVersion }, version);
+    } catch (error) {
+      if (error instanceof ConflictException || error instanceof BadRequestException) return null;
+      throw error;
+    }
     // Later employment or role changes do not revoke historical acceptance.
     const signer = await tx.user.findFirst({ where: { id: value.approvedById }, select: { id: true } });
     return signer ? { firstMonth: value.firstMonth } : null;

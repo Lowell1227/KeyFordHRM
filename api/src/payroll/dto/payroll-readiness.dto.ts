@@ -4,6 +4,7 @@ import type { PayrollNetSnapshot } from '../payroll-net';
 import { ConflictException } from '@nestjs/common';
 import { isISO8601, isUUID } from 'class-validator';
 import { payrollHash } from '../payroll-transaction';
+import { parseComparison, PayrollComparisonRecord } from '../payroll-reconciliation';
 
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
 
@@ -14,6 +15,8 @@ export class PayrollReadinessSubmitDto {
   @Matches(/^[2-9]\d{3}-(0[1-9]|1[0-2])$/) firstMonth!: string;
   @Transform(trim) @IsString() @Length(1, 200) reference!: string;
   @IsUUID() requestId!: string;
+  @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER) expectedComparisonRevision!: number;
+  @Matches(/^[a-f0-9]{64}$/) comparisonHash!: string;
 }
 export class PayrollReadinessDecisionDto {
   @IsInt() @Min(1) @Max(Number.MAX_SAFE_INTEGER) expectedVersion!: number;
@@ -76,18 +79,22 @@ export interface PayrollReadinessDetail {
   canDecide: boolean;
   canWithdraw: boolean;
   canRevoke: boolean;
+  comparison: PayrollComparisonRecord | null;
 }
 
 export interface PayrollReadinessRecord extends PayrollReadinessRow {
-  schema: 1;
+  schema: 1 | 2;
   batchVersion: number;
   requestHash: string;
+  comparison?: PayrollComparisonRecord;
 }
 
 export function payrollReadinessRequestHash(value: Pick<PayrollReadinessRecord,
-  'id' | 'batchId' | 'batchVersion' | 'firstMonth' | 'reference' | 'submittedById'>): string {
+  'id' | 'batchId' | 'batchVersion' | 'firstMonth' | 'reference' | 'submittedById'> & { expectedComparisonRevision?: number; comparisonHash?: string; comparison?: PayrollComparisonRecord }): string {
   return payrollHash({ batchId: value.batchId, expectedVersion: value.batchVersion, firstMonth: value.firstMonth,
-    reference: value.reference, requestId: value.id, actorId: value.submittedById });
+    reference: value.reference, requestId: value.id, actorId: value.submittedById,
+    ...((value.comparison || value.comparisonHash) ? { expectedComparisonRevision: value.comparison?.revision ?? value.expectedComparisonRevision,
+      comparisonHash: value.comparison?.hash ?? value.comparisonHash } : {}) });
 }
 
 export function parsePayrollReadinessRecord(raw: unknown, id: string): PayrollReadinessRecord {
@@ -97,11 +104,12 @@ export function parsePayrollReadinessRecord(raw: unknown, id: string): PayrollRe
   const keys = ['schema', 'id', 'subjectId', 'batchId', 'versionId', 'calculationVersion', 'version', 'batchVersion', 'month', 'firstMonth',
     'sourceHash', 'netHash', 'reference', 'status', 'approvalStep', 'approvalPath', 'reviewerCount', 'submittedById', 'submittedAt',
     'approvedAt', 'closedAt', 'closedById', 'closeNote', 'decisions', 'requestHash'];
+  if (r.schema === 2) keys.push('comparison');
   const iso = (value: unknown): value is string => typeof value === 'string' && isISO8601(value, { strict: true, strictSeparator: true })
     && Number.isFinite(Date.parse(value));
   const month = (value: unknown): value is string => typeof value === 'string' && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(value);
   const text = (value: unknown, max: number) => typeof value === 'string' && !!value.trim() && value === value.trim() && value.length <= max;
-  if (Object.keys(r).length !== keys.length || Object.keys(r).some(key => !keys.includes(key)) || r.schema !== 1 || r.id !== id
+  if (Object.keys(r).length !== keys.length || Object.keys(r).some(key => !keys.includes(key)) || ![1, 2].includes(r.schema) || r.id !== id
     || [r.id, r.subjectId, r.batchId, r.versionId, r.submittedById].some(value => typeof value !== 'string' || !isUUID(value))
     || !Number.isSafeInteger(r.version) || r.version < 1 || !Number.isSafeInteger(r.batchVersion) || r.batchVersion < 0
     || !Number.isSafeInteger(r.calculationVersion) || r.calculationVersion < 1 || !month(r.month) || !month(r.firstMonth) || r.firstMonth < r.month
@@ -113,6 +121,11 @@ export function parsePayrollReadinessRecord(raw: unknown, id: string): PayrollRe
     || !Number.isInteger(r.approvalStep) || r.approvalStep < 0 || r.approvalStep > r.approvalPath.length
     || !Array.isArray(r.decisions) || r.decisions.length > r.approvalPath.length
     || r.requestHash !== payrollReadinessRequestHash(r)) fail();
+  if (r.schema === 2) {
+    const c = parseComparison(r.comparison);
+    if (c.subjectId !== r.subjectId || c.batchId !== r.batchId || c.versionId !== r.versionId || c.batchVersion !== r.batchVersion
+      || c.calculationVersion !== r.calculationVersion || c.month !== r.month || c.sourceHash !== r.sourceHash || c.netHash !== r.netHash) fail();
+  }
   for (const [index, d] of r.decisions.entries()) {
     if (!d || typeof d !== 'object' || Array.isArray(d) || Object.keys(d).length !== 5
       || Object.keys(d).some(key => !['step', 'actorId', 'decision', 'note', 'decidedAt'].includes(key))

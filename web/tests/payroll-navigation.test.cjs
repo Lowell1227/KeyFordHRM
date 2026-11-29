@@ -13,9 +13,9 @@ const { routes } = load('routes.ts');
 const { canAccessRoute, buildNavigation, navigationTarget } = load('navigation.ts');
 const actor = (capabilities = [], sysRole = 'employee', enabled = true) => ({ sysRole, canViewAll: true, payrollAccess: { enabled, subjects: [{ id: 'a', name: '虚构主体', capabilities }] } });
 const payroll = () => routes.filter(r => r.path.startsWith('/payroll/'));
-test('all seven payroll entries exist, with both guard metadata fields', () => {
+test('all eight payroll entries exist, with both guard metadata fields', () => {
   assert.deepEqual(payroll().map(route => route.path), [
-    '/payroll/attendance', '/payroll/standards', '/payroll/deductions', '/payroll/parameter-reviews',
+    '/payroll/monthly', '/payroll/attendance', '/payroll/standards', '/payroll/deductions', '/payroll/parameter-reviews',
     '/payroll/batches', '/payroll/approvals', '/payroll/results',
   ]);
   for (const r of payroll()) { assert.equal(r.meta.payrollOnly, true); assert.ok(r.meta.payrollCapabilities.length); }
@@ -23,16 +23,18 @@ test('all seven payroll entries exist, with both guard metadata fields', () => {
 test('admin and HR have no implicit salary access; disabled and empty scopes fail closed', () => {
   for (const r of payroll()) for (const u of [actor([], 'system_admin'), actor([], 'hr'), actor(['payroll_edit'], 'hr', false)]) assert.equal(canAccessRoute(r, u), false);
 });
-test('attendance-only sees attendance, never salary routes, with unrelated menus unchanged', () => {
-  const u = actor(['attendance_edit']);
-  assert.deepEqual(payroll().filter(r => canAccessRoute(r, u)).map(r => r.path), ['/payroll/attendance']);
-  const nav = buildNavigation(routes, u), comp = nav.find(n => n.key === 'compensation');
-  assert.equal(comp.defaultPath, '/payroll/attendance'); assert.equal(comp.status, undefined);
-  for (const key of ['performance', 'people', 'recruitment']) assert.deepEqual(nav.find(n => n.key === key), buildNavigation(routes, actor([])).find(n => n.key === key));
+test('attendance-only sees monthly summary and attendance, never salary routes, with unrelated menus unchanged', () => {
+  for (const cap of ['attendance_edit', 'attendance_seal']) {
+    const u = actor([cap]);
+    assert.deepEqual(payroll().filter(r => canAccessRoute(r, u)).map(r => r.path), ['/payroll/monthly', '/payroll/attendance']);
+    const nav = buildNavigation(routes, u), comp = nav.find(n => n.key === 'compensation');
+    assert.equal(comp.defaultPath, '/payroll/monthly'); assert.equal(comp.status, undefined);
+    for (const key of ['performance', 'people', 'recruitment']) assert.deepEqual(nav.find(n => n.key === key), buildNavigation(routes, actor([])).find(n => n.key === key));
+  }
 });
 test('capability-specific pages and original admin planning fallback', () => {
-  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(payroll().filter(r => canAccessRoute(r, actor([cap]))).map(r => r.path), ['/payroll/approvals']);
-  assert.deepEqual(payroll().filter(r => canAccessRoute(r, actor(['payroll_export']))).map(r => r.path), ['/payroll/results']);
+  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(payroll().filter(r => canAccessRoute(r, actor([cap]))).map(r => r.path), ['/payroll/monthly', '/payroll/approvals']);
+  assert.deepEqual(payroll().filter(r => canAccessRoute(r, actor(['payroll_export']))).map(r => r.path), ['/payroll/monthly', '/payroll/results']);
   const planning = routes.find(r => r.path === '/compensation');
   assert.equal(canAccessRoute(planning, actor([], 'system_admin')), true);
   assert.equal(canAccessRoute(planning, actor(['attendance_seal'], 'system_admin')), false);
@@ -41,14 +43,21 @@ test('capability-specific pages and original admin planning fallback', () => {
 test('payroll menus describe actions in setup-to-result order and keep review roles separate', () => {
   const all = actor(['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle']);
   const group = buildNavigation(routes, all).find(row => row.key === 'compensation');
-  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['工资资料', '扣缴资料', '资料审核', '考勤与封账', '试算与核算', '复核与审批', '结果与补差']);
-  assert.equal(group.defaultPath, '/payroll/standards');
-  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['复核与审批']);
+  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '工资资料', '扣缴资料', '资料审核', '考勤与封账', '试算与核算', '复核与审批', '结果与补差']);
+  assert.equal(group.defaultPath, '/payroll/monthly');
+  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '复核与审批']);
+  assert.deepEqual(buildNavigation(routes, actor(['payroll_export'])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '结果与补差']);
+  const monthly = payroll().find(row => row.path === '/payroll/monthly');
+  assert.equal(monthly.meta.navigation.order, 0);
+  for (const cap of ['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review']) {
+    assert.equal(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').defaultPath, '/payroll/monthly');
+  }
 });
 
 test('only payroll-to-payroll navigation carries the current company and valid business month', () => {
   const subjectId = '11111111-1111-4111-8111-111111111111';
   const from = { path: '/payroll/standards', query: { subjectId, month: '2026-10', tab: 'rules', readiness: 'list', releaseId: 'private' } };
+  assert.deepEqual(navigationTarget('/payroll/monthly', from), { path: '/payroll/monthly', query: { subjectId, month: '2026-10' } });
   assert.deepEqual(navigationTarget('/payroll/attendance', from), { path: '/payroll/attendance', query: { subjectId, month: '2026-10' } });
   assert.equal(navigationTarget('/dashboard', from), '/dashboard');
   assert.equal(navigationTarget('/payroll/attendance', { ...from, path: '/dashboard' }), '/payroll/attendance');

@@ -12,7 +12,10 @@ export class PayrollAttendanceSyncRetryDto {
 }
 
 export type AttendanceSyncStatus = 'queued' | 'processing' | 'completed' | 'blocked' | 'failed' | 'cancelled';
-export type AttendanceSyncIssue = { code: string; message: string; mappingKey?: string };
+export type AttendanceSyncIssue = {
+  code: string; message: string; mappingKey?: string;
+  employeeId?: string; workDate?: string; kind?: 'fetch' | 'review';
+};
 export type AttendanceSyncJob = {
   id: string; subjectId: string; month: string; domain: 'formal'; status: AttendanceSyncStatus;
   observationVersion: number; totalCells: number; completedCells: number; pendingCells: number; attempts: number;

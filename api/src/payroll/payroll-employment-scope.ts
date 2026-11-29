@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { isUUID } from 'class-validator';
 import { PrismaService } from '@/prisma/prisma.service';
 import { approvedEmploymentSourceWhere, selectEmploymentAt } from '@/employee-archives/employment-timeline';
-import { PayrollEmployeeScope, PayrollPolicyConfig } from './payroll-contracts';
+import { PayrollDomain, PayrollEmployeeScope, PayrollPolicyConfig } from './payroll-contracts';
 import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
@@ -59,9 +59,9 @@ function scopeOf(policy: Policy): PayrollEmployeeScope | undefined {
   return value === undefined ? undefined : normalizePayrollEmployeeScope(value);
 }
 
-export async function readReviewedPayrollScopePolicies(tx: Reader, subjectId?: string) {
-  const policies = await tx.payrollPolicy.findMany({ where: { domain: 'formal', status: 'active', ...(subjectId ? { subjectId } : {}) } });
-  const releases = await tx.payrollParameterRelease.findMany({ where: { domain: 'formal', kind: 'rule', status: 'approved', ...(subjectId ? { subjectId } : {}) },
+export async function readReviewedPayrollScopePolicies(tx: Reader, subjectId?: string, domain: PayrollDomain = 'formal') {
+  const policies = await tx.payrollPolicy.findMany({ where: { domain, status: 'active', ...(subjectId ? { subjectId } : {}) } });
+  const releases = await tx.payrollParameterRelease.findMany({ where: { domain, kind: 'rule', status: 'approved', ...(subjectId ? { subjectId } : {}) },
     select: { ruleId: true, previousParameterId: true, parameterVersion: true, snapshotHash: true } });
   const reviewed = policies.filter(policy => {
     const approvals = releases.filter(row => row.ruleId === policy.id);
@@ -97,7 +97,12 @@ async function resolveFormalPayrollAssignments(tx: Reader, subjectId: string, mo
   const hasCompanyScope = [...planned.values()].some(({ scope, others }) => scope.affiliationCompanyIds?.length
     || others.some(row => row.affiliationCompanyIds?.length));
   if (!hasCompanyScope) {
-    for (const [day, { scope }] of planned) for (const id of scope.employeeIds) assignments.set(id, [...(assignments.get(id) ?? []), day]);
+    for (const [day, { scope, others }] of planned) for (const id of scope.employeeIds) {
+      if (others.some(other => payrollScopeMatches(other, id, null))) {
+        throw new ConflictException('同一员工同日存在多个发薪公司，请核对发薪归属后再办理');
+      }
+      assignments.set(id, [...(assignments.get(id) ?? []), day]);
+    }
     return { assignments };
   }
   const records = await readPayrollScopeCandidates(tx, month, scopes);

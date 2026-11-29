@@ -5,6 +5,7 @@ import { PayrollExceptionFilter } from './payroll-exception.filter';
 import { PayrollResponseInterceptor } from './payroll-response.interceptor';
 import { PayrollReadinessService } from './payroll-readiness.service';
 import { PayrollReadinessDecisionDto, PayrollReadinessNoteDto, PayrollReadinessQueryDto, PayrollReadinessSubmitDto } from './dto/payroll-readiness.dto';
+import { PayrollComparisonSaveDto } from './payroll-reconciliation';
 
 const strict = (expectedType: new () => object) => new ValidationPipe({ expectedType, whitelist: true, forbidNonWhitelisted: true, transform: true });
 
@@ -21,6 +22,15 @@ export class PayrollReadinessController {
   @Post() @Header('Cache-Control', 'no-store, private')
   submit(@Body(strict(PayrollReadinessSubmitDto)) input: unknown, @CurrentUser() actor: AuthUser) {
     return this.readiness.submit(input as PayrollReadinessSubmitDto, actor);
+  }
+  @Get('comparison/:batchId') @Header('Cache-Control', 'no-store, private')
+  comparison(@Param('batchId', new ParseUUIDPipe()) batchId: string, @CurrentUser() actor: AuthUser) {
+    return this.readiness.comparison(batchId, actor);
+  }
+  @Post('comparison/:batchId') @Header('Cache-Control', 'no-store, private')
+  saveComparison(@Param('batchId', new ParseUUIDPipe()) batchId: string,
+    @Body(strict(PayrollComparisonSaveDto)) input: unknown, @CurrentUser() actor: AuthUser) {
+    return this.readiness.saveComparison(batchId, input as PayrollComparisonSaveDto, actor);
   }
   @Get(':id') @Header('Cache-Control', 'no-store, private')
   detail(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() actor: AuthUser) {

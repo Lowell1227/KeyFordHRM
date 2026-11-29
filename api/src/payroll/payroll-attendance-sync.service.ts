@@ -9,12 +9,12 @@ import { randomUUID } from 'node:crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/common/types/auth.types';
 import { DingtalkIdentity, DingtalkService } from '@/dingtalk/dingtalk.service';
-import { DingtalkAttendanceBinding, DingtalkAttendancePending, DingtalkAttendanceService } from '@/dingtalk/dingtalk-attendance.service';
+import { DingtalkAttendanceBinding, DingtalkAttendanceRead, DingtalkAttendanceService } from '@/dingtalk/dingtalk-attendance.service';
 import { withDingtalkDeadline } from '@/dingtalk/dingtalk-request-deadline';
 import { PayrollAccessService } from './payroll-access.service';
 import { PayrollDataService } from './payroll-data.service';
 import { AttendanceSyncIssue, AttendanceSyncJob, AttendanceSyncStatus, PayrollAttendanceSyncStartDto, PayrollAttendanceSyncRetryDto } from './dto/payroll-attendance-sync.dto';
-import { convertDingtalkAttendance, payrollAbsenceCandidate, PayrollDingtalkAttendanceOptions, PayrollDingtalkAttendanceSourceState } from './payroll-dingtalk-attendance';
+import { convertDingtalkAttendance, payrollAbsenceCandidate, payrollDingtalkAttendancePendingLabel, PayrollDingtalkAttendanceConversion, PayrollDingtalkAttendanceOptions, PayrollDingtalkAttendanceSourceState } from './payroll-dingtalk-attendance';
 import { payrollScopeEmploymentDays, readFormalPayrollEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
 import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { normalizePayrollWorkCalendar } from './payroll-work-calendar';
@@ -22,7 +22,7 @@ import { normalizePayrollPolicy } from './payroll-policy';
 import { lockPayrollSubject, payrollDate, payrollHash, payrollMonth } from './payroll-transaction';
 
 type Reader = Prisma.TransactionClient | PrismaService;
-type Cell = { employeeId: string; workDate: string; required: boolean; units: string; policyId: string };
+type Cell = { employeeId: string; workDate: string; required: boolean; units: string; policyId: string; covered?: boolean };
 type Binding = DingtalkAttendanceBinding & { unionId: string };
 type Context = { hash: string; cells: Cell[]; bindings: Binding[]; operator: Binding; corpId: string; identity: DingtalkIdentity;
   mappings: Map<string, PayrollDingtalkAttendanceOptions['approvalMappings']>; workflowRead: boolean };
@@ -61,9 +61,16 @@ const messages: Record<string, string> = {
   DEADLINE_EXCEEDED: '钉钉取数超时，已保留完成部分，可重试继续',
   SYNC_FAILED: '本次同步未完成，已保留完成部分，可重试继续',
 };
-function issue(code: string, mappingKey?: unknown): AttendanceSyncIssue {
+const globalFailures = new Set(['UPSTREAM_REJECTED', 'TOKEN_UNAVAILABLE', 'TRANSPORT_OR_RESPONSE_FAILED', 'DEADLINE_EXCEEDED',
+  'WORKFLOW_PERMISSION_UNCONFIRMED', 'APPROVAL_PERSON_MISMATCH', 'RESPONSE_SCOPE_MISMATCH', 'QUERY_SCOPE_INVALID',
+  'HRM_EXPECTATION_INVALID', 'HRM_EXPECTATION_MISSING', 'PREVIOUS_SOURCE_STATE_INVALID', 'SOURCE_VERSION_NOT_NEWER']);
+const fetchIssues = new Set(['DAY_COVERAGE_MISSING', 'DAY_COVERAGE_INCOMPLETE', 'QUERY_COVERAGE_INCOMPLETE', 'READ_FAILED',
+  'PAGINATION_INVALID', 'PAGINATION_LIMIT', 'PAGINATION_STALLED', 'PAGINATION_DUPLICATE', 'RESPONSE_INVALID']);
+const sameDay = (a: { employeeId?: string; workDate?: string }, b: Cell) => a.employeeId === b.employeeId && a.workDate === b.workDate;
+function issue(code: string, mappingKey?: unknown, cell?: Pick<Cell, 'employeeId' | 'workDate'>): AttendanceSyncIssue {
   const safeCode = /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SYNC_FAILED';
-  return { code: safeCode, message: messages[safeCode] ?? '钉钉考勤仍有待核项目，请核对来源及规则后重试',
+  return { code: safeCode, message: messages[safeCode] ?? payrollDingtalkAttendancePendingLabel(safeCode),
+    ...(cell ? { employeeId: cell.employeeId, workDate: cell.workDate, kind: fetchIssues.has(safeCode) ? 'fetch' as const : 'review' as const } : {}),
     ...(typeof mappingKey === 'string' && mappingKey.length <= 200 && /^\d{1,3}:[^:\r\n]{1,190}:[^:\r\n]{0,190}$/.test(mappingKey) ? { mappingKey } : {}) };
 }
 class Blocked extends Error {
@@ -160,12 +167,16 @@ export class PayrollAttendanceSyncService {
     try { context = await this.context(tx, subjectId, month, actor); }
     catch (error) { problems = [this.errorIssue(error)]; }
     const snapshot = await this.snapshot(tx, subjectId, month);
-    const cursor = old && context && old.contextHash === context.hash && old.snapshotVersion === (snapshot?.version ?? 0)
-      && hash(old.cells) === hash(context.cells) ? old.cursor : 0;
+    const resume = old && context && old.contextHash === context.hash && old.snapshotVersion === (snapshot?.version ?? 0)
+      && hash(this.cellScope(old)) === hash(context.cells);
+    const cells = resume ? this.progressCells(old!) : context?.cells ?? [];
+    const cursor = this.nextCursor(cells, 0);
+    if (resume) problems = this.savedIssues(old!).filter(entry => entry.employeeId && entry.workDate);
     const row = await tx.payrollAttendanceSyncJob.create({ data: { subjectId, month, domain: 'formal', requestId, requestHash,
       createdById: actor.id, retryOfId: old?.id ?? null, status: context ? 'queued' : 'blocked',
-      contextHash: context?.hash ?? null, cells: json(context?.cells ?? []), totalCells: context?.cells.length ?? 0,
-      cursor, snapshotVersion: snapshot?.version ?? 0, issues: json(problems), finishedAt: context ? null : new Date() } });
+      contextHash: context?.hash ?? null, cells: json(cells), totalCells: cells.length,
+      cursor, pendingCells: cells.filter(cell => cell.covered === false).length,
+      snapshotVersion: snapshot?.version ?? 0, issues: json(problems), finishedAt: context ? null : new Date() } });
     return this.view(row);
   }
   private async claim(id: string): Promise<Claim | null> {
@@ -178,27 +189,28 @@ export class PayrollAttendanceSyncService {
       try {
         const actor = await this.authorize(tx, job.createdById, job.subjectId);
         const context = await this.context(tx, job.subjectId, job.month, actor);
-        if (context.hash !== job.contextHash || hash(context.cells) !== hash(job.cells)) throw new Blocked('CONTEXT_CHANGED');
+        if (context.hash !== job.contextHash || hash(context.cells) !== hash(this.cellScope(job))) throw new Blocked('CONTEXT_CHANGED');
         const snapshot = await this.snapshot(tx, job.subjectId, job.month);
         if ((snapshot?.version ?? 0) !== job.snapshotVersion) throw new Blocked('PRIOR_SNAPSHOT_CHANGED');
         const first = context.cells[job.cursor];
         if (!first) throw new Blocked('CONTEXT_CHANGED');
         const cells = [first];
+        const progress = this.progressCells(job);
         for (const next of context.cells.slice(job.cursor + 1, job.cursor + 4)) {
           const last = cells[cells.length - 1];
-          if (next.employeeId !== first.employeeId || next.policyId !== first.policyId || +payrollDate(next.workDate) - +payrollDate(last.workDate) !== 86400000) break;
+          if (progress[job.cursor + cells.length].covered === true || next.employeeId !== first.employeeId || next.policyId !== first.policyId || +payrollDate(next.workDate) - +payrollDate(last.workDate) !== 86400000) break;
           cells.push(next);
         }
         const previous = await this.sources(tx, job, cells);
         if (previous.some(row => row.sourceVersion > job.observationVersion)) throw new Blocked('SOURCE_VERSION_NOT_NEWER');
         const token = randomUUID();
         await tx.payrollAttendanceSyncJob.update({ where: { id }, data: { status: 'processing', leaseToken: token,
-          leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 }, issues: [], pendingCells: 0, finishedAt: null } });
+          leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 }, finishedAt: null } });
         const confirmed = (snapshot?.payload as { confirmedAbsences?: PayrollDingtalkAttendanceOptions['confirmedAbsences'] } | undefined)?.confirmedAbsences;
         return { job, actor, context, cells, token, previous, previousHash: hash(previous), snapshotHash: this.snapshotHash(snapshot),
           confirmedAbsences: Array.isArray(confirmed) ? confirmed : [] };
       } catch (error) {
-        await tx.payrollAttendanceSyncJob.update({ where: { id }, data: { status: 'blocked', issues: json([this.errorIssue(error)]),
+        await tx.payrollAttendanceSyncJob.update({ where: { id }, data: { status: 'blocked', issues: json([...this.savedIssues(job), this.errorIssue(error)]),
           leaseToken: null, leaseUntil: null, finishedAt: new Date() } });
         return null;
       }
@@ -214,20 +226,61 @@ export class PayrollAttendanceSyncService {
       bindings: [publicBinding(binding)], workflowInstanceRead: claim.context.workflowRead }, claim.context.identity);
     if (read.month !== claim.job.month || read.scope.from !== first.workDate || read.scope.to !== last.workDate
       || read.scope.employeeIds.length !== 1 || read.scope.employeeIds[0] !== first.employeeId) throw new Blocked('UPSTREAM_SCOPE_MISMATCH');
-    const converted = convertDingtalkAttendance(read, { expected: claim.cells.map(({ policyId, ...cell }) => cell),
-      observationVersion: claim.job.observationVersion, previous: claim.previous, confirmedAbsences: claim.confirmedAbsences,
-      approvalMappings: claim.context.mappings.get(first.policyId)! });
+    const seen = new Set<string>();
+    for (const day of read.days) {
+      if (!claim.cells.some(cell => sameDay(day, cell)) || seen.has(day.workDate)) throw new Blocked('UPSTREAM_SCOPE_MISMATCH');
+      seen.add(day.workDate);
+    }
+    for (const pending of read.pending) {
+      if (pending.employeeId && pending.employeeId !== first.employeeId || pending.workDate && !claim.cells.some(cell => cell.workDate === pending.workDate)) throw new Blocked('UPSTREAM_SCOPE_MISMATCH');
+      if (globalFailures.has(pending.code)) throw new Blocked(pending.code);
+    }
+    const explainedPartial = read.pending.length > 0 || read.days.some(day => !day.complete) || read.days.length < claim.cells.length;
+    const convert = (cells: Cell[]) => {
+      const days = read.days.filter(day => cells.some(cell => sameDay(day, cell)));
+      const pending = read.pending.filter(entry => !entry.workDate || cells.some(cell => cell.workDate === entry.workDate));
+      return convertDingtalkAttendance({ ...read, days, pending,
+        scope: { employeeIds: [first.employeeId], from: cells[0].workDate, to: cells[cells.length - 1].workDate },
+        complete: (read.complete || explainedPartial) && days.length === cells.length && days.every(day => day.complete) && !pending.length,
+      }, { expected: cells.map(({ employeeId, workDate, required, units }) => ({ employeeId, workDate, required, units })),
+        observationVersion: claim.job.observationVersion, previous: claim.previous.filter(row => cells.some(cell => sameDay(row.record, cell))),
+        confirmedAbsences: claim.confirmedAbsences, approvalMappings: claim.context.mappings.get(first.policyId)! });
+    };
+    // Keep the upstream window, but publish contiguous proven/pending ranges separately so one bad day cannot downgrade its neighbours.
+    const groups: Array<{ cells: Cell[]; complete: boolean }> = [];
+    for (const cell of claim.cells) {
+      const converted = convert([cell]);
+      const global = converted.pending.find(entry => globalFailures.has(entry.code));
+      if (global) throw new Blocked(global.code);
+      const group = groups[groups.length - 1];
+      if (group?.complete === converted.complete) group.cells.push(cell);
+      else groups.push({ cells: [cell], complete: converted.complete });
+    }
+    let job = claim.job, snapshotHash = claim.snapshotHash;
+    for (const [index, group] of groups.entries()) {
+      const converted = convert(group.cells);
+      const global = converted.pending.find(entry => globalFailures.has(entry.code));
+      if (global) throw new Blocked(global.code);
+      const previous = claim.previous.filter(row => group.cells.some(cell => sameDay(row.record, cell)));
+      const result = await this.publish({ ...claim, job, cells: group.cells, previous, previousHash: hash(previous), snapshotHash },
+        converted, read, index === groups.length - 1);
+      job = result.job; snapshotHash = this.snapshotHash(result.snapshot);
+    }
+  }
+  private async publish(claim: Claim, converted: PayrollDingtalkAttendanceConversion, read: DingtalkAttendanceRead, lastGroup: boolean) {
     const absenceCandidates = read.days.flatMap(day => {
       const expected = claim.cells.find(cell => cell.employeeId === day.employeeId && cell.workDate === day.workDate);
-      if (!expected || read.pending.some(issue => !issue.employeeId || issue.employeeId === day.employeeId && (!issue.workDate || issue.workDate === day.workDate))) return [];
+      if (!expected || read.pending.some(issue => (!issue.employeeId || issue.employeeId === day.employeeId) && (!issue.workDate || issue.workDate === day.workDate))) return [];
       const candidate = payrollAbsenceCandidate(day, { employeeId: expected.employeeId, workDate: expected.workDate,
         required: expected.required, units: expected.units }); return candidate ? [candidate] : [];
     });
-    const issues = [...new Map(converted.pending.map(entry => {
-      const value = issue(entry.code, (entry as DingtalkAttendancePending & { mappingKey?: string }).mappingKey);
+    const issues = [...new Map(converted.pending.flatMap(entry => claim.cells.filter(cell =>
+      (!entry.employeeId || entry.employeeId === cell.employeeId) && (!entry.workDate || entry.workDate === cell.workDate)).map(cell => {
+      const value = issue(entry.code, entry.mappingKey, cell);
       return [hash(value), value] as const;
-    })).values()].slice(0, 20);
-    await this.data.syncVerified({ subjectId: claim.job.subjectId, month: claim.job.month,
+    }))).values()];
+    let publishedJob!: PayrollAttendanceSyncJob;
+    const snapshot = await this.data.syncVerified({ subjectId: claim.job.subjectId, month: claim.job.month,
       sourceKey: `dt-job:${hash({ jobId: claim.job.id, cursor: claim.job.cursor, observationVersion: claim.job.observationVersion, source: converted.sourceKey })}`,
       input: converted.input, scope: converted.scope, complete: converted.complete }, claim.actor, async tx => {
       // Lock the fencing row as well as the subject/month. Serializable callbacks reject stale row versions.
@@ -253,17 +306,25 @@ export class PayrollAttendanceSyncService {
           record: json({ schema: 1, record: source.record, proof: source.proof ?? null }) };
         await tx.payrollAttendanceSyncSource.upsert({ where: { subjectId_month_domain_sourceId: key }, create: { ...key, ...data }, update: data });
       }
-      const cursor = converted.complete ? current.cursor + claim.cells.length : current.cursor;
-      const complete = converted.complete && cursor === current.totalCells;
-      await tx.payrollAttendanceSyncJob.update({ where: { id: current.id }, data: {
-        status: !converted.complete ? 'blocked' : complete ? 'completed' : 'queued', cursor, pendingCells: converted.complete ? 0 : claim.cells.length,
-        snapshotVersion: (snapshot?.version ?? 0) + 1, issues: json(issues), leaseToken: null, leaseUntil: null,
-        finishedAt: !converted.complete || complete ? new Date() : null,
+      const cells = this.progressCells(current);
+      for (const cell of cells) if (claim.cells.some(part => sameDay(cell, part))) cell.covered = converted.complete;
+      const cursor = this.nextCursor(cells, current.cursor + claim.cells.length);
+      const pendingCells = cells.filter(cell => cell.covered === false).length;
+      const completedCells = cells.filter(cell => cell.covered === true).length;
+      const complete = completedCells === current.totalCells;
+      const finished = cursor === current.totalCells;
+      const retained = this.savedIssues(current).filter(entry => entry.employeeId && entry.workDate && !claim.cells.some(cell => sameDay(entry, cell)));
+      const allIssues = [...retained, ...issues];
+      publishedJob = await tx.payrollAttendanceSyncJob.update({ where: { id: current.id }, data: {
+        status: !lastGroup ? 'processing' : finished ? complete ? 'completed' : 'blocked' : 'queued', cursor, cells: json(cells), pendingCells,
+        snapshotVersion: (snapshot?.version ?? 0) + 1, issues: json(allIssues),
+        ...(lastGroup ? { leaseToken: null, leaseUntil: null } : {}), finishedAt: finished ? new Date() : null,
       } });
       return json({ schema: 1, provider: 'dingtalk', jobId: current.id, observationVersion: current.observationVersion,
-        contextHash: context.hash, completedCells: cursor, totalCells: current.totalCells, complete,
-        sourceStateHash: hash(converted.sourceState), sourceState: converted.sourceState, absenceCandidates, issues });
+        contextHash: context.hash, completedCells, totalCells: current.totalCells, complete,
+        sourceStateHash: hash(converted.sourceState), sourceState: converted.sourceState, absenceCandidates, issues: allIssues });
     });
+    return { job: publishedJob, snapshot };
   }
 
   private async context(tx: Reader, subjectId: string, month: string, actor: AuthUser): Promise<Context> {
@@ -376,9 +437,10 @@ export class PayrollAttendanceSyncService {
       }));
   }
   private async fail(claim: Claim, error: unknown) {
+    const current = await this.prisma.payrollAttendanceSyncJob.findUnique({ where: { id: claim.job.id } });
     await this.prisma.payrollAttendanceSyncJob.updateMany({ where: { id: claim.job.id, status: 'processing', leaseToken: claim.token,
       leaseUntil: { gt: new Date() } }, data: { status: error instanceof Blocked || error instanceof ForbiddenException || error instanceof ConflictException ? 'blocked' : 'failed',
-      issues: json([this.errorIssue(error)]), leaseToken: null, leaseUntil: null, finishedAt: new Date() } });
+      issues: json([...(current ? this.savedIssues(current) : []), this.errorIssue(error)]), leaseToken: null, leaseUntil: null, finishedAt: new Date() } });
   }
   private errorIssue(error: unknown) {
     return issue(error instanceof Blocked ? error.code : error instanceof ForbiddenException ? 'ACCESS_BLOCKED'
@@ -412,12 +474,29 @@ export class PayrollAttendanceSyncService {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) throw new BadRequestException('同步请求包含不支持的客户端字段');
   }
   private uuid(value: string) { if (typeof value !== 'string' || !isUUID(value)) throw new BadRequestException('同步任务或请求标识不正确'); }
+  private progressCells(row: PayrollAttendanceSyncJob): Cell[] {
+    return (row.cells as unknown as Cell[]).map((cell, index) => ({ ...cell,
+      ...(cell.covered === undefined && index < row.cursor ? { covered: true } : {}) }));
+  }
+  private cellScope(row: PayrollAttendanceSyncJob) {
+    return (row.cells as unknown as Cell[]).map(({ employeeId, workDate, required, units, policyId }) => ({ employeeId, workDate, required, units, policyId }));
+  }
+  private nextCursor(cells: Cell[], cursor: number) {
+    while (cells[cursor]?.covered === true) cursor++;
+    return cursor;
+  }
+  private savedIssues(row: PayrollAttendanceSyncJob): AttendanceSyncIssue[] {
+    const cells = new Map((row.cells as unknown as Cell[]).map(cell => [`${cell.employeeId}:${cell.workDate}`, cell]));
+    return Array.isArray(row.issues) ? row.issues.map(value => {
+      const entry = value as unknown as AttendanceSyncIssue;
+      const cell = cells.get(`${entry.employeeId}:${entry.workDate}`);
+      return issue(entry.code, entry.mappingKey, cell);
+    }) : [issue('SYNC_FAILED')];
+  }
   private view(row: PayrollAttendanceSyncJob): AttendanceSyncJob {
     return { id: row.id, subjectId: row.subjectId, month: row.month, domain: 'formal', status: row.status as AttendanceSyncStatus,
-      observationVersion: row.observationVersion, totalCells: row.totalCells, completedCells: row.cursor,
-      pendingCells: row.pendingCells, attempts: row.attempts, issues: Array.isArray(row.issues) ? row.issues.map(value => {
-        const entry = value as unknown as AttendanceSyncIssue; return issue(entry.code, entry.mappingKey);
-      }) : [issue('SYNC_FAILED')], createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+      observationVersion: row.observationVersion, totalCells: row.totalCells, completedCells: this.progressCells(row).filter(cell => cell.covered === true).length,
+      pendingCells: row.pendingCells, attempts: row.attempts, issues: this.savedIssues(row), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
       finishedAt: row.finishedAt?.toISOString() ?? null, canCancel: active.includes(row.status), canRetry: retriable.includes(row.status) };
   }
 }

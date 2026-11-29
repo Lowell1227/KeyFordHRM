@@ -8,6 +8,7 @@ import { payrollHash } from './payroll-transaction';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { fictionalDeductionsInput } from './payroll-deductions-preview.fixture';
 import { PayrollBatchesService } from './payroll-batches.service';
+import { compareHistoricalRows, comparisonKey } from './payroll-reconciliation';
 
 jest.mock('./payroll-net', () => ({ ...jest.requireActual('./payroll-net'), assertPayrollNetFresh: jest.fn() }));
 
@@ -54,6 +55,18 @@ function fixture() {
   };
   const batch: any = { id: ids.batch, subjectId: ids.subject, month: '2026-10', payMonth: '2026-11',
     purpose: 'reconciliation', status: 'calculated', version: 4, additionalMonths: [], versions: [version] };
+  const comparison = () => {
+    if (!version.netSnapshot?.rows) return null;
+    const rows = version.netSnapshot.rows.map((row: any) => ({ employeeId: row.employeeId,
+      payments: [{ paidOn: '2026-11-10', amount: row.result.net, reference: 'Fictional finance voucher' }],
+      socialInsurance: row.result.socialInsurance, housingFund: row.result.housingFund, incomeTax: row.result.incomeTax,
+      deductionReference: 'Fictional deduction voucher', differenceReason: '', differenceReference: '' }));
+    const body = { schema: 1, subjectId: ids.subject, batchId: batch.id, month: batch.month, batchVersion: batch.version,
+      versionId: version.id, calculationVersion: version.version, sourceHash: version.sourceHash, netHash: netSnapshotHash(version.netSnapshot),
+      revision: 1, requestId: ids.second, savedById: ids.editor, savedAt: '2026-11-01T00:00:00.000Z', reason: 'Fictional checked finance evidence',
+      requestHash: 'd'.repeat(64), rows: compareHistoricalRows(version.netSnapshot, rows) };
+    return { ...body, hash: netSnapshotHash(body) };
+  };
   const tx: any = {
     $queryRaw: jest.fn(async () => [{ locked: 1 }]),
     payrollGrant: { findMany: jest.fn(async ({ where }: any) => active.has(where.userId) && grants.has(where.userId)
@@ -64,7 +77,8 @@ function fixture() {
     payrollBatch: { findUnique: jest.fn(async () => batch) },
     payrollVersion: { findUnique: jest.fn(async ({ where }: any) => where.id === version.id ? version : null) },
     systemConfig: {
-      findUnique: jest.fn(async ({ where }: any) => configs.has(where.key) ? { key: where.key, value: clone(configs.get(where.key)) } : null),
+      findUnique: jest.fn(async ({ where }: any) => configs.has(where.key) ? { key: where.key, value: clone(configs.get(where.key)) }
+        : where.key === comparisonKey(batch.id, version.id) ? { key: where.key, value: comparison() } : null),
       findMany: jest.fn(async ({ where }: any) => [...configs].filter(([key, value]) => key.startsWith(where.key.startsWith)
         && where.AND.every((filter: any) => filter.value.path[0] === 'subjectId' ? value.subjectId === filter.value.equals
           : value.approvalPath.includes(filter.value.array_contains[0]))).map(([key, value]) => ({ key, value: clone(value) }))),
@@ -89,7 +103,8 @@ function fixture() {
   const access = new PayrollAccessService(prisma, { get: (key: string) => ({ PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'true' }[key]) } as any);
   const sources = { capture: jest.fn(async () => capture) };
   const service = new PayrollReadinessService(prisma, access, sources);
-  const input = { batchId: ids.batch, expectedVersion: 4, firstMonth: '2026-11', reference: 'Fictional reconciliation acceptance', requestId: ids.request };
+  const input = { batchId: ids.batch, expectedVersion: 4, firstMonth: '2026-11', reference: 'Fictional reconciliation acceptance', requestId: ids.request,
+    expectedComparisonRevision: 1, get comparisonHash() { return comparison()?.hash ?? 'd'.repeat(64); } };
   const submit = () => service.submit(input, actor(ids.editor));
   const review = () => service.decide(ids.request, { expectedVersion: 1, decision: 'approve', note: '' }, actor(ids.reviewer));
   const approve = () => service.decide(ids.request, { expectedVersion: 2, decision: 'approve', note: 'Accepted fictional comparison' }, actor(ids.approver));

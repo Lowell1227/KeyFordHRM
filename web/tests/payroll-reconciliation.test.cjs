@@ -75,3 +75,77 @@ test('non-preview creation separates real reconciliation and formal; preview kee
   assert.equal(real.find(o => o.value === 'formal').disabled, true);
   assert.deepEqual(preview.map(o => o.value).sort(), ['trial', 'validation']);
 });
+
+function batchForm(t, { purpose, preview = false, ready = true } = {}) {
+  const filename = path.join(root, 'PayrollBatchesView.vue');
+  const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
+  const script = compileScript(descriptor, { id: 'batch-purpose-form' });
+  const route = vue.reactive({ params: {}, query: { purpose } });
+  const writes = [], navigations = [];
+  const scope = { access: vue.ref(), subjects: vue.ref([]), subjectId: vue.ref('fictional-payer'), month: vue.ref('2026-10'), has: () => true,
+    error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} };
+  const deps = {
+    vue: { ...vue, onMounted() {} }, 'vue-router': { useRoute: () => route, useRouter: () => ({ push: async target => navigations.push(target) }) },
+    'element-plus': { ElMessageBox: {} }, '@element-plus/icons-vue': {},
+    '@/api/payroll.api': { payrollApi: {
+      createBatch: async input => { writes.push(JSON.parse(JSON.stringify(input))); return { id: 'fictional-batch', ...input }; },
+      batches: async () => [], employees: async () => [], readiness: async () => ({ ready, firstMonth: '2026-10' }),
+    }, payrollError: async error => error.message },
+    '@/components/common/business-list/BusinessListPage.vue': {}, '@/components/common/business-list/BusinessDetailDrawer.vue': {},
+    '@/components/common/MobileResultCard.vue': {}, './PayrollScope.vue': {}, './PayrollLedger.vue': {}, './PayrollReadinessPanel.vue': {},
+    './payroll-state': state, './usePayrollScope': { usePayrollScope: () => scope },
+  };
+  const component = load(filename, script.content.replace(/import\.meta\.env\.VITE_PREVIEW_MODE/g, preview ? "'true'" : "'false'"), deps).default;
+  const effect = vue.effectScope(); t.after(() => effect.stop());
+  const vm = effect.run(() => component.setup({ mode: 'batches' }, { expose() {} }));
+  vm.readiness.value = { ready, firstMonth: '2026-10' };
+  return { vm, route, scope, writes, navigations };
+}
+
+test('explicit monthly reconciliation survives formal readiness and is submitted as reconciliation', async t => {
+  const { vm, writes, navigations } = batchForm(t, { purpose: 'reconciliation' });
+  assert.equal(vm.formalReady.value, true); vm.create();
+  assert.equal(vm.form.value.purpose, 'reconciliation');
+  assert.equal(vm.form.value.month, '2026-10');
+  vm.form.value.payMonth = '2026-11'; await vm.save();
+  assert.equal(writes.length, 1); assert.equal(writes[0].purpose, 'reconciliation');
+  assert.equal(navigations[0].query.month, '2026-10');
+});
+
+test('formal route purpose is selectable only when currently available', t => {
+  const enabled = batchForm(t, { purpose: 'formal' }); enabled.vm.create();
+  assert.deepEqual(enabled.vm.availablePurposes.value, ['reconciliation', 'formal']);
+  assert.equal(enabled.vm.form.value.purpose, 'formal');
+  const waiting = batchForm(t, { purpose: 'formal', ready: false }); waiting.vm.create();
+  assert.deepEqual(waiting.vm.availablePurposes.value, ['reconciliation']);
+  assert.equal(waiting.vm.form.value.purpose, 'reconciliation');
+  enabled.scope.month.value = '2026-09'; enabled.vm.create();
+  assert.equal(enabled.vm.availablePurposes.value.includes('formal'), false);
+  assert.equal(enabled.vm.form.value.purpose, 'reconciliation');
+});
+
+test('absent, invalid, array and fictional purpose queries cannot change the existing formal default', t => {
+  for (const purpose of [undefined, null, 'trial', 'validation', 'FORMAL', 'unknown', ['reconciliation', 'formal']]) {
+    const { vm } = batchForm(t, { purpose }); vm.create();
+    assert.equal(vm.form.value.purpose, 'formal', JSON.stringify(purpose));
+  }
+});
+
+test('formal and reconciliation query values cannot select unavailable purposes in fictional preview', t => {
+  for (const purpose of ['formal', 'reconciliation']) {
+    const { vm } = batchForm(t, { purpose, preview: true }); vm.create();
+    assert.deepEqual(vm.availablePurposes.value, ['trial', 'validation']);
+    assert.equal(vm.form.value.purpose, 'trial');
+  }
+});
+
+test('a route purpose is reread for a new form but never rewrites an open form or a correction purpose', t => {
+  const { vm, route } = batchForm(t, { purpose: 'formal' }); vm.create();
+  vm.form.value.payMonth = '2026-11'; route.query.purpose = 'reconciliation';
+  assert.equal(vm.form.value.purpose, 'formal'); assert.equal(vm.form.value.payMonth, '2026-11');
+  vm.create(); assert.equal(vm.form.value.purpose, 'reconciliation');
+  vm.create({ id: 'fictional-original', subjectId: 'fictional-payer', month: '2026-10', purpose: 'formal' });
+  assert.equal(vm.form.value.purpose, 'formal'); assert.equal(vm.form.value.correctionOfId, 'fictional-original');
+  vm.open.value = false; vm.create({ ...batch(), purpose: 'reconciliation' });
+  assert.equal(vm.open.value, false, 'reconciliation still cannot start a correction');
+});

@@ -106,13 +106,64 @@ test('late detail success cannot replace the newly selected signoff', async t =>
   assert.equal(f.state.detail.value.request.id, RB);
 });
 
+test('browser unload protects dirty or busy signoff work, stays silent when idle, and removes its listener', async t => {
+  const previousWindow = global.window, listeners = new Set();
+  global.window = {
+    addEventListener(type, listener) { if (type === 'beforeunload') listeners.add(listener); },
+    removeEventListener(type, listener) { if (type === 'beforeunload') listeners.delete(listener); },
+  };
+  t.after(() => { if (previousWindow === undefined) delete global.window; else global.window = previousWindow; });
+  const unload = () => {
+    const event = { prevented: false, returnValue: 'unchanged', preventDefault() { this.prevented = true; } };
+    for (const listener of listeners) listener(event);
+    return event;
+  };
+  const f = fixture(t); await flush();
+  assert.equal(listeners.size, 1, 'mounted panel must register browser unload protection');
+  assert.equal(unload().prevented, false, 'an idle/read-only panel does not need a leave prompt');
+  f.state.note.value = 'Unsaved fictional opinion';
+  const blocked = unload(); assert.equal(blocked.prevented, true); assert.equal(blocked.returnValue, '');
+  f.state.note.value = ''; assert.equal(unload().prevented, false);
+  f.state.create(); f.state.draft.reference = 'Unsaved fictional evidence';
+  assert.equal(unload().prevented, true);
+  f.state.creating.value = false;
+  for (const key of ['dirty', 'busy']) {
+    f.state.comparisonState.value[key] = true; assert.equal(unload().prevented, true, `child comparison ${key} must protect browser navigation`);
+    f.state.comparisonState.value[key] = false;
+  }
+  for (const key of ['busy', 'confirming']) {
+    f.state[key].value = true; assert.equal(unload().prevented, true, `signoff ${key} must protect browser navigation`);
+    f.state[key].value = false;
+  }
+  f.props.modelValue = false;
+  f.state.note.value = 'A hidden panel must not retain a browser prompt';
+  assert.equal(unload().prevented, false);
+  f.unmount(); assert.equal(listeners.size, 0, 'unmount must unregister the exact handler');
+  assert.equal(unload().prevented, false);
+});
+
+test('browser leave protection does not persist payroll input in client storage', () => {
+  const source = fs.readFileSync(path.join(root, 'PayrollReadinessPanel.vue'), 'utf8');
+  assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/);
+});
+
 test('failed submission preserves evidence, selected period and idempotency key for an unchanged retry', async t => {
   const f = fixture(t); await flush(); f.state.create();
   Object.assign(f.state.draft, { batchId: 'batch', firstMonth: '2037-02', reference: 'Fictional checked evidence' });
+  f.state.comparisonState.value = { ready: true, revision: 1, hash: 'd'.repeat(64), dirty: false, busy: false, forbidden: false };
   const before = JSON.stringify(f.state.draft);
   await f.state.submit(); assert.equal(JSON.stringify(f.state.draft), before); assert.equal(f.state.creating.value, true);
   assert.match(f.state.error.value, /network failure/);
   await f.state.submit(); assert.equal(f.calls.length, 2); assert.deepEqual(f.calls[0].body, f.calls[1].body);
+  assert.equal(f.calls[0].body.expectedComparisonRevision, 1); assert.equal(f.calls[0].body.comparisonHash, 'd'.repeat(64));
+});
+
+test('an unsaved or revoked comparison cannot be submitted for signoff', async t => {
+  const f = fixture(t); await flush(); f.state.create();
+  Object.assign(f.state.draft, { batchId: 'batch', firstMonth: '2037-02', reference: 'Fictional checked evidence' });
+  await f.state.submit(); assert.equal(f.calls.length, 0);
+  f.state.comparisonState.value = { ready: true, revision: 1, hash: 'd'.repeat(64), dirty: false, busy: false, forbidden: true };
+  await f.state.submit(); assert.equal(f.calls.length, 0);
 });
 
 test('confirmation must not submit a signoff after its owning component was unmounted', async t => {

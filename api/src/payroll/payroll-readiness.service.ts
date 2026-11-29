@@ -6,10 +6,12 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { PayrollAccessService } from './payroll-access.service';
 import { PayrollActor, PayrollCapability } from './payroll-access';
 import { PayrollCapture, PayrollSourceReader, PAYROLL_ITEM_CODES } from './payroll-contracts';
-import { assertPayrollVersion, lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
+import { assertPayrollVersion, lockPayrollAuthorization, lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
 import { assertPayrollNetFresh, assertPayrollNetLines, assertPayrollNetShape, netSnapshotHash, payrollReconciliationGross } from './payroll-net';
 import { parsePayrollReadinessRecord, payrollReadinessRequestHash, PayrollReadinessDecisionDto, PayrollReadinessDetail,
   PayrollReadinessNoteDto, PayrollReadinessRecord, PayrollReadinessRow, PayrollReadinessSubmitDto } from './dto/payroll-readiness.dto';
+import { assertComparisonBinding, compareHistoricalRows, comparisonInputHash, comparisonKey, comparisonRequestKey,
+  comparisonRevisionKey, comparisonSummary, parseComparison, PayrollComparisonDetail, PayrollComparisonRecord, PayrollComparisonSaveDto } from './payroll-reconciliation';
 
 const REQUEST = 'payroll_readiness_request:';
 const RECEIPT = 'payroll_formal_readiness:';
@@ -23,6 +25,134 @@ const changed = () => new ConflictException('对账核算版本、工资来源�
 export class PayrollReadinessService {
   constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService,
     @Inject('PAYROLL_SOURCE_READER') private readonly sources: PayrollSourceReader) {}
+
+  async comparison(batchId: string, actor: PayrollActor): Promise<PayrollComparisonDetail> {
+    this.uuid(batchId); this.actor(actor);
+    return this.transaction(async tx => {
+      await this.access.assertDomain(tx, 'reconciliation');
+      const batch = await this.batch(tx, batchId);
+      await lockPayrollSubject(tx, batch.subjectId, 'formal');
+      const current = await this.batch(tx, batchId);
+      if (current.subjectId !== batch.subjectId) throw changed();
+      return this.comparisonFor(tx, current, actor);
+    });
+  }
+
+  async comparisonSummary(batchId: string, actor: PayrollActor) {
+    this.uuid(batchId); this.actor(actor);
+    return this.transaction(async tx => {
+      await this.access.assertDomain(tx, 'reconciliation');
+      const batch = await this.batch(tx, batchId), scope = await this.scope(tx, batch.subjectId, actor);
+      if (scope.edit || scope.view) {
+        const detail = await this.comparisonFor(tx, batch, actor);
+        const freshness = await this.comparisonFreshness(tx, batch);
+        return { ...detail.summary, ...freshness, ready: detail.summary.ready && freshness.fresh,
+          subjectId: detail.subjectId, batchId: detail.batchId, month: detail.month,
+          versionId: detail.versionId, calculationVersion: detail.calculationVersion, canEdit: detail.canEdit && freshness.fresh,
+          blockedReason: freshness.blockedReason ?? detail.blockedReason };
+      }
+      const assigned = await tx.systemConfig.findMany({ where: { key: { startsWith: REQUEST }, AND: [
+        { value: { path: ['subjectId'], equals: batch.subjectId } }, { value: { path: ['approvalPath'], array_contains: [actor.id] } },
+      ] }, orderBy: [{ updatedAt: 'desc' }, { key: 'desc' }] });
+      const record = assigned.map(row => parsePayrollReadinessRecord(row.value, row.key.slice(REQUEST.length)))
+        .find(row => row.subjectId === batch.subjectId && row.batchId === batch.id && row.approvalPath.includes(actor.id));
+      if (!record) throw new ForbiddenException('没有分配给本人的首月签收记录');
+      const summary = comparisonSummary(record.comparison ?? null, record.comparison?.rows.length ?? 0);
+      const freshness = await this.comparisonFreshness(tx, batch, record);
+      return { ...summary, ...freshness, ready: summary.ready && freshness.fresh,
+        subjectId: record.subjectId, batchId: record.batchId, month: record.month, versionId: record.versionId,
+        calculationVersion: record.calculationVersion, canEdit: false };
+    });
+  }
+
+  private async comparisonFreshness(tx: Prisma.TransactionClient, batch: Batch, record?: PayrollReadinessRecord) {
+    try {
+      const version = batch.versions[0];
+      if (!version) throw changed();
+      if (record) {
+        this.frozen(record, version);
+        const current = await this.readComparison(tx, batch, version);
+        if (!record.comparison || !current || current.hash !== record.comparison.hash || current.revision !== record.comparison.revision) {
+          throw new ConflictException('历史实付对账证据缺失或已变化，请退回后重新核对并提交签收');
+        }
+      }
+      await this.fresh(tx, batch, version);
+      return { fresh: true, blockedReason: null };
+    } catch (error) {
+      if (error instanceof ConflictException) return { fresh: false, blockedReason: error.message };
+      throw error;
+    }
+  }
+
+  async saveComparison(batchId: string, raw: PayrollComparisonSaveDto, actor: PayrollActor): Promise<PayrollComparisonDetail> {
+    this.uuid(batchId); this.actor(actor);
+    const input = this.input(PayrollComparisonSaveDto, raw);
+    return this.transaction(async tx => {
+      const header = await this.batch(tx, batchId);
+      await this.access.assertDomain(tx, 'reconciliation');
+      await this.access.assert(tx, actor, header.subjectId, 'payroll_edit');
+      await lockPayrollSubject(tx, header.subjectId, 'formal');
+      await lockPayrollAuthorization(tx, header.subjectId);
+      await this.access.assert(tx, actor, header.subjectId, 'payroll_edit');
+      await this.access.assertDomain(tx, 'reconciliation');
+      const batch = await this.batch(tx, batchId), version = batch.versions[0];
+      if (batch.subjectId !== header.subjectId || batch.purpose !== 'reconciliation') throw changed();
+      const requestHash = comparisonInputHash(batchId, input, actor.id);
+      const replay = await tx.systemConfig.findUnique({ where: { key: comparisonRequestKey(input.requestId) } });
+      if (replay) {
+        const previous = parseComparison(replay.value);
+        if (previous.subjectId !== batch.subjectId || previous.requestHash !== requestHash) throw new ConflictException('该对账保存标识已用于其他内容或经办人');
+        return this.comparisonFor(tx, batch, actor);
+      }
+      const receipt = await tx.systemConfig.findUnique({ where: { key: RECEIPT + batch.subjectId } });
+      if ((receipt?.value as { state?: string } | null)?.state === 'approved') throw new ConflictException('本主体已有有效首月签收，请先由原最终签收人撤销，再修改历史实付事实');
+      assertPayrollVersion(batch.version, input.expectedVersion);
+      if (!version || version.id !== input.versionId) throw changed();
+      await this.fresh(tx, batch, version);
+      const current = await this.readComparison(tx, batch, version);
+      assertPayrollVersion(current?.revision ?? 0, input.expectedRevision);
+      const body: Omit<PayrollComparisonRecord, 'hash'> = { schema: 1, subjectId: batch.subjectId, batchId: batch.id, month: batch.month,
+        batchVersion: batch.version, versionId: version.id, calculationVersion: version.version, sourceHash: version.sourceHash,
+        netHash: netSnapshotHash(version.netSnapshot), revision: input.expectedRevision + 1, requestId: input.requestId,
+        savedById: actor.id, savedAt: new Date().toISOString(), reason: input.reason, requestHash,
+        rows: compareHistoricalRows(version.netSnapshot as unknown as import('./payroll-net').PayrollNetSnapshot, input.rows) };
+      const record = parseComparison({ ...body, hash: netSnapshotHash(body) });
+      await this.access.assert(tx, actor, batch.subjectId, 'payroll_edit');
+      for (const key of [comparisonRevisionKey(batch.id, version.id, record.revision), comparisonRequestKey(input.requestId)]) {
+        await tx.systemConfig.create({ data: { key, value: this.json(record), updatedBy: actor.id } });
+      }
+      const key = comparisonKey(batch.id, version.id), value = this.json(record);
+      await tx.systemConfig.upsert({ where: { key }, create: { key, value, updatedBy: actor.id }, update: { value, updatedBy: actor.id } });
+      await tx.payrollEvent.create({ data: { subjectId: batch.subjectId, batchId, version: version.version, actorId: actor.id,
+        action: 'historical_comparison_saved', metadata: { versionId: version.id, revision: record.revision, beforeRevision: input.expectedRevision,
+          comparisonHash: record.hash, sourceHash: record.sourceHash, netHash: record.netHash, requestId: input.requestId, reason: input.reason } } });
+      return this.comparisonFor(tx, batch, actor);
+    });
+  }
+
+  private async readComparison(tx: Prisma.TransactionClient, batch: Batch, version: Version) {
+    const row = await tx.systemConfig.findUnique({ where: { key: comparisonKey(batch.id, version.id) } });
+    if (!row) return null;
+    const record = parseComparison(row.value);
+    assertComparisonBinding(record, batch, version);
+    return record;
+  }
+
+  private async comparisonFor(tx: Prisma.TransactionClient, batch: Batch, actor: PayrollActor): Promise<PayrollComparisonDetail> {
+    const scope = await this.scope(tx, batch.subjectId, actor), version = batch.versions[0];
+    if (!version || batch.purpose !== 'reconciliation') throw changed();
+    if (!scope.edit && !scope.view) throw new ForbiddenException('请在分配给本人的首月签收记录中查看冻结对账证据');
+    assertPayrollNetShape(version.netSnapshot);
+    assertPayrollNetLines(version.netSnapshot, version.lines, version.gross, 'reconciliation');
+    const comparison = await this.readComparison(tx, batch, version);
+    const receipt = await tx.systemConfig.findUnique({ where: { key: RECEIPT + batch.subjectId } });
+    const signed = (receipt?.value as { state?: string } | null)?.state === 'approved';
+    const blockedReason = signed ? '已有有效首月签收，修改实付事实前须由原最终签收人撤销' : batch.status !== 'calculated' ? '请先完成税后实发核算' : null;
+    return { subjectId: batch.subjectId, batchId: batch.id, month: batch.month, batchVersion: batch.version, versionId: version.id,
+      calculationVersion: version.version, sourceHash: version.sourceHash, netHash: netSnapshotHash(version.netSnapshot),
+      netSnapshot: version.netSnapshot, comparison, summary: comparisonSummary(comparison, version.netSnapshot.rows.length),
+      canEdit: scope.edit && !blockedReason, blockedReason };
+  }
 
   async list(subjectId: string, actor: PayrollActor): Promise<PayrollReadinessRow[]> {
     this.uuid(subjectId);
@@ -46,12 +176,14 @@ export class PayrollReadinessService {
       await this.access.assertDomain(tx, 'reconciliation');
       await this.access.assert(tx, actor, header.subjectId, 'payroll_edit');
       await lockPayrollSubject(tx, header.subjectId, 'formal');
+      await lockPayrollAuthorization(tx, header.subjectId);
       await this.access.assert(tx, actor, header.subjectId, 'payroll_edit');
       await this.access.assertDomain(tx, 'reconciliation');
       const batch = await this.batch(tx, input.batchId);
       if (batch.subjectId !== header.subjectId) throw changed();
       const identity = { id: input.requestId, batchId: input.batchId, batchVersion: input.expectedVersion,
-        firstMonth: input.firstMonth, reference: input.reference, submittedById: actor.id };
+        firstMonth: input.firstMonth, reference: input.reference, submittedById: actor.id,
+        expectedComparisonRevision: input.expectedComparisonRevision, comparisonHash: input.comparisonHash };
       const existing = await tx.systemConfig.findUnique({ where: { key: REQUEST + input.requestId } });
       if (existing) {
         const previous = parsePayrollReadinessRecord(existing.value, input.requestId);
@@ -74,9 +206,15 @@ export class PayrollReadinessService {
       if (!version) throw changed();
       await this.path(tx, batch.subjectId, version, actor.id);
       await this.fresh(tx, batch, version);
+      const comparison = await this.readComparison(tx, batch, version);
+      if (!comparison || comparison.revision !== input.expectedComparisonRevision || comparison.hash !== input.comparisonHash
+        || !comparisonSummary(comparison, (version.netSnapshot as unknown as import('./payroll-net').PayrollNetSnapshot).rows.length).ready) {
+        throw new ConflictException('请先逐人补齐历史实付和扣缴事实，为差额填写说明及依据，再按最新对账证据提交签收');
+      }
       await this.access.assert(tx, actor, batch.subjectId, 'payroll_edit');
       await this.path(tx, batch.subjectId, version, actor.id);
-      const record: PayrollReadinessRecord = { schema: 1, ...identity, subjectId: batch.subjectId,
+      const { expectedComparisonRevision: _revision, comparisonHash: _comparisonHash, ...storedIdentity } = identity;
+      const record: PayrollReadinessRecord = { schema: 2, ...storedIdentity, comparison, subjectId: batch.subjectId,
         versionId: version.id, calculationVersion: version.version, version: 1, month: batch.month,
         sourceHash: version.sourceHash, netHash: netSnapshotHash(version.netSnapshot), status: 'pending',
         approvalStep: 0, approvalPath: [...version.approvalPath], reviewerCount: version.reviewerCount,
@@ -110,6 +248,9 @@ export class PayrollReadinessService {
         const batch = await this.batch(tx, record.batchId), version = batch.versions[0];
         if (!version || batch.subjectId !== record.subjectId || batch.month !== record.month) throw changed();
         this.frozen(record, version);
+        const comparison = await this.readComparison(tx, batch, version);
+        if (!record.comparison || !comparison || comparison.hash !== record.comparison.hash || comparison.revision !== record.comparison.revision
+          || !comparisonSummary(comparison, comparison.rows.length).ready) throw new ConflictException('历史实付对账证据缺失或已变化，请退回后重新核对并提交签收');
         await this.path(tx, record.subjectId, version, record.submittedById);
         await this.fresh(tx, batch, version);
         await this.access.assert(tx, { id: record.submittedById }, record.subjectId, 'payroll_edit');
@@ -232,7 +373,7 @@ export class PayrollReadinessService {
     assertPayrollNetShape(version.netSnapshot);
     assertPayrollNetLines(version.netSnapshot, version.lines, version.gross, 'reconciliation');
     const actors = await tx.user.findMany({ where: { id: { in: [...new Set([record.submittedById, ...record.approvalPath])] } }, select: { id: true, name: true } });
-    return { request: this.row(record), netSnapshot: version.netSnapshot,
+    return { request: this.row(record), netSnapshot: version.netSnapshot, comparison: record.comparison ?? null,
       lines: version.lines.map(line => ({ id: line.id, employeeId: line.employeeId, attributionMonth: line.attributionMonth, itemCode: line.itemCode,
         status: line.status, entitlement: line.entitlement?.toFixed(2) ?? null, paidBefore: line.paidBefore?.toFixed(2) ?? null,
         amount: line.amount?.toFixed(2) ?? null, evidence: line.evidence })), actors,
@@ -263,6 +404,7 @@ export class PayrollReadinessService {
       const scope = await this.scope(tx, header.subjectId, actor);
       if (!this.visible(header, actor, scope)) throw new ForbiddenException('没有该首月签收请求的办理权限');
       await lockPayrollSubject(tx, header.subjectId, 'formal');
+      await lockPayrollAuthorization(tx, header.subjectId);
       await this.access.assertDomain(tx, 'reconciliation');
       const record = await this.record(tx, id);
       if (record.subjectId !== header.subjectId) throw changed();
@@ -280,7 +422,7 @@ export class PayrollReadinessService {
     return batch;
   }
   private row(record: PayrollReadinessRecord): PayrollReadinessRow {
-    const { schema: _schema, requestHash: _hash, batchVersion: _batchVersion, ...row } = record;
+    const { schema: _schema, requestHash: _hash, batchVersion: _batchVersion, comparison: _comparison, ...row } = record;
     return row;
   }
   private async save(tx: Prisma.TransactionClient, record: PayrollReadinessRecord, actor: PayrollActor) {
@@ -291,6 +433,7 @@ export class PayrollReadinessService {
     return tx.payrollEvent.create({ data: { subjectId: record.subjectId, batchId: record.batchId, version: record.calculationVersion, actorId: actor.id, action,
       metadata: { requestId: record.id, beforeVersion, afterVersion: record.version, status: record.status, approvalStep: record.approvalStep,
         versionId: record.versionId, sourceHash: record.sourceHash, netHash: record.netHash, firstMonth: record.firstMonth,
+        comparisonHash: record.comparison?.hash ?? null, comparisonRevision: record.comparison?.revision ?? null,
         note: record.closeNote ?? record.decisions.at(-1)?.note ?? null } } });
   }
   private input<T extends object>(type: ClassConstructor<T>, raw: unknown): T {

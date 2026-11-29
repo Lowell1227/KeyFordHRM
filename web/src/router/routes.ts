@@ -311,6 +311,12 @@ export const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/payroll/monthly',
+    name: 'PayrollMonthly',
+    component: () => import('@/views/compensation/payroll/PayrollMonthlyView.vue'),
+    meta: { requiresAuth: true, title: '月度算薪', payrollOnly: true, payrollCapabilities: ['attendance_edit', 'attendance_seal', 'payroll_view', 'payroll_edit', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '月度算薪', order: 0 } },
+  },
+  {
     path: '/payroll/attendance',
     name: 'PayrollAttendance',
     component: () => import('@/views/compensation/payroll/PayrollAttendanceView.vue'),

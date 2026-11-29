@@ -39,6 +39,9 @@ async function serve() {
   const iterator = commands[Symbol.asyncIterator]();
   const initial = JSON.parse((await iterator.next()).value);
   const setupOnly = initial.setupOnly === true;
+  const october = initial.october === true;
+  const octoberDatabase = october ? initial.databaseName : null;
+  if (october) assert.match(octoberDatabase, /^hrm_payroll_october_[a-f0-9]{16}$/);
   const sourceHashes = initial.sourceHashes;
   for (const [file, expected] of Object.entries(sourceHashes)) assert.equal(hash(fs.readFileSync(file)), expected, `Source/dependency drift: ${file}`);
   for (const name of ['@nestjs/testing', '@nestjs/config', '@nestjs/jwt', '@prisma/client', 'bcrypt', 'typescript', 'ts-node']) {
@@ -72,17 +75,37 @@ async function serve() {
   const PayrollSourcesService = load('payroll/payroll-sources.service', 'PayrollSourcesService');
   const PayrollBatchesService = load('payroll/payroll-batches.service', 'PayrollBatchesService');
   const PayrollReadinessService = load('payroll/payroll-readiness.service', 'PayrollReadinessService');
+  const PayrollMonthlyService = load('payroll/payroll-monthly.service', 'PayrollMonthlyService');
+  const PayrollMonthlyController = load('payroll/payroll-monthly.controller', 'PayrollMonthlyController');
+  const RuntimeSettingsService = load('system-configuration/runtime-settings.service', 'RuntimeSettingsService');
   const PayrollExportService = load('payroll/payroll-export.service', 'PayrollExportService');
   const RosterSensitiveExportService = load('users/roster-sensitive-export.service', 'RosterSensitiveExportService');
   const ResponseInterceptor = load('common/interceptors/response.interceptor', 'ResponseInterceptor');
   const HttpExceptionFilter = load('common/filters/http-exception.filter', 'HttpExceptionFilter');
   const { payrollDays } = require('/app/src/payroll/payroll-data.service');
   const { fictionalDeductionsInput } = require('/app/src/payroll/payroll-deductions-preview.fixture');
-  const values = { PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'true', HRM_PREVIEW: 'false', ENABLE_TEST_QUICK_LOGIN: 'false', JWT_EXPIRES_IN: '1h' };
+  const values = { PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'true', HRM_PREVIEW: 'false', ENABLE_TEST_QUICK_LOGIN: 'false', JWT_EXPIRES_IN: '1h',
+    ...(october ? { DINGTALK_ATTENDANCE_SYNC_ENABLED: 'true', DINGTALK_ATTENDANCE_WORKFLOW_READ_CONFIRMED: 'true',
+      DINGTALK_CORP_ID: 'fictional-october-corp', DINGTALK_APP_KEY: 'fictional-october-app' } : {}) };
   const config = new ConfigService({ ...values, [VALIDATED_ENV_PROPNAME]: { ...values } });
-  const db = new PrismaService({ log: [], errorFormat: 'minimal' });
+  let ownedUrl;
+  if (october) {
+    ownedUrl = new URL(process.env.DATABASE_URL); ownedUrl.pathname = `/${octoberDatabase}`;
+    const migrated = spawnSync(process.execPath, [require.resolve('prisma/build/index.js'), 'migrate', 'deploy'], {
+      cwd: '/app', env: { ...process.env, DATABASE_URL: ownedUrl.href }, encoding: 'utf8', timeout: 120000,
+    });
+    assert.equal(migrated.status, 0, 'Owned October database migration failed; output withheld');
+  }
+  const db = new PrismaService({ log: [], errorFormat: 'minimal', ...(october ? { datasources: { db: { url: ownedUrl.href } } } : {}) });
   let gatewayCalls = 0;
   const setupControllers = [], setupProviders = [];
+  const octoberRuntime = october ? require('./payroll-october.fixture.cjs').runtime() : null;
+  if (october) {
+    setupControllers.push(PayrollMonthlyController, load('payroll/payroll-attendance-sync.controller', 'PayrollAttendanceSyncController'));
+    setupProviders.push(PayrollMonthlyService, { provide: load('payroll/payroll-attendance-sync.service', 'PayrollAttendanceSyncService'),
+      useFactory: (client, access, data) => new (load('payroll/payroll-attendance-sync.service', 'PayrollAttendanceSyncService'))(client, access, data,
+        octoberRuntime.gateway, octoberRuntime.dingtalk, config), inject: [PrismaService, PayrollAccessService, PayrollDataService] });
+  }
   if (setupOnly) {
     setupControllers.push(load('contract-subjects/contract-subjects.controller', 'ContractSubjectsController'));
     setupProviders.push(load('contract-subjects/contract-subjects.service', 'ContractSubjectsService'));
@@ -101,7 +124,7 @@ async function serve() {
   }
   const module = await Test.createTestingModule({
     controllers: [AuthController, PayrollController, PayrollReadinessController, ...setupControllers],
-    providers: [{ provide: PrismaService, useValue: db }, { provide: ConfigService, useValue: config },
+    providers: [{ provide: PrismaService, useValue: db }, { provide: ConfigService, useValue: config }, { provide: RuntimeSettingsService, useValue: config },
       { provide: JwtService, useValue: new JwtService({ secret: randomBytes(32).toString('hex'), signOptions: { expiresIn: '1h' } }) },
       { provide: DingtalkService, useValue: Object.freeze({}) },
       AuthService, BusinessCapabilitiesService, EmployeeEffectiveDateService, PayrollAccessService, PayrollDataService, PayrollGrantsService,
@@ -120,7 +143,12 @@ async function serve() {
   app.useGlobalInterceptors(new ResponseInterceptor()); app.useGlobalFilters(new HttpExceptionFilter());
   await app.init();
   const [identity] = await db.$queryRawUnsafe('SELECT current_database() AS db, current_user AS role');
-  assert.deepEqual(identity, { db: 'hrm_preview', role: 'hrm_preview' });
+  assert.deepEqual(identity, { db: october ? octoberDatabase : 'hrm_preview', role: 'hrm_preview' });
+  if (october) {
+    assert.equal(await db.user.count(), 0, 'Owned October database must start empty');
+    await db.systemConfig.create({ data: { key: 'local_preview_fixture_v1', value: { fictional: true, task: 'payroll-october' } } });
+    await db.systemConfig.create({ data: { key: 'payroll_preview_fixture_v1', value: { fictional: true, subjectIds: [randomUUID()], employeeIds: [], actors: {} } } });
+  }
   const marker = await db.systemConfig.findUniqueOrThrow({ where: { key: 'local_preview_fixture_v1' } });
   assert.equal(marker.value.fictional, true);
   const originalDemo = await db.systemConfig.findUniqueOrThrow({ where: { key: 'payroll_preview_fixture_v1' } });
@@ -153,7 +181,8 @@ async function serve() {
     for (const file of loaded) assert.equal(hash(fs.readFileSync(file)), sourceHashes[file.slice('/app/'.length)], `Loaded source drift: ${file}`);
   };
   const services = { access: module.get(PayrollAccessService), grants: module.get(PayrollGrantsService), data: module.get(PayrollDataService),
-    releases: module.get(PayrollParameterReleasesService), batches: module.get(PayrollBatchesService) };
+    releases: module.get(PayrollParameterReleasesService), batches: module.get(PayrollBatchesService), readiness: module.get(PayrollReadinessService),
+    ...(october ? { sync: module.get(load('payroll/payroll-attendance-sync.service', 'PayrollAttendanceSyncService')) } : {}) };
   const fixtures = [];
   async function emptySetupState(subjectId) {
     const state = {};
@@ -278,14 +307,21 @@ async function serve() {
       assert.deepEqual(marker.value.manifest.users, fixture.users);
       const ids = Object.values(fixture.users), subjectScope = { subjectId: fixture.subjectId }, versionScope = { version: { batch: subjectScope } };
       const people = await tx.user.findMany({ where: { id: { in: ids } } });
-      assert.equal(people.length, ids.length); assert.ok(people.every(person => person.employeeNo.startsWith(fixture.prefix) && !person.dingtalkId && !person.dingtalkUnionId));
+      assert.equal(people.length, ids.length); assert.ok(people.every(person => {
+        const role = Object.entries(fixture.users).find(([, id]) => id === person.id)?.[0];
+        const ownedBinding = october && ['hr', 'employee', 'second'].includes(role)
+          && person.dingtalkId === `${fixture.prefix}_${role}_dt` && person.dingtalkUnionId === `${fixture.prefix}_${role}_union`;
+        return person.employeeNo.startsWith(fixture.prefix) && (ownedBinding || !person.dingtalkId && !person.dingtalkUnionId);
+      }));
       const requests = await tx.systemConfig.findMany({ where: { key: { startsWith: 'payroll_readiness_request:' }, value: { path: ['subjectId'], equals: fixture.subjectId } } });
-      await tx.systemConfig.deleteMany({ where: { key: { in: [fixture.key, `payroll_formal_readiness:${fixture.subjectId}`, ...requests.map(row => row.key)] } } });
+      const comparisons = await tx.systemConfig.findMany({ where: { OR: [{ key: { startsWith: 'payroll_reconciliation' } }, { key: { startsWith: 'payroll_recon_r:' } }],
+        value: { path: ['subjectId'], equals: fixture.subjectId } } });
+      await tx.systemConfig.deleteMany({ where: { key: { in: [fixture.key, `payroll_formal_readiness:${fixture.subjectId}`, ...requests.map(row => row.key), ...comparisons.map(row => row.key)] } } });
       await tx.payrollNetReservation.deleteMany({ where: subjectScope }); await tx.payrollNetPayment.deleteMany({ where: subjectScope });
       await tx.payrollSettlement.deleteMany({ where: { line: versionScope } }); await tx.payrollReservation.deleteMany({ where: subjectScope });
       await tx.payrollDecision.deleteMany({ where: versionScope }); await tx.payrollExportRecord.deleteMany({ where: versionScope });
       await tx.payrollLine.deleteMany({ where: versionScope }); await tx.payrollVersion.deleteMany({ where: { batch: subjectScope } });
-      for (const model of ['payrollBatch', 'payrollEvent', 'payrollParameterRelease', 'payrollAdjustment', 'payrollOpeningBalance', 'payrollStandard', 'payrollDeductionProfile', 'payrollPolicy', 'payrollAttendanceSnapshot', 'payrollGrant']) await tx[model].deleteMany({ where: subjectScope });
+      for (const model of ['payrollBatch', 'payrollEvent', 'payrollParameterRelease', 'payrollAdjustment', 'payrollOpeningBalance', 'payrollStandard', 'payrollDeductionProfile', 'payrollPolicy', 'payrollAttendanceSyncSource', 'payrollAttendanceSyncJob', 'payrollAttendanceSnapshot', 'payrollGrant']) await tx[model].deleteMany({ where: subjectScope });
       await tx.employmentRecord.deleteMany({ where: { id: { in: fixture.employmentIds ?? [fixture.employmentId] }, userId: { in: ids } } });
       await tx.user.updateMany({ where: { id: { in: ids } }, data: { directManagerId: null } });
       await tx.user.deleteMany({ where: { id: { in: ids }, employeeNo: { startsWith: fixture.prefix } } });
@@ -297,13 +333,27 @@ async function serve() {
     assert.equal(gatewayCalls, 0);
     fixtures.length = 0;
   }
+  let ownedWorker, workerBusy = false, ownedWork = Promise.resolve();
+  async function createOctoberFixture() {
+    octoberRuntime.preparing = true;
+    try { await ownedWork; return await require('./payroll-october.fixture.cjs').create({ db, services, fixtures, runtime: octoberRuntime, guard }); }
+    finally { octoberRuntime.preparing = false; }
+  }
   try {
     guard(); await app.listen(3001, '127.0.0.1'); line({ ready: true, sourceCount: loaded.length });
+    if (october) {
+      ownedWorker = setInterval(() => {
+        if (!octoberRuntime.preparing && !workerBusy) {
+          workerBusy = true; ownedWork = services.sync.dispatch().finally(() => { workerBusy = false; });
+        }
+      }, 1000);
+      ownedWorker.unref();
+    }
     for await (const raw of { [Symbol.asyncIterator]: () => iterator }) {
       const command = JSON.parse(raw);
       try {
         if (command.op !== 'stop') guard();
-        const data = command.op === 'create' ? await (setupOnly ? createSetupFixture() : createFixture())
+        const data = command.op === 'create' ? await (october ? createOctoberFixture() : setupOnly ? createSetupFixture() : createFixture())
           : command.op === 'inspect' && setupOnly ? (assert.ok(fixtures.some(fixture => fixture.subjectId === command.subjectId)),
             { emptyState: await emptySetupState(command.subjectId), gatewayCalls, environmentUnchanged: hash(process.env) === environment })
           : command.op === 'inspect' ? await inspect(command.subjectId)
@@ -311,20 +361,29 @@ async function serve() {
         line({ id: command.id, data }); if (command.op === 'stop') break;
       } catch (error) { line({ id: command.id, error: `${error.name}:${error.message}` }); }
     }
-  } finally { if (fixtures.length) await cleanup(); await app.close(); }
+  } finally { clearInterval(ownedWorker); await ownedWork; if (fixtures.length) await cleanup(); await app.close(); }
 }
 
 async function run() {
   const apiRoot = path.join(root, 'api'), webRoot = path.join(root, 'web');
+  const october = process.argv.includes('--october');
   const inspect = JSON.parse(spawnSync('docker', ['inspect', container], { encoding: 'utf8' }).stdout)[0];
   const mount = inspect.Mounts.find(row => row.Destination === '/app');
   const normalizeMount = value => value.replaceAll('\\', '/').toLowerCase();
   const dockerDesktopMount = `/run/desktop/mnt/host/${apiRoot[0]}${apiRoot.slice(2)}`;
   assert.ok([apiRoot, dockerDesktopMount].map(normalizeMount).includes(normalizeMount(mount.Source)), 'Verification mount must be this exact checkout');
   assert.ok(!Object.values(inspect.NetworkSettings.Ports ?? {}).some(value => value?.length), 'Verification container must remain unpublished');
-  const sourceHashes = Object.fromEntries([...files(path.join(apiRoot, 'src')).filter(file => file.endsWith('.ts')), path.join(apiRoot, 'package.json'), path.join(apiRoot, 'package-lock.json'), path.join(apiRoot, 'prisma/schema.prisma'), path.join(apiRoot, script)].map(file => [path.relative(apiRoot, file).replaceAll('\\', '/'), hash(fs.readFileSync(file))]));
+  const sourceHashes = Object.fromEntries([...files(path.join(apiRoot, 'src')).filter(file => file.endsWith('.ts')), ...files(path.join(apiRoot, 'test/payroll')).filter(file => file.endsWith('.cjs')), path.join(apiRoot, 'package.json'), path.join(apiRoot, 'package-lock.json'), path.join(apiRoot, 'prisma/schema.prisma')].map(file => [path.relative(apiRoot, file).replaceAll('\\', '/'), hash(fs.readFileSync(file))]));
   const webSources = Object.fromEntries(files(path.join(webRoot, 'src')).filter(file => /\.(ts|vue|css)$/.test(file)).map(file => [file, hash(fs.readFileSync(file))]));
-  const processApi = spawn('docker', ['exec', '-i', container, 'node', script, '--api'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const databaseName = october ? `hrm_payroll_october_${randomBytes(8).toString('hex')}` : null;
+  if (october) {
+    const postgres = JSON.parse(spawnSync('docker', ['inspect', 'hrm-postgres-1'], { encoding: 'utf8' }).stdout)[0];
+    assert.equal(postgres.Config.Labels['com.docker.compose.project'], 'hrm');
+    const created = spawnSync('docker', ['exec', '-i', 'hrm-postgres-1', 'sh', '-c', 'exec psql -U "$POSTGRES_USER" -d postgres -v ON_ERROR_STOP=1'],
+      { input: `CREATE DATABASE ${databaseName} OWNER hrm_preview;`, encoding: 'utf8' });
+    assert.equal(created.status, 0, 'Could not create the owned fictional October database; no server output copied');
+  }
+  const processApi = spawn('docker', ['exec', '-i', container, 'node', '--max-old-space-size=512', script, '--api'], { stdio: ['pipe', 'pipe', 'pipe'] });
   let sequence = 0, readyResolve, readyReject;
   const pending = new Map(), controlToken = randomBytes(32).toString('hex');
   const started = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
@@ -344,30 +403,51 @@ async function run() {
     processApi.stdin.write(JSON.stringify({ id, op, ...extra }) + '\n');
   });
   const setupOnly = process.argv.includes('--setup-only');
-  processApi.stdin.write(JSON.stringify({ sourceHashes, setupOnly }) + '\n');
-  let proxy, vite, test, cleanupEvidence;
+  processApi.stdin.write(JSON.stringify({ sourceHashes, setupOnly, october, databaseName }) + '\n');
+  let proxy, vite, test, cleanupEvidence, octoberFixture;
   try {
     const ready = await Promise.race([started, new Promise((_, reject) => setTimeout(() => reject(new Error('Isolated API startup timeout')), 90000).unref())]);
     proxy = http.createServer(async (request, response) => {
       try {
         let body = ''; for await (const part of request) { body += part; assert.ok(body.length < 1000000); }
+        if (october && request.url === '/__october') {
+          response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>10月薪酬隔离验收</title><style>body{font:16px system-ui;max-width:700px;margin:40px auto;padding:16px}button{margin:8px;padding:12px}p{line-height:1.7}</style><h1>10月薪酬隔离验收</h1><p>仅虚构资料。选择角色后进入同一公司的2026年10月办理页；不连接真实钉钉、不发消息、不产生正式工资付款。</p><div>${Object.entries({hr:'工资经办',manager:'资料主管',reviewer:'工资复核',approver:'最终签收'}).map(([role,label])=>`<button onclick="login('${role}')">${label}</button>`).join('')}</div><p id="status"></p><script>async function login(role){document.getElementById('status').textContent='正在登录隔离测试账号';const r=await fetch('/__october/session',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({role})});const b=await r.json();if(!r.ok){document.getElementById('status').textContent='登录失败，请联系本轮验收负责人';return}localStorage.clear();localStorage.setItem('token',b.token);localStorage.setItem('expiresAt',String(Date.now()+b.expiresIn*1000));localStorage.setItem('passwordChangeRequired','false');location.href=b.target}</script>`); return;
+        }
+        let apiPath = request.url;
+        if (october && request.url === '/__october/session' && request.method === 'POST') {
+          const role = JSON.parse(body).role;
+          assert.ok(['hr', 'manager', 'reviewer', 'approver'].includes(role) && octoberFixture);
+          body = JSON.stringify(octoberFixture.credentials[role]); apiPath = '/api/v1/auth/login';
+        }
         if (request.url.startsWith('/__readiness-ui/')) {
           assert.equal(request.headers['x-readiness-ui-run'], controlToken);
+          if (october && request.url.endsWith('/stop')) {
+            response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"stopping":true}');
+            setTimeout(() => process.emit('SIGINT'), 50); return;
+          }
           const data = await call(request.url.endsWith('/create') ? 'create' : 'inspect', body ? JSON.parse(body) : {});
           response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(data)); return;
         }
-        assert.ok(request.url.startsWith('/api/v1/'));
+        assert.ok(apiPath.startsWith('/api/v1/'));
         const forwarding = spawn('docker', ['exec', '-i', container, 'node', script, '--forward'], { stdio: ['pipe', 'pipe', 'pipe'] });
         let output = '';
         forwarding.stdout.on('data', part => { output += part; });
         forwarding.stderr.resume();
         forwarding.on('exit', code => {
           if (code !== 0) { response.writeHead(502); response.end('Isolated API forward failed'); return; }
-          try { const value = JSON.parse(output); response.writeHead(value.status, value.headers); response.end(Buffer.from(value.body, 'base64')); }
+          try { const value = JSON.parse(output);
+            if (apiPath !== request.url) {
+              const login = JSON.parse(Buffer.from(value.body, 'base64').toString());
+              response.writeHead(value.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+              response.end(JSON.stringify(value.status === 201 || value.status === 200 ? { ...login.data,
+                target: `/payroll/monthly?subjectId=${octoberFixture.subjectId}&month=2026-10` } : { error: 'Fictional login rejected' }));
+            } else { response.writeHead(value.status, value.headers); response.end(Buffer.from(value.body, 'base64')); } }
           catch { response.writeHead(502); response.end('Invalid isolated API response'); }
         });
         const headers = { ...request.headers, host: '127.0.0.1:3001', connection: 'close' }; delete headers['transfer-encoding'];
-        forwarding.stdin.end(JSON.stringify({ path: request.url, method: request.method, headers, body: Buffer.from(body).toString('base64') }));
+        if (apiPath !== request.url) { delete headers['content-length']; headers['content-type'] = 'application/json'; }
+        forwarding.stdin.end(JSON.stringify({ path: apiPath, method: request.method, headers, body: Buffer.from(body).toString('base64') }));
       } catch { response.writeHead(500); response.end('Isolated verification refused request'); }
     });
     await new Promise((resolve, reject) => { proxy.once('error', reject); proxy.listen(3011, '127.0.0.1', resolve); });
@@ -385,8 +465,39 @@ async function run() {
       plugins: [vue(), auto({ dts: false, resolvers: [ElementPlusResolver()] }), components({ dts: false, resolvers: [ElementPlusResolver()] })],
       optimizeDeps: { force: process.argv.includes('--cold'), include: ['vue', 'vue-router', 'element-plus', '@element-plus/icons-vue', 'pinia', 'axios', 'dayjs', 'echarts'] },
       resolve: { alias: { '@': path.join(webRoot, 'src') } }, define: { 'import.meta.env.VITE_PREVIEW_MODE': JSON.stringify('false'), 'import.meta.env.VITE_API_BASE_URL': JSON.stringify('') },
-      server: { host: '127.0.0.1', port: 5175, strictPort: true, proxy: { '/api': { target: 'http://127.0.0.1:3011', changeOrigin: true } } }, logLevel: 'error' });
+      server: { host: '127.0.0.1', port: october ? 5174 : 5175, strictPort: true, proxy: {
+        '/api': { target: 'http://127.0.0.1:3011', changeOrigin: true }, ...(october ? { '/__october': { target: 'http://127.0.0.1:3011' }, '/__readiness-ui': { target: 'http://127.0.0.1:3011' } } : {}),
+      } }, logLevel: 'error' });
     await vite.listen();
+    if (october) {
+      const fixture = await call('create');
+      octoberFixture = fixture;
+      const fixtureFile = path.join(root, 'test-results/payroll-october/private-fixture.json');
+      fs.mkdirSync(path.dirname(fixtureFile), { recursive: true });
+      fs.writeFileSync(fixtureFile, JSON.stringify({ ...fixture, controlToken }));
+      if (!process.argv.includes('--no-warmup')) {
+        const { chromium } = require(require.resolve('playwright', { paths: [webRoot] }));
+        const browser = await chromium.launch({ headless: true });
+        try {
+          const page = await browser.newPage(); let writes = 0, settled = false;
+          await page.route('**/*', route => new URL(route.request().url()).origin === 'http://127.0.0.1:5174' ? route.continue() : route.abort());
+          page.on('request', request => { if (request.method() === 'POST') writes++; });
+          for (let attempt = 0; attempt < 3 && !settled; attempt++) {
+            await page.goto('http://127.0.0.1:5174/login'); await page.waitForLoadState('networkidle');
+            try {
+              await page.evaluate(async () => { for (const source of ['/src/views/compensation/payroll/PayrollMonthlyView.vue',
+                '/src/views/compensation/payroll/PayrollBatchesView.vue']) await import(source); });
+              await page.waitForLoadState('networkidle'); settled = true;
+            } catch (error) { if (!/context was destroyed|Failed to fetch dynamically imported module|Importing a module/.test(error.message)) throw error; }
+          }
+          assert.ok(settled, 'Anonymous October dependency warmup did not settle'); assert.equal(writes, 0);
+        } finally { await browser.close(); }
+      }
+      line({ started: true, frontend: 'http://localhost:5174', fictional: true, partialAttendance: fixture.attendanceEvidence,
+        sourceCount: ready.sourceCount, realControllers: true });
+      await new Promise(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+      return;
+    }
     if (!process.argv.includes('--no-warmup')) {
       const { chromium } = require(require.resolve('playwright', { paths: [webRoot] }));
       const browser = await chromium.launch({ headless: true });

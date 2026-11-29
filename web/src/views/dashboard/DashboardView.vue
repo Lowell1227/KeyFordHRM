@@ -129,6 +129,7 @@ const roleQuickActions = computed<DashboardQuickAction[]>(() => {
     { label: '应聘与面试', description: '跟进应聘和面试安排', path: '/talent-interviews' },
     { label: '招聘需求', description: '查看和办理招聘需求', path: '/recruitment/demands' },
     { label: '录用确认', description: '独立确认录用申请', path: '/talent-hiring' },
+    { label: '月度算薪', description: '核对本月缺项和下一办理步骤', path: '/payroll/monthly' },
     { label: '工资资料', description: '维护工资规则与标准', path: '/payroll/standards' },
     { label: '扣缴资料', description: '维护个人扣缴依据', path: '/payroll/deductions' },
     { label: '资料审核', description: '提交和审核工资资料', path: '/payroll/parameter-reviews' },

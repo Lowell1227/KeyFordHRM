@@ -246,7 +246,7 @@ test('personnel operator gets existing archive, entry/exit, recruitment and subj
       subjects: [{ id: 'fictional-subject', capabilities: ['payroll_edit', 'attendance_edit', 'attendance_seal', 'payroll_export', 'payroll_settle'] }] } });
   const paths = view.state.roleQuickActions.value.map(row => row.path);
   for (const path of ['/users', '/entry-exit', '/talents', '/recruitment/intakes', '/recruitment/demands', '/talent-interviews',
-    '/payroll/standards', '/payroll/attendance', '/payroll/batches', '/payroll/results']) assert.ok(paths.includes(path), path);
+    '/payroll/monthly', '/payroll/standards', '/payroll/attendance', '/payroll/batches', '/payroll/results']) assert.ok(paths.includes(path), path);
   for (const path of ['/entry-exit?tab=reviews', '/approval', '/publish', '/payroll/approvals', '/talent-hiring']) assert.equal(paths.includes(path), false, path);
   view.auth.user.payrollAccess.subjects = []; await flush();
   assert.equal(view.state.roleQuickActions.value.some(row => row.path.startsWith('/payroll/')), false);
@@ -256,7 +256,7 @@ test('narrow hiring, recruitment-demand and payroll reviewers see only their exi
   const cases = [
     [{ sysRole: 'employee', hrCapabilities: ['talent_hiring_confirm'] }, ['/talent-hiring']],
     [{ sysRole: 'hr_user', hrCapabilities: ['recruitment_demand_review'] }, ['/recruitment/demands']],
-    [{ sysRole: 'employee', payrollAccess: { enabled: true, subjects: [{ capabilities: ['payroll_review'] }] } }, ['/payroll/approvals']],
+    [{ sysRole: 'employee', payrollAccess: { enabled: true, subjects: [{ capabilities: ['payroll_review'] }] } }, ['/payroll/monthly', '/payroll/approvals']],
     [{ sysRole: 'employee' }, []],
   ];
   for (const [actor, expected] of cases) {

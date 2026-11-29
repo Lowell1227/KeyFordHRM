@@ -17,7 +17,7 @@ const identity = () => ['hrm-api-1', 'hrm-web-1', 'kayford-deploy-api-1', 'kayfo
 
 async function run() {
   const action = process.argv[2] ?? 'start';
-  if (!['start', 'stop'].includes(action)) throw new Error('Use start or stop');
+  if (!['start', 'prepare', 'stop'].includes(action)) throw new Error('Use start, prepare or stop');
   const before = identity(), env = parseEnv(readFileSync(resolve(root, '.env.preview.local'), 'utf8'));
   validatePreviewConfig(env);
   if (!JSON.parse(docker(['network', 'inspect', 'hrm_internal']))[0].Internal) throw new Error('Verification requires the existing internal-only network');
@@ -33,7 +33,7 @@ async function run() {
     const server = createServer(); server.once('error', () => reject(new Error('Loopback port 5174 is occupied')));
     server.listen(5174, '127.0.0.1', () => server.close(error => error ? reject(error) : done()));
   });
-  for (const service of ['api', 'web']) {
+  for (const service of action === 'prepare' ? ['api'] : ['api', 'web']) {
     const source = inspect(`hrm-${service}-1`); assertDevContainer(source, service);
     const dependencies = source.Mounts.find(mount => mount.Type === 'volume' && mount.Destination === '/app/node_modules');
     if (!dependencies) throw new Error('Existing dependencies are unavailable');
@@ -45,18 +45,25 @@ async function run() {
     }
     docker(['run', '--rm', '--user', '0', '--network', 'none', '--entrypoint', 'sh', '-v', `${dependencies.Name}:/from:ro`, '-v', `${volume}:/to`, source.Image, '-c', 'if [ ! -f /to/.hrm-payroll-dependencies-ready ]; then cp -a /from/. /to/ && touch /to/.hrm-payroll-dependencies-ready; fi']);
   }
-  docker([...compose, 'up', '-d', '--no-build', '--no-deps', 'payrollverifyapi', 'payrollverifyweb']);
+  if (action === 'prepare') {
+    docker([...compose, 'run', '-d', '--no-deps', '--name', 'hrm-payroll-verify-payrollverifyapi-1', 'payrollverifyapi', 'sh', '-c',
+      'node prisma/preview-guard.cjs && ./node_modules/.bin/prisma generate && ./node_modules/.bin/prisma migrate deploy && NODE_OPTIONS=--max-old-space-size=1536 npm run build && touch /tmp/hrm-payroll-prepared && sleep infinity']);
+  } else docker([...compose, 'up', '-d', '--no-build', '--no-deps', 'payrollverifyapi', 'payrollverifyweb']);
   const deadline = Date.now() + 240000;
   while (Date.now() < deadline) {
     let healthy = false;
     try {
-      const response = await fetch('http://127.0.0.1:5174/api/v1/health', { signal: AbortSignal.timeout(4000) });
-      const body = await response.json();
-      healthy = response.ok && (body.status === 'ok' || body.data?.status === 'ok');
+      if (action === 'prepare') healthy = docker(['exec', 'hrm-payroll-verify-payrollverifyapi-1', 'test', '-f', '/tmp/hrm-payroll-prepared']) === '';
+      else {
+        const response = await fetch('http://127.0.0.1:5174/api/v1/health', { signal: AbortSignal.timeout(4000) });
+        const body = await response.json();
+        healthy = response.ok && (body.status === 'ok' || body.data?.status === 'ok');
+      }
     } catch { /* Compilation and additive isolated migrations may still be running. */ }
     if (healthy) {
       if (identity() !== before) throw new Error('Shared preview or production changed independently; investigate');
-      console.log('Temporary verification ready at http://localhost:5174; fixed preview and production container IDs unchanged.');
+      console.log(action === 'prepare' ? 'Owned fictional API dependencies, schema and build prepared; no API port published. Shared service IDs unchanged.'
+        : 'Temporary verification ready at http://localhost:5174; fixed preview and production container IDs unchanged.');
       return;
     }
     await new Promise(done => setTimeout(done, 2000));
