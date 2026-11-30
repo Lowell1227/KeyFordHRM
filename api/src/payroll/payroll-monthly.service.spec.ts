@@ -93,7 +93,7 @@ describe('monthly payroll access and roster paging', () => {
     const s = setup(), id = randomUUID();
     s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
       user: { id, name: 'Fictional unassigned', employeeNo: 'F002' } }]);
-    const result = await s.service.roster({ subjectId: subject, month: '2026-10' }, s.person as any);
+    const result = await s.service.roster({ subjectId: subject, month: '2026-10', page: 1, pageSize: 20 }, s.person as any);
     expect(result.rows.find(row => row.employeeId === id)?.action?.path).toBe('/payroll/standards');
     expect(JSON.stringify(result)).not.toMatch(/relevantToSubject|archiveConflict/);
   });
@@ -106,7 +106,7 @@ describe('monthly payroll access and roster paging', () => {
       s.db.payrollParameterRelease.findMany.mockResolvedValue([s.release, { ...s.release, ruleId: policy.id,
         snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) }]);
     }
-    const result = await s.service.roster({ subjectId: subject, month: '2026-10' }, s.person as any);
+    const result = await s.service.roster({ subjectId: subject, month: '2026-10', page: 1, pageSize: 20 }, s.person as any);
     expect(result.rows.find(row => row.employeeId === employee)).toMatchObject({ status: 'conflict',
       action: { path: kind === 'employment' ? '/users' : '/payroll/standards' } });
   });
