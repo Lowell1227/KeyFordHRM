@@ -90,12 +90,30 @@ export class PayrollAccessService {
     const comparison = request.comparison;
     if (request.schema !== 2 || !comparison || !comparisonSummary(comparison, comparison.rows.length).ready
       || comparison.rows.some(row => !row || validateSync(plainToInstance(PayrollComparisonRowDto, row)).length)) return null;
+    if (lock) {
+      try {
+        // Recalculation updates the batch without rewriting the historical receipt.
+        await tx.$queryRaw`SELECT "id" FROM "payroll_batches" WHERE "id" = ${request.batchId}::uuid FOR SHARE`;
+      } catch (error) {
+        const failure = error as { code?: string; meta?: { code?: string } } | null;
+        if (failure?.code === 'P2034' || failure?.code === '40001' || failure?.code === 'P2010' && failure.meta?.code === '40001') {
+          throw new ConflictException('对账核算版本已变更，请刷新核对后重试');
+        }
+        throw error;
+      }
+    }
+    const batch = await tx.payrollBatch.findUnique({ where: { id: request.batchId }, select: {
+      id: true, subjectId: true, month: true, purpose: true, status: true, version: true,
+      versions: { orderBy: { version: 'desc' }, take: 1, select: { id: true } },
+    } });
+    if (!batch || batch.subjectId !== subjectId || batch.month !== request.month || batch.purpose !== 'reconciliation'
+      || batch.status !== 'calculated' || batch.version !== request.batchVersion || batch.versions[0]?.id !== request.versionId) return null;
     const version = await tx.payrollVersion.findUnique({ where: { id: request.versionId }, select: {
       id: true, batchId: true, version: true, status: true, voidedAt: true, sourceHash: true, netSnapshot: true,
     } });
     if (!version || version.batchId !== request.batchId || version.status !== 'calculated' || version.voidedAt) return null;
     try {
-      assertComparisonBinding(comparison, { id: request.batchId, subjectId, month: request.month, version: request.batchVersion }, version);
+      assertComparisonBinding(comparison, batch, version);
     } catch (error) {
       if (error instanceof ConflictException || error instanceof BadRequestException) return null;
       throw error;

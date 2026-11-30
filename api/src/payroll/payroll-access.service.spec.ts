@@ -124,6 +124,8 @@ describe('formal payroll first-month acceptance', () => {
       $transaction: jest.fn(),
       $queryRaw: jest.fn(),
       systemConfig: { findUnique: jest.fn(async ({ where }: any) => ({ value: where.key === `payroll_readiness_request:${requestId}` ? accepted : receipt() })) },
+      payrollBatch: { findUnique: jest.fn(async () => ({ id: accepted.batchId, subjectId, month: accepted.month,
+        purpose: 'reconciliation', status: 'calculated', version: accepted.batchVersion, versions: [{ id: accepted.versionId }] })) },
       payrollVersion: { findUnique: jest.fn(async () => ({ id: accepted.versionId, batchId: accepted.batchId,
         version: accepted.calculationVersion, status: 'calculated', voidedAt: null, sourceHash: accepted.sourceHash, netSnapshot: netSnapshot() })) },
       user: { findFirst: jest.fn().mockResolvedValue({ id: signerId }) },
@@ -147,6 +149,27 @@ describe('formal payroll first-month acceptance', () => {
     const { service, prisma, accepted } = fixture();
     delete accepted.comparison; accepted.schema = 1; accepted.requestHash = payrollReadinessRequestHash(accepted);
     expect(parsePayrollReadinessRecord(accepted, requestId).status).toBe('approved');
+    await expect(service.assertFormalPayrollReady(prisma, subjectId, '2026-11')).rejects.toThrow(ConflictException);
+    expect(await service.readiness(subjectId, actor)).toEqual(pending);
+  });
+  it('refuses an approved receipt when the reconciliation has been recalculated', async () => {
+    const { service, prisma, accepted } = fixture();
+    Object.assign(prisma, { payrollBatch: { findUnique: jest.fn(async () => ({
+      id: accepted.batchId, subjectId, month: accepted.month, purpose: 'reconciliation', status: 'calculated',
+      version: accepted.batchVersion + 1, versions: [{ id: otherSubject }],
+    })) } });
+    await expect(service.assertFormalPayrollReady(prisma, subjectId, '2026-11')).rejects.toThrow(ConflictException);
+    expect(await service.readiness(subjectId, actor)).toEqual(pending);
+  });
+  it.each(['absent', 'foreign', 'month', 'purpose', 'status', 'latest'])('refuses a changed reconciliation header (%s)', async fault => {
+    const { service, prisma } = fixture();
+    const batch = await prisma.payrollBatch.findUnique();
+    if (fault === 'foreign') batch.subjectId = otherSubject;
+    if (fault === 'month') batch.month = '2026-09';
+    if (fault === 'purpose') batch.purpose = 'formal';
+    if (fault === 'status') batch.status = 'voided';
+    if (fault === 'latest') batch.versions = [{ id: otherSubject }];
+    prisma.payrollBatch.findUnique.mockResolvedValue(fault === 'absent' ? null : batch);
     await expect(service.assertFormalPayrollReady(prisma, subjectId, '2026-11')).rejects.toThrow(ConflictException);
     expect(await service.readiness(subjectId, actor)).toEqual(pending);
   });
@@ -179,21 +202,36 @@ describe('formal payroll first-month acceptance', () => {
     expect(tx.systemConfig.findUnique).toHaveBeenCalledTimes(2);
   });
 
-  it('locks receipt then request rows before reading their facts inside the caller transaction', async () => {
+  it('locks receipt, request and current batch before reading their facts inside the caller transaction', async () => {
     const { service, prisma } = fixture();
     const tx = { ...prisma }; delete tx.$transaction;
     const order: string[] = [];
     tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, key: string) => {
-      expect(sql.join('?')).toMatch(/SELECT[\s\S]+FROM "system_configs"[\s\S]+FOR SHARE/);
+      expect(sql.join('?')).toMatch(/SELECT[\s\S]+FROM "(?:system_configs|payroll_batches)"[\s\S]+FOR SHARE/);
       order.push(`lock:${key}`); return [];
     });
     const find = tx.systemConfig.findUnique.getMockImplementation()!;
     tx.systemConfig.findUnique.mockImplementation(async (input: any) => {
       order.push(`read:${input.where.key}`); return find(input);
     });
+    const findBatch = tx.payrollBatch.findUnique.getMockImplementation()!;
+    tx.payrollBatch.findUnique.mockImplementation(async (input: any) => {
+      order.push(`read:${input.where.id}`); return findBatch(input);
+    });
     await expect(service.assertFormalPayrollReady(tx, subjectId, '2026-11')).resolves.toBeUndefined();
     expect(order).toEqual([`lock:payroll_formal_readiness:${subjectId}`, `read:payroll_formal_readiness:${subjectId}`,
-      `lock:payroll_readiness_request:${requestId}`, `read:payroll_readiness_request:${requestId}`]);
+      `lock:payroll_readiness_request:${requestId}`, `read:payroll_readiness_request:${requestId}`,
+      `lock:${approvedRequest().batchId}`, `read:${approvedRequest().batchId}`]);
+  });
+  it('rejects a recalculation conflict on the locking batch read instead of trusting a stale snapshot', async () => {
+    const { service, prisma } = fixture();
+    const tx = { ...prisma }; delete tx.$transaction;
+    tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) => {
+      if (sql.join('?').includes('payroll_batches')) throw { code: 'P2010', meta: { code: '40001' } };
+      return [];
+    });
+    await expect(service.assertFormalPayrollReady(tx, subjectId, '2026-11')).rejects.toThrow(ConflictException);
+    expect(tx.payrollBatch.findUnique).not.toHaveBeenCalled();
   });
 
   it('does not acquire row locks for a root-client precheck or readonly readiness metadata', async () => {
