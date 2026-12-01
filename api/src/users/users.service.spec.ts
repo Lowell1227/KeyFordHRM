@@ -78,6 +78,22 @@ describe('UsersService', () => {
       });
     });
 
+    it('hides a reopened first hire legacy date in the directory and user details while keeping a prior employment date', async () => {
+      const registered = new Date('2023-01-01T00:00:00Z');
+      const pending = { id: 'awaiting', status: UserStatus.pending_entry, entryDate: registered,
+        _count: { employeeChangeRequests: 1 }, externalIdentityBindings: [], employmentHistory: [] };
+      const prior = { ...pending, id: 'returning', employmentHistory: [{ id: 'previous-employment' }] };
+      const user = { count: jest.fn().mockResolvedValue(2), findMany: jest.fn().mockResolvedValue([pending, prior]),
+        groupBy: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValueOnce(pending).mockResolvedValueOnce(prior) };
+      const service = new UsersService({ user } as any, { getVisibleEmployeeFilter: jest.fn().mockResolvedValue({}) } as any, noBusinessIdentities as any);
+      const viewer = { id: 'viewer', sysRole: SysRole.employee, canViewAll: true } as any;
+      const list = await service.findAll({ page: 1, pageSize: 20, skip: 0, take: 20 } as any, viewer);
+      expect(list.items[0]).toMatchObject({ firstHireArrivalUnconfirmed: true, entryDate: null, companyTenure: '' });
+      expect(list.items[1]).toMatchObject({ firstHireArrivalUnconfirmed: false, entryDate: registered });
+      expect(await service.findOne(pending.id, viewer)).toMatchObject({ entryDate: null });
+      expect(await service.findOne(prior.id, viewer)).toMatchObject({ entryDate: registered });
+    });
+
     it.each([true, false])('filters cancelled first hires before counting/pagination and preserves viewer scope: %s', async cancelledOnboarding => {
       const scope = { deptId: 'visible-department' };
       const count = jest.fn().mockResolvedValue(0);

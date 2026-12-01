@@ -105,6 +105,27 @@ async function mockPage(page: Page, intercept?: (route: Route, url: URL) => Prom
 }
 
 for (const width of [1280, 390]) {
+  test(`恢复首次入职后档案区分原登记日期和实际入职，${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const person = { ...employee(), status: 'pending_entry', firstHireArrivalUnconfirmed: true,
+      companyTenure: '', entryDate: null };
+    await mockPage(page, async (route, url) => {
+      if (url.pathname.endsWith('/users')) await respond(route, { items: [person], total: 1, page: 1, pageSize: 20 });
+      else if (url.pathname.endsWith('/employee-archives/a')) await respond(route, {
+        ...archive('a'), ...person, entryDate: '2024-01-01', employmentHistory: [],
+      });
+      else return false;
+      return true;
+    });
+    await page.getByRole('button', { name: '查看档案', exact: true }).filter({ visible: true }).first().click();
+    const drawer = page.getByRole('dialog', { name: '员工档案', exact: true });
+    const arrival = drawer.getByText('实际入职日期', { exact: true }).locator('..');
+    await expect(arrival.locator('strong')).toHaveText('未确认到岗');
+    await expect(arrival.locator('small')).toContainText('原登记入职日期');
+    await expect(arrival.locator('small')).toContainText('2024');
+    await expect(drawer.getByText('本次司龄', { exact: true }).locator('..').locator('strong')).toHaveText('—');
+  });
+
   test(`取消的首次入职显示原单和阻挡草稿，${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     const filters: Array<string | null> = [];
