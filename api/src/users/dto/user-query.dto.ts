@@ -10,6 +10,11 @@ export class UserQueryDto extends PaginationDto {
   needsMaintenance?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  @BooleanQuery()
+  cancelledOnboarding?: boolean;
+
+  @IsOptional()
   @IsString()
   columns?: string;
 

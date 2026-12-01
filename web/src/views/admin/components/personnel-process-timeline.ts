@@ -41,7 +41,11 @@ function eventPresentation(event: EmployeeArchiveEvent, request?: EmployeeDataRe
   if (/^revise_/.test(action)) return { title: '修改并重新提交', status: '已提交', tone: 'success' };
   if (/^reject_/.test(action)) return { title: '退回申请', status: '已退回', tone: 'danger', stage: 'review' };
   if (/^(cancel|withdraw)_/.test(action)) return { title: '取消申请', status: event.newValue?.partial ? '部分已取消' : '已取消', tone: 'danger', stage: 'closed' };
-  if (/^approve_/.test(action)) return { title: '档案审核', status: '已通过', tone: 'success', stage: 'review' };
+  if (/^approve_/.test(action)) {
+    const scopes = Array.isArray(event.newValue?.scopes) ? event.newValue.scopes : [];
+    const labels = [scopes.includes('profile') && '基础档案', scopes.includes('performance') && '绩效关系'].filter(Boolean);
+    return { title: labels.join('及') + '审核', status: '已通过', tone: 'success', stage: 'review' };
+  }
   if (/^submit_/.test(action)) return { title: request && isDirectArchiveApplication(request) ? '提交' : onboarding ? '提交审核' : '提交申请', status: '已提交', tone: 'success', stage: 'submitted' };
   if (action === 'confirm_employee_arrival') return { title: '确认到岗', status: '已完成', tone: 'success', stage: 'waiting-effective' };
   if (action === 'activate_employee_onboarding' || action === 'apply_employee_archive_change') return { title: onboarding ? '入职生效' : '变更生效', status: '已生效', tone: 'success', stage: 'effective' };

@@ -1,6 +1,10 @@
 import { Prisma } from '@prisma/client';
 import { shanghaiBusinessDate } from './employment-timeline';
 
+export function canReadEmployeeApplication(request: { sourceSystem: string | null; createdById: string }, operatorId?: string) {
+  return request.sourceSystem !== 'archive_assistant_pilot' || (!!operatorId && request.createdById === operatorId);
+}
+
 export const activeApplicationWhere = (): Prisma.EmployeeDataChangeRequestWhereInput => ({
   recordStatus: 'submitted', archivedAt: null, cancelledAt: null,
   OR: [

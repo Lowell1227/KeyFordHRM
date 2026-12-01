@@ -825,6 +825,7 @@ export class EmployeeDataReviewsService {
       : (await tx.user.create({
         data: {
           ...projection,
+          entryDate: awaitingArrival && request.intakeType === OnboardingIntakeType.new_hire ? null : entryDate,
           status: awaitingArrival ? UserStatus.pending_entry
             : shouldUpdateUserProjection ? employeeStatus : effectiveTo && effectiveTo < today ? UserStatus.resigned : UserStatus.pending_entry,
           directManagerId: null,

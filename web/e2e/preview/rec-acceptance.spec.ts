@@ -71,7 +71,7 @@ async function submitIntake(page: Page, intake: Locator) {
   await intake.locator('[data-archive-field="employee.positionId"] .el-select').click();
   await page.getByRole('option', { name: /^预览岗位(?:（.*）)?$/ }).click();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
-  for (const field of ['entryDate', 'effectiveFrom']) await value(intake.locator(`[data-archive-field="employee.${field}"] input`), today);
+  await value(intake.getByLabel('拟到岗日期', { exact: true }), today);
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   const saved = response(page, 'POST', '/employee-archives');

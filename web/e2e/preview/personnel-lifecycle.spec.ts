@@ -124,9 +124,7 @@ async function fillEmployment(page: Page, drawer: Locator) {
   await page.getByRole('treeitem').filter({ hasText: '预览业务部' }).click();
   await drawer.locator('[data-archive-field="employee.positionId"] .el-select').click();
   await page.getByRole('option', { name: /^预览岗位(?:（.*）)?$/ }).click();
-  for (const field of ['entryDate', 'effectiveFrom']) {
-    await fillDate(drawer.locator(`[data-archive-field="employee.${field}"] input`), day(-3));
-  }
+  await fillDate(drawer.getByLabel('拟到岗日期', { exact: true }), day(-3));
 }
 
 function resultRow(page: Page, info: TestInfo, name: string) {
@@ -197,9 +195,7 @@ async function finishOnboarding(page: Page, info: TestInfo, candidate: Candidate
       await fillEmployment(page, drawer);
       await drawer.locator('[data-archive-field="employee.employeeStatus"] .el-select').click();
       await page.getByRole('option', { name: '在职', exact: true }).click();
-      for (const field of ['entryDate', 'effectiveFrom']) {
-        await fillDate(drawer.locator(`[data-archive-field="employee.${field}"] input`), day(-3));
-      }
+      await fillDate(drawer.getByLabel('拟到岗日期', { exact: true }), day(-3));
     }
     if (step === 3) await expect(drawer.locator('.submission-process')).toHaveText('提交审核 → 审核通过 → 确认到岗 → 入职生效');
     await screenshot(page, info, `onboarding-step-${step + 1}`, drawer);
@@ -456,8 +452,8 @@ test('onboarding validates each step and ends on check and submit', async ({ pag
   await drawer.getByRole('button', { name: '下一步', exact: true }).click();
   await expect(drawer.locator('[data-archive-field="employee.companyText"] .el-form-item__error')).toHaveText('请选择所属公司');
   await expect(drawer.locator('[data-archive-field="employee.deptId"] .el-form-item__error')).toHaveText('请选择部门');
-  await expect(drawer.locator('[data-archive-field="employee.entryDate"] .el-form-item__error')).toHaveText('请选择入职日期');
-  await expect(drawer.locator('[data-archive-field="employee.effectiveFrom"] .el-form-item__error')).toHaveText('请选择任职开始日期');
+  await expect(drawer.locator('[data-archive-field="employee.entryDate"] .el-form-item__error')).toHaveText('请选择拟到岗日期');
+  await expect(drawer.getByLabel('任职开始', { exact: true })).toHaveCount(0);
   await screenshot(page, info, 'employment-step-errors', drawer);
   await fillEmployment(page, drawer);
   const positions = await read(page, '/positions') as { id: string; name: string; jobFamily: string | null; isActive: boolean }[];
@@ -532,6 +528,7 @@ test('restored legacy dates remain visible and can be corrected within employmen
   await expect(drawer.locator('[data-archive-field="employee.effectiveTo"] .el-form-item__error')).toHaveText('任职结束日期不能早于任职开始日期');
   await screenshot(page, info, 'legacy-date-correction', drawer);
   await fillDate(drawer.getByLabel('任职结束', { exact: true }), day(2));
+  await fillDate(drawer.getByLabel('拟到岗日期', { exact: true }), day(1));
   await drawer.getByRole('button', { name: '下一步', exact: true }).click();
   await expect(drawer.locator('.supplement-groups')).toBeVisible();
   await drawer.getByRole('button', { name: '关闭', exact: true }).click();
@@ -657,8 +654,8 @@ test('direct onboarding resumes its draft and hands off through arrival and arch
   await create.locator('[data-archive-field="employee.position"] input').fill('虚构验收岗位');
   await create.getByRole('button', { name: '下一步', exact: true }).click();
   await expect(create.locator('[data-archive-field="employee.deptId"] .el-form-item__error')).toHaveText('请选择部门');
-  await expect(create.locator('[data-archive-field="employee.entryDate"] .el-form-item__error')).toHaveText('请选择入职日期');
-  await expect(create.locator('[data-archive-field="employee.effectiveFrom"] .el-form-item__error')).toHaveText('请选择任职开始日期');
+  await expect(create.locator('[data-archive-field="employee.entryDate"] .el-form-item__error')).toHaveText('请选择拟到岗日期');
+  await expect(create.getByLabel('任职开始', { exact: true })).toHaveCount(0);
   await fillEmployment(page, create);
   await create.getByRole('button', { name: '下一步', exact: true }).click();
   await create.getByRole('button', { name: '个人与教育' }).click();
@@ -1045,6 +1042,7 @@ test('cancelled pending arrival restores the original identity and requires revi
   const pending = await approve(page, review, application.id);
   await review.getByRole('button', { name: '取消本次入职', exact: true }).click();
   const prompt = page.getByRole('dialog', { name: '取消本次入职', exact: true });
+  await prompt.getByText('其他', { exact: true }).click();
   await prompt.getByRole('textbox').fill('虚构取消后恢复回归');
   const cancelled = responseFor(page, 'POST', `/employee-archives/applications/${application.id}/cancel`);
   await prompt.getByRole('button', { name: '确认取消', exact: true }).click();

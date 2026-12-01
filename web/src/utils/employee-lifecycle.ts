@@ -41,9 +41,17 @@ export function reviewedArrivalDate(request: EmployeeDataReview): string {
   return typeof date === 'string' ? date.slice(0, 10) : '';
 }
 
+export function hasSplitFirstHireDates(request: EmployeeDataReview): boolean {
+  const employee = request.proposedValue?.employee;
+  return request.intakeType === 'new_hire' && !!request.requiresArrivalConfirmation
+    && typeof employee?.entryDate === 'string' && typeof employee.effectiveFrom === 'string'
+    && employee.entryDate.slice(0, 10) !== employee.effectiveFrom.slice(0, 10);
+}
+
 export function arrivalConfirmationError(request: EmployeeDataReview, date: string, now = new Date()): string {
   if (!isPendingArrival(request)) return '申请状态已变化，请刷新后核对。';
   if (!Number.isInteger(request.requestVersion) || request.requestVersion! < 1) return '缺少申请版本，请刷新后重试。';
+  if (hasSplitFirstHireDates(request)) return '原入职日期与任职开始日期不一致，请核对拟到岗日期并重新审核。';
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date !== reviewedArrivalDate(request)) return '到岗日期须与已审核日期一致；日期变更请先修改申请并重新审核。';
   const parsed = new Date(`${date}T00:00:00Z`);
   if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== date) return '已审核日期无效，请先核对申请。';

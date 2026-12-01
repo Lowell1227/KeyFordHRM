@@ -56,14 +56,14 @@ export function toRosterExportRows(items: UserListItem[]): RosterExportRow[] {
   return items.map((item) => ({
     employeeNo: item.employeeNo ?? '',
     name: item.name,
-    status: STATUS_LABELS[item.status] ?? item.status,
+    status: item.cancelledOnboardingId ? '入职已取消' : STATUS_LABELS[item.status] ?? item.status,
     deptName: item.deptName ?? '',
     position: item.position ?? '',
     directManagerName: item.directManagerName ?? '',
     systemPermission: rosterSystemPermissionLabel(item),
     directReportCount: item.directReportCount,
     dingtalkBindingState: DINGTALK_LABELS[item.dingtalkBindingState] ?? item.dingtalkBindingState,
-    companyTenure: item.companyTenure,
+    companyTenure: item.firstHireArrivalUnconfirmed ? '' : item.companyTenure,
   }));
 }
 
@@ -147,6 +147,7 @@ export async function buildRosterWorkbook(items: RosterWorkbookItem[], columns: 
     const rows = items.map((item, index) => {
       const latest = rosterContractCells(selectRosterContracts(item.contracts).latest);
       return { ...legacyRows[index], ...item.archiveFields,
+        ...(item.firstHireArrivalUnconfirmed ? { entryDate: null } : {}),
         latestContractType: latest.contractType, latestContractName: latest.name,
         latestSigningCompany: latest.signingCompany, latestSignedAt: latest.signedAt,
         latestEffectiveFrom: latest.effectiveFrom, latestExpiresAt: latest.expiresAt, latestTermType: latest.termType,

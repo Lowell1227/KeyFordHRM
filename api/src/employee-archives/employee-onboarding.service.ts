@@ -20,7 +20,7 @@ import { EmployeeIdentityMatchService } from './employee-identity-match.service'
 import { EmployeeNumberService } from './employee-number.service';
 import { EmployeeEffectiveDateService } from './employee-effective-date.service';
 import { approvedEmploymentSourceWhere, shanghaiBusinessDate } from './employment-timeline';
-import { employeeDataChangeView } from './employee-data-change-view';
+import { employeeDataChangeView, canReadEmployeeApplication } from './employee-data-change-view';
 import { lockTalentSource, resolveTalentSource, resolveTalentApplicationSource, syncTalentApplicationOnboarding, talentSourceSelect } from './employee-talent-source';
 import {
   CancelEmployeeReentryDto,
@@ -39,6 +39,16 @@ const unfinishedStatuses: OnboardingStatus[] = [
   OnboardingStatus.submitted,
   OnboardingStatus.pending_entry,
 ];
+
+class OpenApplicationConflict extends ConflictException {
+  constructor(
+    readonly application: Pick<EmployeeDataChangeRequest, 'id' | 'recordStatus' | 'sourceType' | 'sourceSystem' | 'createdById'>,
+    readonly visibleMessage = application.recordStatus === 'draft' && application.sourceType === 'manual_archive_change'
+      ? '重新办理前，请先处理档案变更草稿' : '该身份已有其他未完成申请，请先处理原申请',
+  ) {
+    super(canReadEmployeeApplication(application) ? visibleMessage : '当前无法重新办理，请联系档案经办人');
+  }
+}
 
 @Injectable()
 export class EmployeeOnboardingService {
@@ -76,6 +86,15 @@ export class EmployeeOnboardingService {
         || employment.employeeNo !== request.employeeNo || ![UserStatus.active, UserStatus.probation].includes(employment.employeeStatus as any)
         || (employment.effectiveTo && employment.effectiveTo < shanghaiBusinessDate())) {
         throw new ConflictException('待到岗身份、任职或预留工号已变化，请刷新后核对');
+      }
+      if (request.intakeType === OnboardingIntakeType.new_hire) {
+        const approved = this.record(this.record(request.proposedValue).employee);
+        const planned = employment.effectiveFrom.getTime();
+        if (employment.entryDate?.getTime() !== planned || this.dateOrNull(approved.entryDate)?.getTime() !== planned
+          || this.dateOrNull(approved.effectiveFrom)?.getTime() !== planned) {
+          throw new ConflictException({ message: '原入职日期与任职开始日期不一致，请先核对拟到岗日期并重新审核',
+            data: { dateReviewRequired: true } });
+        }
       }
       if (employment.effectiveFrom.getTime() !== arrivalDate.getTime()) {
         throw new ConflictException('实际到岗日期与已审核日期不一致，请先修订入职日期并重新审核');
@@ -141,7 +160,7 @@ export class EmployeeOnboardingService {
   }
 
   private async assertCancelledArrivalReopen(
-    tx: Prisma.TransactionClient, request: EmployeeDataChangeRequest, requestVersion: number,
+    tx: Prisma.TransactionClient, request: EmployeeDataChangeRequest, requestVersion: number, mode: 'read' | 'write' = 'write',
   ): Promise<void> {
     if (!Number.isInteger(requestVersion) || request.requestVersion !== requestVersion) throw new ConflictException('申请版本已变化，请刷新后重试');
     if (request.archivedAt || request.intakeType !== OnboardingIntakeType.new_hire || !request.requiresArrivalConfirmation
@@ -149,9 +168,11 @@ export class EmployeeOnboardingService {
       || !request.cancelledAt || request.onboardingStatus !== OnboardingStatus.cancelled || request.recordStatus !== 'cancelled') {
       throw new ConflictException('仅可恢复已取消且从未到岗的首次入职申请');
     }
-    await resolveTalentSource(tx, undefined, request, request.userId);
-    // Keep candidate-before-identity lock order; every eligibility check shares this transaction.
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${request.userId}::uuid FOR UPDATE`;
+    await resolveTalentSource(tx, undefined, request, request.userId, undefined, mode, open => {
+      throw new OpenApplicationConflict(open, '同一人才已有入职申请正在办理');
+    });
+    // Actual reopening locks the candidate before the identity. Reading history takes neither lock.
+    if (mode === 'write') await tx.$queryRaw`SELECT id FROM users WHERE id = ${request.userId}::uuid FOR UPDATE`;
     const user = await tx.user.findUnique({ where: { id: request.userId, deletedAt: null, archivedAt: null,
       accountType: AccountType.employee }, select: { status: true, employeeNo: true } });
     if (user?.status !== UserStatus.pending_entry || user.employeeNo !== null) {
@@ -169,8 +190,28 @@ export class EmployeeOnboardingService {
         { performanceReviewStatus: { in: ['pending', 'applying', 'rejected'] } },
         { profileReviewStatus: 'approved', appliedAt: null },
       ] }],
-    }, select: { id: true } });
-    if (open) throw new ConflictException('该身份已有其他未完成申请，请先处理原申请');
+    }, select: { id: true, recordStatus: true, sourceType: true, sourceSystem: true, createdById: true } });
+    if (open) throw new OpenApplicationConflict(open);
+  }
+
+  async cancelledReopenBlock(request: EmployeeDataChangeRequest, operatorId: string): Promise<{ message: string; requestId?: string } | undefined> {
+    try {
+      await this.prisma.$transaction(async tx => {
+        const current = await tx.employeeDataChangeRequest.findUnique({ where: { id: request.id } });
+        if (!current) throw new NotFoundException('入职申请已不可用');
+        await this.assertCancelledArrivalReopen(tx, current, request.requestVersion, 'read');
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    } catch (error) {
+      if (error instanceof OpenApplicationConflict) {
+        const blocker = error.application;
+        return canReadEmployeeApplication(blocker, operatorId)
+          ? { message: error.visibleMessage, requestId: blocker.id }
+          : { message: error.message };
+      }
+      if (error instanceof ConflictException || error instanceof NotFoundException) return { message: error.message };
+      throw error;
+    }
+    return undefined;
   }
 
   private assertArrivalPending(request: any, requestVersion: number): void {
@@ -416,6 +457,8 @@ export class EmployeeOnboardingService {
   }
 
   async cancelReentry(requestId: string, input: CancelEmployeeReentryDto, operatorId: string) {
+    const reason = input.reason.trim();
+    if (!reason || /^其他\s*[:：]?\s*$/u.test(reason)) throw new BadRequestException('请填写具体的取消原因');
     return this.arrivalTransaction(async (tx) => {
       const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
       if (!request || !request.intakeType) throw new NotFoundException('入职申请不存在');
@@ -434,11 +477,11 @@ export class EmployeeOnboardingService {
       await syncTalentApplicationOnboarding(tx, request, 'accepted', operatorId);
       const updated = await tx.employeeDataChangeRequest.update({ where: { id: requestId }, data: {
         onboardingStatus: OnboardingStatus.cancelled, recordStatus: 'cancelled', cancelledAt: now,
-        cancelledById: operatorId, cancelledReason: input.reason.trim(), requestVersion: { increment: 1 },
+        cancelledById: operatorId, cancelledReason: reason, requestVersion: { increment: 1 },
       }, include: { talentCandidate: { select: talentSourceSelect } } });
       await tx.auditLog.create({ data: {
         userId: operatorId, action: 'cancel_employee_reentry', entityType: 'employee_data_change_request', entityId: requestId,
-        newValue: this.json({ status: OnboardingStatus.cancelled, reason: input.reason.trim() }),
+        newValue: this.json({ status: OnboardingStatus.cancelled, reason }),
       } });
       return this.toView(updated);
     });
@@ -482,7 +525,12 @@ export class EmployeeOnboardingService {
     if (talentApplicationId) return this.arrivalTransaction(tx => this.recoverableTalentFirstHire(tx, userId, talentApplicationId));
     const request = await this.prisma.employeeDataChangeRequest.findFirst({
       include: { talentCandidate: { select: talentSourceSelect } },
-      where: { userId, OR: [
+      where: { archivedAt: null, cancelledAt: null, AND: [{ OR: [
+        { userId },
+        // Before profile approval a later offer points to the retained identity only through its snapshot.
+        { userId: null, intakeType: OnboardingIntakeType.new_hire, sourceType: 'manual_employee_create',
+          baseValue: { path: ['firstHireIdentity', 'userId'], equals: userId } },
+      ] }], OR: [
         { intakeType: OnboardingIntakeType.reentry, onboardingStatus: { in: unfinishedStatuses } },
         { intakeType: OnboardingIntakeType.new_hire, requiresArrivalConfirmation: true,
           onboardingStatus: { in: unfinishedStatuses }, archivedAt: null, cancelledAt: null },
@@ -499,7 +547,7 @@ export class EmployeeOnboardingService {
         arrivalConfirmedAt: null, cancelledAt: { not: null }, archivedAt: null,
       }, orderBy: { updatedAt: 'desc' }, include: { talentCandidate: { select: talentSourceSelect } } });
       if (!cancelled) return null;
-      try { await this.assertCancelledArrivalReopen(tx, cancelled, cancelled.requestVersion); }
+      try { await this.assertCancelledArrivalReopen(tx, cancelled, cancelled.requestVersion, 'read'); }
       catch (error) {
         if (error instanceof ConflictException || error instanceof NotFoundException) return null;
         throw error;

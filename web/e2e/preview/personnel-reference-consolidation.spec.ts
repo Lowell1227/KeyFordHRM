@@ -322,10 +322,8 @@ test('new onboarding selects all eight page-created options and preserves them t
   await page.getByRole('option', { name: /^预览岗位(?:（.*）)?$/ }).click();
   await field(create, 'employee.employeeStatus').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: '在职', exact: true }).click();
-  for (const key of ['employee.entryDate', 'employee.effectiveFrom']) {
-    const input = field(create, key).locator('input');
-    await input.fill(entryDay); await input.press('Tab'); await expect(input).toHaveValue(entryDay);
-  }
+  const planned = create.getByLabel('拟到岗日期', { exact: true });
+  await planned.fill(entryDay); await planned.press('Tab'); await expect(planned).toHaveValue(entryDay);
   await choose(page, field(create, options[0].field), optionName(f, options[0]));
   await create.getByRole('button', { name: '下一步', exact: true }).click();
   await create.getByRole('button', { name: '个人与教育', exact: true }).click();

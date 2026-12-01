@@ -340,7 +340,7 @@ test('overdue workbench opens original onboarding; UI date revision removes remi
   await expect(detail).toContainText(`虚构${f.prefix}_逾期入职待改期`);
   await detail.getByRole('button', { name: '修改到岗日期', exact: true }).click();
   const arrival = detail.locator('.arrival-confirmation');
-  const date = field(page, arrival, '变更后到岗日期（北京时间）').locator('input');
+  const date = field(page, arrival, '重新提交的拟到岗日期').locator('input');
   await date.fill('2037-01-15'); await date.press('Tab');
   await capture(page, info, proof, '08-overdue-original-onboarding-revision');
   const revised = response(page, 'PATCH', `/employee-archives/applications/${request.id}/arrival-date`);

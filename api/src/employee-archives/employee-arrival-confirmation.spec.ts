@@ -59,6 +59,16 @@ describe('explicit arrival confirmation', () => {
   beforeEach(() => jest.useFakeTimers().setSystemTime(new Date('2026-11-12T03:00:00Z')));
   afterEach(() => jest.useRealTimers());
 
+  it('requires date correction and re-review before confirming a legacy split-date first hire', async () => {
+    const { service, employment, request, tx } = setup();
+    employment.entryDate = new Date('2026-11-25');
+    request.proposedValue.employee.entryDate = '2026-11-25';
+    await expect(service.confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 2 }, reviewer))
+      .rejects.toThrow(/重新审核/);
+    expect(tx.employeeDataChangeRequest.updateMany).not.toHaveBeenCalled();
+    expect(tx.user.update).not.toHaveBeenCalled();
+  });
+
   it.each([null, '2026-11-12', '2026-12-01'])('restores the arrival gate when historical reentry is revised to current employment ending %s', async effectiveTo => {
     const { service, effective, tx, request, user } = setup({ intakeType: 'reentry', onboardingStatus: 'submitted',
       profileReviewStatus: 'pending', requiresArrivalConfirmation: false, employmentRecords: [],
@@ -158,7 +168,7 @@ describe('explicit arrival confirmation', () => {
         employee: { name: 'Synthetic', employeeNo: '358', deptId: 'd1', positionId: 'p1', company: 'fuede', entryDate: '2026-11-10',
           effectiveFrom: '2026-11-10', employeeStatus: 'active', employmentType: 'full_time' },
       } }, reviewer);
-    expect(tx.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'pending_entry' }) }));
+    expect(tx.user.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'pending_entry', entryDate: null }) }));
   });
 
   it('does not let ordinary approved employment changes activate a pending employee', async () => {

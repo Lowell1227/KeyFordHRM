@@ -104,6 +104,41 @@ async function mockPage(page: Page, intercept?: (route: Route, url: URL) => Prom
   await expect(page.getByRole('button', { name: '查看档案', exact: true }).filter({ visible: true }).first()).toBeVisible();
 }
 
+for (const width of [1280, 390]) {
+  test(`取消的首次入职显示原单和阻挡草稿，${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    const filters: Array<string | null> = [];
+    const person = { ...employee(), employeeNo: null, status: 'pending_entry', firstHireArrivalUnconfirmed: true, cancelledOnboardingId: 'ended' };
+    const request = { id: 'ended', userId: 'a', employeeName: person.name, sourceType: 'manual_employee_create',
+      intakeType: 'new_hire', onboardingStatus: 'cancelled', recordStatus: 'cancelled', requestVersion: 3,
+      requiresArrivalConfirmation: true, cancelledAt: '2026-11-12T01:00:00Z', createdAt: '2026-11-11T01:00:00Z',
+      profileReviewStatus: 'pending', performanceReviewStatus: 'not_required', baseValue: {}, proposedValue: {},
+      events: [], canResume: false, canCancel: false, reopenBlock: { message: '重新办理前，请先处理档案变更草稿', requestId: 'draft' } };
+    await mockPage(page, async (route, url) => {
+      if (url.pathname.endsWith('/users')) {
+        const filter = url.searchParams.get('cancelledOnboarding');
+        filters.push(filter);
+        await respond(route, { items: filter === 'false' ? [] : [person], total: filter === 'false' ? 0 : 1, page: 1, pageSize: 20 });
+      } else if (url.pathname.endsWith('/applications/ended')) await respond(route, request);
+      else if (url.pathname.endsWith('/applications/draft')) await respond(route, {
+        ...request, id: 'draft', sourceType: 'manual_archive_change', intakeType: null, onboardingStatus: null, cancelledAt: null,
+        recordStatus: 'draft', reopenBlock: undefined, canResume: true });
+      else return false;
+      return true;
+    });
+    await page.getByRole('tab', { name: '待入职', exact: true }).click();
+    await expect(page.getByRole('button', { name: '查看取消记录' })).toHaveCount(0);
+    await page.getByRole('tab', { name: '入职已取消', exact: true }).click();
+    await page.getByRole('button', { name: '查看取消记录' }).filter({ visible: true }).click();
+    await expect(page.getByText(request.reopenBlock.message)).toBeVisible();
+    await expect(page.getByRole('button', { name: '重新办理入职' })).toHaveCount(0);
+    await page.getByRole('button', { name: '查看待处理申请' }).click();
+    await expect(page).toHaveURL(/requestId=draft/);
+    expect(filters).toContain('true');
+    expect(filters).toContain('false');
+  });
+}
+
 test('非预览导出隐藏账号设置入口和预览说明，不能使用预览专用改密入口', async ({ page }) => {
   await mockPage(page, async (route, url) => {
     if (!url.pathname.endsWith('/users/export-fields')) return false;

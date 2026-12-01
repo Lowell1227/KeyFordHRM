@@ -50,6 +50,11 @@ test('arrival must match reviewed date, carry a version, and not be future in Sh
   assert.equal(lifecycle.reviewedArrivalDate({ ...pending(), intakeType: 'reentry', proposedValue: { employee: { effectiveDate: '2026-11-12' } } }), '2026-11-12');
 });
 
+test('a split-date first hire must resolve its planned date before actual arrival', () => {
+  const request = { ...pending(), proposedValue: { employee: { entryDate: '2026-11-25', effectiveFrom: '2026-11-12' } } };
+  assert.match(lifecycle.arrivalConfirmationError(request, '2026-11-12', new Date('2026-11-12T08:00:00Z')), /重新审核/);
+});
+
 test('ordinary interview routes require login while only recruitment readers receive the list menu', () => {
   const { routes } = loadTs('src/router/routes.ts');
   const { buildNavigation, canAccessRoute } = loadTs('src/router/navigation.ts');

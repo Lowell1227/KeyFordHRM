@@ -7,6 +7,13 @@ function calendarDay(value: unknown): boolean {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+export function isHistoricalFirstHire(employee: { employeeStatus?: unknown; effectiveTo?: unknown }): boolean {
+  if (employee.employeeStatus === 'resigned') return true;
+  if (typeof employee.effectiveTo !== 'string' || !employee.effectiveTo) return false;
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  return employee.effectiveTo.slice(0, 10) < today;
+}
+
 export function validateOnboardingStep(input: EmployeeCreateDraftPayload, step: number): Record<string, string> {
   const errors: Record<string, string> = {};
   const present = (value: unknown) => value !== null && value !== undefined && String(value).trim() !== '';
@@ -30,8 +37,12 @@ export function validateOnboardingStep(input: EmployeeCreateDraftPayload, step: 
     required('employee.companyText', employee.contractSubjectId || employee.companyText || input.company, '请选择所属公司');
     required('employee.deptId', input.deptId, '请选择部门');
     required('employee.positionId', input.positionId, '请选择岗位目录中的岗位');
-    required('employee.entryDate', input.entryDate, '请选择入职日期');
-    required('employee.effectiveFrom', input.effectiveFrom, '请选择任职开始日期');
+    const historical = isHistoricalFirstHire(input);
+    required('employee.entryDate', input.entryDate, historical ? '请选择入职日期' : '请选择拟到岗日期');
+    if (historical) required('employee.effectiveFrom', input.effectiveFrom, '请选择任职开始日期');
+    else if (input.entryDate && input.effectiveFrom && input.entryDate !== input.effectiveFrom) {
+      errors['employee.entryDate'] = '原日期不一致，请重新选择拟到岗日期';
+    }
     required('employee.employmentType', input.employmentType, '请选择用工类型');
     required('employee.employeeStatus', input.employeeStatus, '请选择员工状态');
     for (const key of ['entryDate', 'effectiveFrom', 'effectiveTo'] as const) date(`employee.${key}`, input[key]);

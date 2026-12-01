@@ -7,6 +7,10 @@ async function setupPage(page: Page) {
     localStorage.setItem('token', 'mock-hr-token');
     localStorage.setItem('expiresAt', String(Date.now() + 600_000));
   });
+  await page.route('**/api/v1/goal-changes/entry', route => route.fulfill({ json: response({ available: false }) }));
+  await page.route('**/api/v1/employee-archives/applications/list**', route => route.fulfill({
+    json: response({ items: [], total: 0, page: 1, pageSize: 100 }),
+  }));
   await page.route('**/api/v1/notifications/unread-count', (route) => route.fulfill({
     contentType: 'application/json', body: JSON.stringify(response(0)),
   }));
@@ -74,7 +78,7 @@ test('审核人在办理详情抽屉内直接通过待审核变更', async ({ pa
     });
   });
 
-  await page.goto('/personnel-processing');
+  await page.goto('/users?tab=changes');
   await page.getByRole('button', { name: '查看办理详情', exact: true }).click();
   const detailDialog = page.getByRole('dialog', { name: '档案修改办理详情', exact: true });
   await expect(detailDialog).toBeVisible();
@@ -111,7 +115,7 @@ test('审核人在办理详情抽屉内退回待审核变更并填写原因', as
     });
   });
 
-  await page.goto('/personnel-processing');
+  await page.goto('/users?tab=changes');
   await page.getByRole('button', { name: '查看办理详情', exact: true }).click();
   const detailDialog = page.getByRole('dialog', { name: '档案修改办理详情', exact: true });
   await detailDialog.getByRole('button', { name: '退回', exact: true }).click();
@@ -146,10 +150,68 @@ test('无审核权限的办理人不显示抽屉内审核按钮', async ({ page 
     contentType: 'application/json', body: JSON.stringify(response(detail)),
   }));
 
-  await page.goto('/personnel-processing');
+  await page.goto('/users?tab=changes');
   await page.getByRole('button', { name: '查看办理详情', exact: true }).click();
   const detailDialog = page.getByRole('dialog', { name: '档案修改办理详情', exact: true });
   await expect(detailDialog).toBeVisible();
   await expect(detailDialog.getByRole('button', { name: '通过', exact: true })).toHaveCount(0);
   await expect(detailDialog.getByRole('button', { name: '退回', exact: true })).toHaveCount(0);
 });
+
+for (const width of [390, 1440]) {
+  test(`草稿只展示真实事件，不能审核，两个审核范围有独立标题 ${width}px`, async ({ page }) => {
+    await setupPage(page);
+    await page.setViewportSize({ width, height: 900 });
+    for (const sourceType of ['manual_employee_create', 'manual_archive_change']) {
+      const id = sourceType === 'manual_employee_create' ? '00000000-0000-4000-8000-000000000001' : '00000000-0000-4000-8000-000000000002';
+      const detail = makeRequest({ id, sourceType, recordStatus: 'draft', employeeName: '虚构档案', events: [
+        { id: 'saved', action: 'save_employee_archive_draft', createdAt: '2026-11-06T08:00:00Z' },
+      ], canResume: true });
+      const url = `**/api/v1/employee-archives/applications/${id}`;
+      await page.route(url, route => route.fulfill({ json: response(detail) }));
+      await page.goto(`/users?requestId=${id}`);
+      const drawer = page.getByRole('dialog', { name: /办理详情/ });
+      const timeline = drawer.getByTestId('personnel-application-timeline');
+      await expect(timeline).toContainText('保存草稿');
+      await expect(timeline).not.toContainText('已提交');
+      await expect(timeline).not.toContainText('待审核');
+      await expect(drawer.getByRole('button', { name: /^(通过|退回)$/ })).toHaveCount(0);
+      await expect(drawer.getByRole('button', { name: '继续编辑' })).toBeVisible();
+    }
+    const timestamp = '2026-11-06T09:00:00Z';
+    const detail = makeRequest({ profileReviewStatus: 'approved', performanceReviewStatus: 'approved', events:
+      ['profile', 'performance'].map(scope => ({ id: scope, action: 'approve_employee_data_change', createdAt: timestamp, newValue: { scopes: [scope] } })) });
+    await page.route('**/api/v1/employee-archives/applications/00000000-0000-4000-8000-000000000003', route => route.fulfill({ json: response(detail) }));
+    await page.goto('/users?requestId=00000000-0000-4000-8000-000000000003');
+    const timeline = page.getByTestId('personnel-application-timeline');
+    await expect(timeline.getByText('基础档案审核', { exact: true })).toBeVisible();
+    await expect(timeline.getByText('绩效关系审核', { exact: true })).toBeVisible();
+  });
+
+  test(`取消本次入职按原因办理且其他需说明 ${width}px`, async ({ page }) => {
+    await setupPage(page);
+    await page.setViewportSize({ width, height: 900 });
+    const detail = makeRequest({ id: '00000000-0000-4000-8000-000000000004', sourceType: 'manual_employee_create', intakeType: 'new_hire',
+      onboardingStatus: 'submitted', canCancel: true });
+    await page.route('**/api/v1/employee-archives/applications/00000000-0000-4000-8000-000000000004', route => route.fulfill({ json: response(detail) }));
+    let reason = '';
+    await page.route('**/api/v1/employee-archives/applications/00000000-0000-4000-8000-000000000004/cancel', route => {
+      reason = route.request().postDataJSON().reason;
+      return route.fulfill({ json: response(detail) });
+    });
+    await page.goto('/entry-exit?requestId=00000000-0000-4000-8000-000000000004');
+    await page.getByRole('button', { name: '取消本次入职', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '取消本次入职', exact: true });
+    await dialog.getByText('其他', { exact: true }).click();
+    await dialog.getByRole('button', { name: '确认取消' }).click();
+    await expect(dialog.getByText('请填写具体原因')).toBeVisible();
+    expect(reason).toBe('');
+    if (width === 390) {
+      await dialog.getByRole('textbox').fill('岗位计划暂缓');
+    } else {
+      await dialog.getByText('候选人放弃', { exact: true }).click();
+    }
+    await dialog.getByRole('button', { name: '确认取消' }).click();
+    await expect.poll(() => reason).toBe(width === 390 ? '其他：岗位计划暂缓' : '候选人放弃');
+  });
+}

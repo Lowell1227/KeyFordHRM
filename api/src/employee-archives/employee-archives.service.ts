@@ -1,3 +1,4 @@
+import { cancelledOnboardingIds, firstHireArrivalCount, firstHireArrivalUnconfirmed } from './cancelled-onboarding-directory';
 import { cancelledFirstHireIdentity } from './cancelled-first-hire-identity';
 import { normalizeEmployeePosition, requireEmployeePosition } from './employee-position-reference';
 import { assertSubmittedEmployeeCompany, normalizeContractSubject, validateContractSubject } from '@/contract-subjects/contract-subject-reference';
@@ -33,7 +34,7 @@ import { EmployeeNumberService } from './employee-number.service';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { lockTalentSource, resolveTalentSource, resolveTalentApplicationSource, syncTalentApplicationOnboarding, talentSourceSelect } from './employee-talent-source';
-import { employeeArchiveView, employeeDataChangeView, activeApplicationWhere } from './employee-data-change-view';
+import { employeeArchiveView, employeeDataChangeView, activeApplicationWhere, canReadEmployeeApplication } from './employee-data-change-view';
 import { archiveIssueStates } from './employee-archive-issues';
 import { assertValidContractChanges } from './employee-contract-validation';
 import {
@@ -179,6 +180,10 @@ export class EmployeeArchivesService {
       if (previousIdentity.userId && previousIdentity.userId !== firstHireIdentity?.userId) throw new ConflictException('原待入职身份已变化，请核对原档案');
       if (firstHireIdentity?.issue) throw new ConflictException(firstHireIdentity.issue);
       const requiresArrivalConfirmation = !(input.employeeStatus === UserStatus.resigned || (input.effectiveTo && input.effectiveTo < shanghaiBusinessDate()));
+      if (requiresArrivalConfirmation && input.entryDate.getTime() !== input.effectiveFrom.getTime()) {
+        const message = '首次入职日期不一致，请核对并选择本次拟到岗日期';
+        throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message, data: { fieldErrors: { 'employee.entryDate': message } } });
+      }
       if (firstHireIdentity && (!requiresArrivalConfirmation || !(['active', 'probation'] as UserStatus[]).includes(input.employeeStatus))) {
         throw new ConflictException('此待入职身份须按本次录用办理首次入职并确认到岗');
       }
@@ -943,7 +948,7 @@ export class EmployeeArchivesService {
           profileReviewedBy: { select: { id: true, name: true } }, performanceReviewedBy: { select: { id: true, name: true } } },
       });
     if (!request) throw new NotFoundException('申请不存在');
-    if (request.sourceSystem === 'archive_assistant_pilot' && request.createdById !== operator?.id) throw new NotFoundException('申请不存在');
+    if (!canReadEmployeeApplication(request, operator?.id)) throw new NotFoundException('申请不存在');
     const events = await this.prisma.auditLog.findMany({
         where: { OR: [
           { entityType: 'employee_data_change_request', entityId: id },
@@ -955,7 +960,10 @@ export class EmployeeArchivesService {
           user: { select: { id: true, name: true } }, oldValue: true, newValue: true },
       });
     const [enriched] = await this.enrichChangeNames([request]);
-    return { ...employeeDataChangeView(enriched), events: employeeDataChangeView(events), canResume: this.canResumeApplication(request),
+    const reopenBlock = request.intakeType === 'new_hire' && request.onboardingStatus === 'cancelled'
+      && operator && hasHrCapability(operator, 'employee_archive_edit')
+      ? await this.onboarding?.cancelledReopenBlock(request, operator.id) : undefined;
+    return { ...employeeDataChangeView(enriched), reopenBlock, events: employeeDataChangeView(events), canResume: this.canResumeApplication(request),
       canCancel: !request.cancelledAt && (request.profileReviewStatus === 'pending' || request.performanceReviewStatus === 'pending'
         || request.profileReviewStatus === 'rejected' || request.performanceReviewStatus === 'rejected'
         || request.onboardingStatus === 'pending_entry' || (request.sourceType === 'manual_employment_change'
@@ -1030,6 +1038,7 @@ export class EmployeeArchivesService {
     const archive = await this.prisma.user.findUnique({
       where: { id: userId, deletedAt: null },
       select: {
+        _count: firstHireArrivalCount,
         id: true, name: true, employeeNo: true, status: true, position: true, positionId: true,
         phone: true, email: true, avatarUrl: true, deptId: true, entryDate: true,
         plannedRegularDate: true, actualRegularDate: true, leaveDate: true,
@@ -1129,9 +1138,14 @@ export class EmployeeArchivesService {
     const now = shanghaiBusinessDate();
     const employmentSelection = selectEmploymentAt(archive.employmentHistory, now);
     const currentEmployment = employmentSelection.current;
+    const unconfirmed = firstHireArrivalUnconfirmed(archive);
     return employeeArchiveView({
       ...archive,
-      companyTenure: companyTenure(archive),
+      _count: undefined,
+      firstHireArrivalUnconfirmed: unconfirmed,
+      cancelledOnboardingId: archive.status === UserStatus.pending_entry
+        ? (await cancelledOnboardingIds(this.prisma, [userId])).get(userId) : undefined,
+      companyTenure: unconfirmed ? '' : companyTenure(archive),
       archiveVersion: this.archiveVersion({ ...archive, employmentHistory: pendingEmployment
         ? [pendingEmployment, ...archive.employmentHistory] : archive.employmentHistory }),
       employeeProfile: archive.employeeProfile ? {

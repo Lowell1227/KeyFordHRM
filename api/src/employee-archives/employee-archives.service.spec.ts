@@ -854,7 +854,7 @@ describe('EmployeeArchivesService', () => {
     const numberService = { reserveNext: jest.fn().mockResolvedValue('901') };
     const service = new EmployeeArchivesService(prisma as any, undefined, numberService as any);
 
-    await expect(service.createEmployee({
+    const ordinaryHire = {
       positionId: '40000000-0000-4000-8000-000000000001',
       name: '新员工',
       phone: '13800000901',
@@ -864,7 +864,11 @@ describe('EmployeeArchivesService', () => {
       effectiveFrom: new Date('2026-09-10T00:00:00.000Z'),
       employmentType: EmploymentType.full_time,
       employeeStatus: UserStatus.probation,
-    }, hrOperator)).resolves.toMatchObject({
+    };
+    await expect(service.createEmployee({ ...ordinaryHire, effectiveFrom: new Date('2026-09-12') }, hrOperator))
+      .rejects.toThrow(/拟到岗日期/);
+    expect(numberService.reserveNext).not.toHaveBeenCalled();
+    await expect(service.createEmployee(ordinaryHire, hrOperator)).resolves.toMatchObject({
       userId: null,
       profileReviewStatus: 'pending',
     });

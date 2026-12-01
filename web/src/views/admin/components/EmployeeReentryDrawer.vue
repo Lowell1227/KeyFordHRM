@@ -9,6 +9,7 @@ import {
   type EmployeeArchive,
 } from '@/api/employee-archives.api';
 import { positionsApi, type PositionRecord } from '@/api/positions.api';
+import EmployeeIntakeCancelDialog from './EmployeeIntakeCancelDialog.vue';
 import UserSelect from '@/components/common/UserSelect.vue';
 import EmployeeCompanySelect from '@/components/common/EmployeeCompanySelect.vue';
 import PersonnelReferenceSelect from '@/components/common/PersonnelReferenceSelect.vue';
@@ -31,6 +32,7 @@ const emit = defineEmits<{
 const loading = ref(false);
 const saving = ref(false);
 const cancelling = ref(false);
+const cancelDialogVisible = ref(false);
 const currentRequest = ref<EmployeeDataReview | null>(null);
 const positions = ref<PositionRecord[]>([]);
 const historicalPosition = ref<{ id: string | null; name: string | null; jobFamily: string | null; jobFamilyId: string | null }>();
@@ -170,7 +172,7 @@ async function prepareToLeave(): Promise<boolean> {
 defineExpose({ prepareToLeave });
 function close() { void beforeClose(() => emit('update:modelValue', false)); }
 
-watch(() => [props.modelValue, props.employee?.id] as const, ([open]) => { if (open) void load(); else generation++; });
+watch(() => [props.modelValue, props.employee?.id] as const, ([open]) => { cancelDialogVisible.value = false; if (open) void load(); else generation++; });
 onBeforeUnmount(() => { generation++; });
 
 function body(): EmployeeReentryBody & { jobFamily: string | null } {
@@ -231,18 +233,15 @@ async function submit() {
   finally { if (session === generation) saving.value = false; }
 }
 
-async function cancelRequest() {
+async function cancelRequest(reason: string) {
   if (!currentRequest.value || saving.value || cancelling.value) return;
   const requestId = currentRequest.value.id;
   const session = generation;
   try {
-    const result = await ElMessageBox.prompt('取消后，本次入职不会继续生效，申请和办理历史会保留。请填写取消原因。', '取消本次入职', {
-      confirmButtonText: '确认取消', cancelButtonText: '返回', inputPattern: /\S{2,}/, inputErrorMessage: '请至少填写 2 个字',
-    });
-    if (session !== generation) return;
     cancelling.value = true;
-    await employeeArchivesApi.cancelReentry(requestId, result.value);
+    await employeeArchivesApi.cancelReentry(requestId, reason);
     if (session !== generation) return;
+    cancelDialogVisible.value = false;
     ElMessage.success('本次入职已取消');
     currentRequest.value = null;
     emit('submitted');
@@ -256,6 +255,7 @@ async function cancelRequest() {
 
 <template>
   <el-drawer :model-value="modelValue" :title="isNewHire ? '修改入职绩效关系' : '办理再入职'" size="min(760px, 100vw)" :before-close="beforeClose" :close-on-click-modal="false" destroy-on-close @update:model-value="emit('update:modelValue', $event)">
+    <EmployeeIntakeCancelDialog v-if="cancelDialogVisible" :busy="cancelling" @close="cancelDialogVisible = false" @submit="cancelRequest" />
     <div ref="formElement" v-loading="loading" class="reentry-drawer">
       <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" />
       <el-alert v-if="submitError" :title="submitError" type="error" :closable="false" />
@@ -305,7 +305,7 @@ async function cancelRequest() {
     </div>
     <template #footer>
       <el-button @click="close">关闭</el-button>
-      <el-button v-if="canCancel" :loading="cancelling" :disabled="saving" @click="cancelRequest">取消本次入职</el-button>
+      <el-button v-if="canCancel" :loading="cancelling" :disabled="saving" @click="cancelDialogVisible = true">取消本次入职</el-button>
       <el-button v-if="canEdit" type="primary" :loading="saving" :disabled="loading || cancelling || !!loadError" @click="submit">提交</el-button>
     </template>
   </el-drawer>

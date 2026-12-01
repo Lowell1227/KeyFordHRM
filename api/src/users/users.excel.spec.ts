@@ -50,6 +50,38 @@ describe('toRosterExportRows', () => {
     });
   });
 
+  it('keeps cancelled first hires distinct from employees awaiting arrival', () => {
+    const pending = item({ status: UserStatus.pending_entry, employeeNo: null });
+    expect(toRosterExportRows([{ ...pending, cancelledOnboardingId: 'ended' } as UserListItem, pending])
+      .map(row => row.status)).toEqual(['入职已取消', '待入职']);
+  });
+
+  it('leaves actual entry date and tenure blank for a cancelled first hire, even with a historical proposed date', async () => {
+    const pending = item({ status: UserStatus.pending_entry, employeeNo: null, cancelledOnboardingId: 'closed', firstHireArrivalUnconfirmed: true, companyTenure: '待完善' });
+    const workbook = await buildRosterWorkbook([{ ...pending, archiveFields: { entryDate: new Date('2026-01-01') } }],
+      ['status', 'entryDate', 'companyTenure']);
+    const row = workbook.worksheets[0].getRow(3);
+    expect(row.getCell(1).value).toBe('入职已取消');
+    expect(row.getCell(2).text).toBe('');
+    expect(row.getCell(3).text).toBe('');
+  });
+
+  it('separates a reopened first hire from a reentry with real prior service', async () => {
+    const person = item({ status: UserStatus.pending_entry, employeeNo: null, companyTenure: '3年',
+      entryDate: new Date('2023-01-01') });
+    const archiveFields = { entryDate: person.entryDate };
+    const workbook = await buildRosterWorkbook([
+      { ...person, archiveFields, firstHireArrivalUnconfirmed: true },
+      { ...person, archiveFields, firstHireArrivalUnconfirmed: false },
+    ], ['status', 'entryDate', 'companyTenure']);
+    const [first, reentry] = [3, 4].map(index => workbook.worksheets[0].getRow(index));
+    expect(first.getCell(1).text).toBe('待入职');
+    expect(first.getCell(2).text).toBe('');
+    expect(first.getCell(3).text).toBe('');
+    expect(reentry.getCell(2).value).toEqual(person.entryDate);
+    expect(reentry.getCell(3).text).toBe('3年');
+  });
+
   it('maps empty values without leaking null', () => {
     const [row] = toRosterExportRows([item({
       employeeNo: null, deptName: null, position: null, directManagerName: null,

@@ -441,10 +441,8 @@ async function completeOriginalOnboarding(page: Page, f: Fixture, application: A
   await intake.locator('[data-archive-field="employee.positionId"] .el-select').click();
   await page.getByRole('option', { name: new RegExp(f.position.name) }).click();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
-  for (const key of ['entryDate', 'effectiveFrom']) {
-    const input = intake.locator(`[data-archive-field="employee.${key}"] input`);
-    await input.fill(today); await input.press('Tab');
-  }
+  const planned = intake.getByLabel('拟到岗日期', { exact: true });
+  await planned.fill(today); await planned.press('Tab');
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   const submitted = response(page, 'POST', '/employee-archives');
@@ -459,7 +457,7 @@ async function completeOriginalOnboarding(page: Page, f: Fixture, application: A
   await as(page, f.actors.personnel, `/entry-exit?applicationId=${request.id}`);
   await processing.getByRole('button', { name: '取消本次入职', exact: true }).click();
   const prompt = page.getByRole('dialog', { name: '取消本次入职', exact: true });
-  await prompt.locator('input').fill(`虚构${f.prefix}取消单次安排，仍保留录用并准备重提`);
+  await prompt.getByText('未按期到岗', { exact: true }).click();
   const cancelled = response(page, 'POST', `/employee-archives/applications/${request.id}/cancel`);
   await prompt.getByRole('button', { name: '确认取消', exact: true }).click();
   expect(await json<{ onboardingStatus: string }>(await cancelled, 201)).toMatchObject({ onboardingStatus: 'cancelled' });

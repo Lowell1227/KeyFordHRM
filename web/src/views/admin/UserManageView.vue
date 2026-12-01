@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isHistoricalFirstHire } from '@/utils/onboarding-validation';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { isAxiosError } from 'axios';
@@ -45,6 +46,7 @@ import DepartmentCreateDrawer from './components/DepartmentCreateDrawer.vue';
 import EmployeeCreateDrawer from './components/EmployeeCreateDrawer.vue';
 import EmployeeReentryDrawer from './components/EmployeeReentryDrawer.vue';
 import EmploymentRecordDrawer from './components/EmploymentRecordDrawer.vue';
+import EmployeeIntakeCancelDialog from './components/EmployeeIntakeCancelDialog.vue';
 import EmployeeApplicationDetail from './components/EmployeeApplicationDetail.vue';
 import EmployeeArrivalConfirmation from './components/EmployeeArrivalConfirmation.vue';
 import EmployeeChangeHistory from './components/EmployeeChangeHistory.vue';
@@ -204,7 +206,15 @@ const hrCapabilityOptions: { label: string; value: HrCapability }[] = [
   { label: '人才录用确认', value: 'talent_hiring_confirm' },
 ];
 
-type EmployeeDirectoryCategory = 'all' | UserStatus | 'archived';
+function directoryStatus(person: { status: UserStatus; cancelledOnboardingId?: string }) {
+  return person.cancelledOnboardingId ? '入职已取消' : statusLabels[person.status];
+}
+
+function directoryEmployeeNo(person: { employeeNo?: string | null; cancelledOnboardingId?: string }) {
+  return person.employeeNo || (person.cancelledOnboardingId ? '未分配工号' : '工号待补充');
+}
+
+type EmployeeDirectoryCategory = 'all' | UserStatus | 'archived' | 'cancelled_onboarding';
 type PersonnelProcessingCategory = 'applications' | 'arrivals' | 'reviews' | 'draft' | 'handoff';
 
 const employeeCategoryOptions: { label: string; value: EmployeeDirectoryCategory }[] = [
@@ -212,6 +222,7 @@ const employeeCategoryOptions: { label: string; value: EmployeeDirectoryCategory
   { label: '在职', value: 'active' },
   { label: '试用期', value: 'probation' },
   { label: '待入职', value: 'pending_entry' },
+  { label: '入职已取消', value: 'cancelled_onboarding' },
   { label: '已离职', value: 'resigned' },
   { label: '已归档', value: 'archived' },
 ];
@@ -489,7 +500,9 @@ async function loadUsers() {
       : undefined;
     const query: UserQuery = {
       ...userQuery.value,
-      status: categoryStatus,
+      status: employeeCategory.value === 'cancelled_onboarding' ? 'pending_entry' : categoryStatus,
+      cancelledOnboarding: canViewArchive.value && ['pending_entry', 'cancelled_onboarding'].includes(employeeCategory.value)
+        ? employeeCategory.value === 'cancelled_onboarding' : undefined,
       archived: userArchiveView.value || undefined,
       includeResigned: employeeCategory.value === 'all' || undefined,
       keyword: userQuery.value.keyword?.trim() || undefined,
@@ -1253,14 +1266,15 @@ async function resumeApplication(request: EmployeeDataReview) {
 
 /** 办理详情是否处于待审核状态（审核人可直接在抽屉内办理）。 */
 function applicationReviewPending(request: EmployeeDataReview | null): boolean {
-  return Boolean(request && (request.profileReviewStatus === 'pending' || request.performanceReviewStatus === 'pending'));
+  return Boolean(request && request.recordStatus === 'submitted' && !request.archivedAt && !request.cancelledAt
+    && request.onboardingStatus !== 'cancelled' && (request.profileReviewStatus === 'pending' || request.performanceReviewStatus === 'pending'));
 }
 
 const applicationRejectReasons = new Map<string, string>();
 
 async function reviewApplicationFromDetail(action: 'approve' | 'reject') {
   const detail = applicationDetail.value;
-  if (!detail || applicationSaving.value) return;
+  if (!detail || !applicationReviewPending(detail) || applicationSaving.value) return;
   const requestVersions = { [detail.id]: detail.requestVersion };
   const draftKey = JSON.stringify(requestVersions);
   let reason = '';
@@ -1299,24 +1313,22 @@ async function reviewApplicationFromDetail(action: 'approve' | 'reject') {
   }
 }
 
-async function cancelApplication(request: EmployeeDataReview) {
+const cancellingIntakeId = ref<string | null>(null);
+
+async function cancelApplication(request: EmployeeDataReview, selectedReason?: string) {
   if (applicationSaving.value) return;
-  const onboarding = request.intakeType === 'new_hire' || request.intakeType === 'reentry';
+  const onboarding = Boolean(request.intakeType && request.onboardingStatus !== 'effective');
+  if (onboarding && !selectedReason) {
+    cancellingIntakeId.value = request.id;
+    return;
+  }
   try {
-    const result = await ElMessageBox.prompt(
-      onboarding
-        ? '取消后，该员工不会按计划入职；申请记录和办理历史会保留。请填写取消原因。'
-        : '请填写撤回原因，已生效内容不会回退。',
-      onboarding ? '取消本次入职' : '撤回未生效变更',
-      {
-        confirmButtonText: onboarding ? '确认取消' : '确认撤回',
-        cancelButtonText: '返回',
-        inputPattern: /\S{2,}/,
-        inputErrorMessage: '请至少填写两个字',
-      },
-    );
+    const reason = selectedReason ?? (await ElMessageBox.prompt('请填写撤回原因，已生效内容不会回退。', '撤回未生效变更', {
+      confirmButtonText: '确认撤回', cancelButtonText: '返回', inputPattern: /\S{2,}/, inputErrorMessage: '请至少填写两个字',
+    })).value;
     applicationSaving.value = true;
-    applicationDetail.value = await employeeArchivesApi.cancelApplication(request.id, result.value);
+    applicationDetail.value = await employeeArchivesApi.cancelApplication(request.id, reason);
+    cancellingIntakeId.value = null;
     ElMessage.success(onboarding ? '本次入职已取消' : '未生效变更已撤回');
     // The command response omits cancellation metadata needed by recovery actions.
     try {
@@ -1330,7 +1342,7 @@ async function cancelApplication(request: EmployeeDataReview) {
 }
 
 function cancelApplicationLabel(request: EmployeeDataReview) {
-  return request.intakeType === 'new_hire' || request.intakeType === 'reentry'
+  return request.intakeType && request.onboardingStatus !== 'effective'
     ? '取消本次入职'
     : '撤回未生效变更';
 }
@@ -1420,6 +1432,10 @@ function openEmployeeReentry(row: ManagedUser) {
 }
 
 async function openPendingOnboarding(row: ManagedUser) {
+  if (row.cancelledOnboardingId) {
+    await openApplication(row.cancelledOnboardingId);
+    return;
+  }
   let request = currentApplications(row).find((item) => item.intakeType);
   if (!request) request = await employeeArchivesApi.getCurrentReentry(row.id) ?? undefined;
   if (!request) {
@@ -1519,11 +1535,14 @@ function draftProgressLabel(draft: EmployeeDataReview) {
 function draftMissingLabel(draft: EmployeeDataReview) {
   if (draft.sourceType !== 'manual_employee_create') return '';
   const employee = draft.proposedValue?.employee ?? {};
+  const historical = isHistoricalFirstHire(employee);
   const missing = [
     [employee.name, '姓名'],
     [employee.deptId, '部门'],
-    [employee.entryDate, '入职日期'],
-    [employee.effectiveFrom, '任职开始'],
+    ...(historical ? [[employee.entryDate, '入职日期'], [employee.effectiveFrom, '任职开始']] : [
+      [(employee.entryDate || employee.effectiveFrom) && (!employee.entryDate || !employee.effectiveFrom
+        || String(employee.entryDate).slice(0, 10) === String(employee.effectiveFrom).slice(0, 10)), '拟到岗日期'],
+    ]),
     [employee.contractSubjectId || employee.companyText || employee.company, '所属公司'],
     [employee.employmentType === null ? null : true, '用工类型'],
     [employee.employeeStatus === null ? null : true, '员工状态'],
@@ -2348,7 +2367,7 @@ onBeforeUnmount(() => {
                   <span class="avatar">{{ (row as ManagedUser).name.slice(0, 1) }}</span>
                   <div>
                     <strong>{{ (row as ManagedUser).name }}</strong>
-                    <small>{{ (row as ManagedUser).employeeNo || '工号待补充' }}</small>
+                    <small>{{ directoryEmployeeNo(row as ManagedUser) }}</small>
                   </div>
                 </div>
               </template>
@@ -2372,8 +2391,8 @@ onBeforeUnmount(() => {
             </el-table-column>
             <el-table-column label="状态" width="110">
               <template #default="{ row }">
-                <el-tag :type="statusTagType[(row as ManagedUser).status]" size="small">
-                  {{ statusLabels[(row as ManagedUser).status] }}
+                <el-tag :type="(row as ManagedUser).cancelledOnboardingId ? 'info' : statusTagType[(row as ManagedUser).status]" size="small">
+                  {{ directoryStatus(row as ManagedUser) }}
                 </el-tag>
               </template>
             </el-table-column>
@@ -2388,10 +2407,10 @@ onBeforeUnmount(() => {
           <div v-loading="orgMemberLoading" class="mobile-result-list org-member-mobile-list">
             <MobileResultCard v-for="item in orgMembers" :key="item.id">
               <template #title>
-                <el-checkbox v-if="selectedOrgIsUnassigned" :model-value="selectedOrgMembers.some((row) => row.id === item.id)" @change="toggleOrgMemberSelection(item, Boolean($event))">{{ item.name }} · {{ item.employeeNo || '工号待补充' }}</el-checkbox>
-                <span v-else>{{ item.name }} · {{ item.employeeNo || '工号待补充' }}</span>
+                <el-checkbox v-if="selectedOrgIsUnassigned" :model-value="selectedOrgMembers.some((row) => row.id === item.id)" @change="toggleOrgMemberSelection(item, Boolean($event))">{{ item.name }} · {{ directoryEmployeeNo(item) }}</el-checkbox>
+                <span v-else>{{ item.name }} · {{ directoryEmployeeNo(item) }}</span>
               </template>
-              <template #status><el-tag :type="statusTagType[item.status]" size="small">{{ statusLabels[item.status] }}</el-tag></template>
+              <template #status><el-tag :type="item.cancelledOnboardingId ? 'info' : statusTagType[item.status]" size="small">{{ directoryStatus(item) }}</el-tag></template>
               <div class="mobile-result-field"><span class="mobile-result-field__label">岗位</span><span class="mobile-result-field__value">{{ item.position || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">系统权限</span><span class="mobile-result-field__value">{{ systemPermissionLabel(item) }}</span></div>
@@ -2445,7 +2464,7 @@ onBeforeUnmount(() => {
 
         <nav v-if="activeView === 'users'" class="employee-category-tabs" role="tablist" aria-label="员工档案分类">
           <button
-            v-for="item in employeeCategoryOptions"
+            v-for="item in employeeCategoryOptions.filter(option => canViewArchive || option.value !== 'cancelled_onboarding')"
             :key="item.value"
             type="button"
             role="tab"
@@ -2531,11 +2550,11 @@ onBeforeUnmount(() => {
                         <strong>{{ (row as ManagedUser).name }}</strong>
                         <EmployeeArchiveIssues v-if="canViewArchive" :employee-id="row.id" :count="(row as ManagedUser).archiveIssueCount ?? (row as ManagedUser).archiveWarnings?.length ?? 0"
                           @maintain="maintainArchiveIssue($event, row as ManagedUser)" @changed="loadUsers" />
-                        <el-tag :type="statusTagType[(row as ManagedUser).status]" size="small">
-                          {{ statusLabels[(row as ManagedUser).status] }}
+                        <el-tag :type="(row as ManagedUser).cancelledOnboardingId ? 'info' : statusTagType[(row as ManagedUser).status]" size="small">
+                          {{ directoryStatus(row as ManagedUser) }}
                         </el-tag>
                       </div>
-                      <small>{{ (row as ManagedUser).employeeNo || '工号待补充' }}</small>
+                      <small>{{ directoryEmployeeNo(row as ManagedUser) }}</small>
                       <small v-if="(row as ManagedUser).matchedHistoricalEmployeeNo" class="historical-match">历史工号命中：{{ (row as ManagedUser).matchedHistoricalEmployeeNo }}</small>
                     </div>
                   </div>
@@ -2582,7 +2601,7 @@ onBeforeUnmount(() => {
                     @click="openResignation(row as ManagedUser)"
                   >办理离职</el-button>
                   <el-button v-if="canEditArchive && ((row as ManagedUser).status === 'resigned' || (row as ManagedUser).archivedAt)" link type="primary" size="small" @click="openEmployeeReentry(row as ManagedUser)">办理再入职</el-button>
-                  <el-button v-else-if="canEditArchive && (row as ManagedUser).status === 'pending_entry'" link type="primary" size="small" @click="openPendingOnboarding(row as ManagedUser)">查看入职流程</el-button>
+                  <el-button v-else-if="(canEditArchive || (canViewArchive && (row as ManagedUser).cancelledOnboardingId)) && (row as ManagedUser).status === 'pending_entry'" link type="primary" size="small" @click="openPendingOnboarding(row as ManagedUser)">{{ (row as ManagedUser).cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
                   <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(row as ManagedUser)" link type="primary" size="small" @click="archiveEmployee(row as ManagedUser)">归档</el-button>
                   <span v-else-if="canEditArchive && archiveBlockedByApplication(row as ManagedUser)" class="muted-text">完成办理后可归档</span>
                   <el-button v-if="canEditArchive && userArchiveView" link type="primary" size="small" @click="restoreSelection(row.id)">取消归档</el-button>
@@ -2595,11 +2614,11 @@ onBeforeUnmount(() => {
             <el-empty v-if="!userLoading && !userLoadError && !userList.length" description="暂无匹配员工" :image-size="64" />
             <MobileResultCard v-for="item in userList" :key="item.id">
               <template #title>
-                <el-checkbox v-if="canSelectEmployeeForArchive(item)" :model-value="selectedUsers.some((row) => row.id === item.id)" @change="selectedUsers = $event ? [...selectedUsers.filter((row) => row.id !== item.id), item] : selectedUsers.filter((row) => row.id !== item.id)">{{ item.name }} · {{ item.employeeNo }}</el-checkbox><span v-else>{{ item.name }} · {{ item.employeeNo || '工号待补充' }}</span><small v-if="item.matchedHistoricalEmployeeNo"> · 历史工号命中 {{ item.matchedHistoricalEmployeeNo }}</small>
+                <el-checkbox v-if="canSelectEmployeeForArchive(item)" :model-value="selectedUsers.some((row) => row.id === item.id)" @change="selectedUsers = $event ? [...selectedUsers.filter((row) => row.id !== item.id), item] : selectedUsers.filter((row) => row.id !== item.id)">{{ item.name }} · {{ item.employeeNo }}</el-checkbox><span v-else>{{ item.name }} · {{ directoryEmployeeNo(item) }}</span><small v-if="item.matchedHistoricalEmployeeNo"> · 历史工号命中 {{ item.matchedHistoricalEmployeeNo }}</small>
                 <EmployeeArchiveIssues v-if="canViewArchive" :employee-id="item.id" :count="item.archiveIssueCount ?? item.archiveWarnings?.length ?? 0"
                   @maintain="maintainArchiveIssue($event, item)" @changed="loadUsers" />
               </template>
-              <template #status><el-tag :type="statusTagType[item.status]" size="small">{{ statusLabels[item.status] }}</el-tag></template>
+              <template #status><el-tag :type="item.cancelledOnboardingId ? 'info' : statusTagType[item.status]" size="small">{{ directoryStatus(item) }}</el-tag></template>
               <div class="mobile-result-field"><span class="mobile-result-field__label">部门 / 岗位</span><span class="mobile-result-field__value">{{ item.deptName || '未分配部门' }} · {{ item.position || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">系统权限</span><span class="mobile-result-field__value">{{ systemPermissionLabel(item) }}</span></div>
@@ -2610,7 +2629,7 @@ onBeforeUnmount(() => {
                 <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openPersonSettingsDialog(item)">人员设置</el-button>
                 <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openResignation(item)">办理离职</el-button>
                 <el-button v-if="canEditArchive && (item.status === 'resigned' || item.archivedAt)" link type="primary" @click="openEmployeeReentry(item)">办理再入职</el-button>
-                <el-button v-else-if="canEditArchive && item.status === 'pending_entry'" link type="primary" @click="openPendingOnboarding(item)">查看入职流程</el-button>
+                <el-button v-else-if="(canEditArchive || (canViewArchive && item.cancelledOnboardingId)) && item.status === 'pending_entry'" link type="primary" @click="openPendingOnboarding(item)">{{ item.cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
                 <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(item)" link type="primary" @click="archiveEmployee(item)">归档</el-button>
                 <span v-else-if="canEditArchive && archiveBlockedByApplication(item)" class="muted-text">完成办理后可归档</span>
                 <el-button v-if="canEditArchive && userArchiveView" link type="primary" @click="restoreSelection(item.id)">取消归档</el-button>
@@ -2727,12 +2746,12 @@ onBeforeUnmount(() => {
             <div>
               <div class="employee-archive__name">
                 <h3>{{ employeeArchiveDrawer.data.name }}</h3>
-                <el-tag :type="statusTagType[employeeArchiveDrawer.data.status]" size="small">
-                  {{ statusLabels[employeeArchiveDrawer.data.status] }}
+                <el-tag :type="employeeArchiveDrawer.data.cancelledOnboardingId ? 'info' : statusTagType[employeeArchiveDrawer.data.status]" size="small">
+                  {{ directoryStatus(employeeArchiveDrawer.data) }}
                 </el-tag>
               </div>
               <p>
-                {{ employeeArchiveDrawer.data.employeeNo || '工号待补充' }}
+                {{ directoryEmployeeNo(employeeArchiveDrawer.data) }}
                 · {{ employeeArchiveDrawer.data.dept?.name || '未分配部门' }}
                 · {{ employeeArchiveDrawer.data.position || '未设置岗位' }}
               </p>
@@ -2751,6 +2770,9 @@ onBeforeUnmount(() => {
           </aside>
           <el-alert v-if="archiveNotice" :title="archiveNotice" type="success" :closable="false" />
           <el-alert v-if="archiveSubmitError" :title="archiveSubmitError" type="error" :closable="false" />
+          <div v-if="employeeArchiveDrawer.data.cancelledOnboardingId && !archiveEditing" class="archive-pending-record">
+            <el-button link type="primary" @click="openApplication(employeeArchiveDrawer.data.cancelledOnboardingId)">查看取消记录</el-button>
+          </div>
           <div v-if="archivePendingRequest && !archiveEditing" class="archive-pending-record" role="status"><span>已有待处理的档案变更</span><el-button link type="primary" @click="openApplication(archivePendingRequest.id)">查看原申请</el-button></div>
 
           <el-tabs v-if="!archiveEditing" v-model="archiveSection" class="archive-section-tabs"><el-tab-pane name="current" label="当前档案" /><el-tab-pane name="employment" label="任职历史" /><el-tab-pane name="contracts" label="合同材料" /><el-tab-pane name="changes" label="变更记录" /></el-tabs>
@@ -2785,19 +2807,24 @@ onBeforeUnmount(() => {
             </div>
             <div class="employee-archive__facts">
               <div><span>姓名</span><strong>{{ employeeArchiveDrawer.data.name }}</strong></div>
-              <div><span>工号</span><strong>{{ employeeArchiveDrawer.data.employeeNo || '未填写' }}</strong></div>
+              <div><span>工号</span><strong>{{ directoryEmployeeNo(employeeArchiveDrawer.data) }}</strong></div>
               <div><span>所属公司</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.companyText, '待补充') }}</strong><small v-if="archiveCurrentEmployment?.contractSubjectId">已关联合同主体</small><small v-else-if="archiveCurrentEmployment?.companyText">历史名称，尚未关联主体</small></div>
               <div><span>所属部门</span><strong>{{ employeeArchiveDrawer.data.dept?.fullPath || employeeArchiveDrawer.data.dept?.name || '未设置' }}</strong><small v-if="archiveHint('employee.deptId')" class="maintenance-hint">{{ archiveHint('employee.deptId') }}</small></div>
               <div><span>岗位</span><strong>{{ employeeArchiveDrawer.data.position || '未设置' }}</strong></div>
-              <div><span>本次司龄 <el-tooltip content="从本次入职日期计算，再入职重新起算。在职截至今天；离职截至最后工作日。" placement="top"><el-icon aria-label="本次司龄说明"><QuestionFilled /></el-icon></el-tooltip></span><strong>{{ employeeArchiveDrawer.data.companyTenure || '待完善' }}</strong></div>
+              <div><span>本次司龄 <el-tooltip content="从本次入职日期计算，再入职重新起算。在职截至今天；离职截至最后工作日。" placement="top"><el-icon aria-label="本次司龄说明"><QuestionFilled /></el-icon></el-tooltip></span><strong>{{ employeeArchiveDrawer.data.firstHireArrivalUnconfirmed ? '—' : employeeArchiveDrawer.data.companyTenure || '待完善' }}</strong></div>
               <div><span>职级</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.jobGrade) }}</strong></div>
               <div><span>职系</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.jobFamily) }}</strong></div>
               <div><span>花名册直属主管</span><strong>{{ employeeArchiveDrawer.data.rosterManager?.name || '未设置' }}</strong></div>
               <div><span>绩效直属上级</span><strong>{{ employeeArchiveDrawer.data.performanceManager?.name || '未设置' }}</strong></div>
               <div><span>工作地点</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.workLocation) }}</strong></div>
               <div><span>用工类型</span><strong>{{ employmentTypeLabels[archiveCurrentEmployment?.employmentType || ''] || '未填写' }}</strong></div>
-              <div><span>当前状态</span><strong>{{ statusLabels[employeeArchiveDrawer.data.status] }}</strong></div>
-              <div><span>入职日期</span><strong>{{ formatDate(employeeArchiveDrawer.data.entryDate) }}</strong><small v-if="archiveHint('employee.entryDate')" class="maintenance-hint">{{ archiveHint('employee.entryDate') }}</small></div>
+              <div><span>当前状态</span><strong>{{ directoryStatus(employeeArchiveDrawer.data) }}</strong></div>
+              <div>
+                <span>{{ employeeArchiveDrawer.data.firstHireArrivalUnconfirmed ? '实际入职日期' : '入职日期' }}</span>
+                <strong>{{ employeeArchiveDrawer.data.firstHireArrivalUnconfirmed ? '未确认到岗' : formatDate(employeeArchiveDrawer.data.entryDate) }}</strong>
+                <small v-if="employeeArchiveDrawer.data.firstHireArrivalUnconfirmed && employeeArchiveDrawer.data.entryDate">原登记入职日期 {{ formatDate(employeeArchiveDrawer.data.entryDate) }}</small>
+                <small v-else-if="!employeeArchiveDrawer.data.firstHireArrivalUnconfirmed && archiveHint('employee.entryDate')" class="maintenance-hint">{{ archiveHint('employee.entryDate') }}</small>
+              </div>
               <div><span>试用期（月）</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.probationMonths) }}</strong></div>
               <div><span>预计转正日期</span><strong>{{ formatDate(archiveCurrentEmployment?.plannedRegularDate) }}</strong></div>
               <div><span>实际转正日期</span><strong>{{ formatDate(archiveCurrentEmployment?.actualRegularDate) }}</strong><small v-if="archiveHint('employee.actualRegularDate')" class="maintenance-hint">{{ archiveHint('employee.actualRegularDate') }}</small></div>
@@ -2899,7 +2926,7 @@ onBeforeUnmount(() => {
               <span v-if="resignationDepartmentEmployeeId" class="muted-text">请先返回离职办理，再新增其他任职记录。</span>
             </div>
             <el-tag v-if="employeeArchiveDrawer.data.employmentWarnings?.length" type="warning" effect="plain" size="small">{{ employeeArchiveDrawer.data.employmentWarnings.join('；') }}</el-tag>
-            <div class="number-history"><el-tag v-for="number in employeeArchiveDrawer.data.employeeNumberAssignments ?? []" :key="number.id" effect="plain">{{ number.employeeNo }} · {{ number.status === 'current' ? '当前' : number.status === 'reserved' ? '已预留' : number.status === 'cancelled' ? '已取消' : '历史' }}</el-tag></div>
+            <div class="number-history"><el-tag v-for="number in employeeArchiveDrawer.data.employeeNumberAssignments ?? []" :key="number.id" effect="plain">{{ number.employeeNo }} · {{ number.status === 'current' ? '当前' : number.status === 'reserved' ? '已预留' : number.status === 'released' ? '已释放' : number.status === 'cancelled' ? '已取消' : '历史' }}</el-tag></div>
             <el-collapse>
             <el-collapse-item v-for="group in employmentGroups" :key="group.id" :name="group.id" :title="group.label">
             <el-table :data="group.records" size="small" class="app-table">
@@ -3019,12 +3046,20 @@ onBeforeUnmount(() => {
         <div class="application-detail-summary">
           <strong>{{ applicationDetail.employeeName }}<span v-if="applicationDetail.employeeNo"> · 工号 {{ applicationDetail.employeeNo }}</span></strong>
           <el-tag size="small" effect="plain">{{ applicationProgress(applicationDetail) }}</el-tag>
-          <span v-if="applicationEffectiveDate(applicationDetail)">预计生效：{{ applicationEffectiveDate(applicationDetail) }}</span>
+          <span v-if="applicationEffectiveDate(applicationDetail)">{{ applicationDetail.onboardingStatus === 'cancelled' ? '原拟到岗' : '预计生效' }}：{{ applicationEffectiveDate(applicationDetail) }}</span>
         </div>
       </template>
+      <EmployeeIntakeCancelDialog
+        v-if="applicationDetail && cancellingIntakeId === applicationDetail.id" :busy="applicationSaving"
+        @close="cancellingIntakeId = null" @submit="cancelApplication(applicationDetail, $event)"
+      />
       <EmployeeApplicationDetail v-if="applicationDetail" :request="applicationDetail">
         <template #arrival-action>
-          <EmployeeArrivalConfirmation :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canReviewArchive" :can-edit="canEditArchive" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
+          <div v-if="applicationDetail.reopenBlock" class="archive-pending-record" role="status">
+            <span>{{ applicationDetail.reopenBlock.message }}</span>
+            <el-button v-if="applicationDetail.reopenBlock.requestId" link type="primary" @click="openApplication(applicationDetail.reopenBlock.requestId)">查看待处理申请</el-button>
+          </div>
+          <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canReviewArchive" :can-edit="canEditArchive" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
         </template>
       </EmployeeApplicationDetail>
       <template #footer>
@@ -3034,7 +3069,7 @@ onBeforeUnmount(() => {
           <el-button :loading="applicationSaving" @click="reviewApplicationFromDetail('reject')">退回</el-button>
           <el-button type="primary" :loading="applicationSaving" @click="reviewApplicationFromDetail('approve')">通过</el-button>
         </template>
-        <el-button v-if="canEditArchive && applicationDetail?.canCancel" :loading="applicationSaving" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button><el-button v-if="canEditArchive && applicationDetail?.canResume && !(canReviseArrivalDate(applicationDetail) && (applicationDetail.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(applicationDetail)))" type="primary" @click="resumeApplication(applicationDetail)">{{ applicationDetail.sourceType === 'manual_archive_change' ? '继续编辑' : '修改后重新提交' }}</el-button>
+        <el-button v-if="canEditArchive && applicationDetail?.canCancel" :loading="applicationSaving" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button><el-button v-if="canEditArchive && applicationDetail?.canResume && !(canReviseArrivalDate(applicationDetail) && (applicationDetail.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(applicationDetail)))" type="primary" @click="resumeApplication(applicationDetail)">{{ (applicationDetail.recordStatus === 'draft' && applicationDetail.profileReviewStatus !== 'rejected' && applicationDetail.performanceReviewStatus !== 'rejected') || applicationDetail.sourceType === 'manual_archive_change' ? '继续编辑' : '修改后重新提交' }}</el-button>
       </template>
     </BusinessDetailDrawer>
 

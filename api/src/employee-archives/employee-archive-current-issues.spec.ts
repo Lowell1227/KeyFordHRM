@@ -20,6 +20,10 @@ describe('current dossier issues disappear with corrected formal data', () => {
     u.deptId = 'department';
     expect(issues(u)).toEqual([]);
   });
+  it('does not request an actual entry date before arrival', () => {
+    expect(issues({ ...fixture(), status: 'pending_entry', entryDate: null }).map(item => item.field))
+      .not.toContain('employee.entryDate');
+  });
   it('keeps the date-arrangement issue until all actual future dates are corrected', () => {
     const u = fixture();u.actualRegularDate = d('2027-04-19');u.employeeProfile.housingFundStartDate = d('2027-05-01');
     expect(issues(u)).toHaveLength(1);

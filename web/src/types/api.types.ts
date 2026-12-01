@@ -236,6 +236,8 @@ export interface User {
   dingtalkBindingState?: 'unbound' | 'enabled' | 'disabled';
   archivedAt?: string | null;
   matchedHistoricalEmployeeNo?: string | null;
+  cancelledOnboardingId?: string;
+  firstHireArrivalUnconfirmed?: boolean;
   archiveWarnings?: Array<{ field: string; message: string }>;
   archiveIssueCount?: number;
 }
@@ -254,6 +256,7 @@ export interface DirectReport {
 }
 
 export interface UserQuery {
+  cancelledOnboarding?: boolean;
   needsMaintenance?: boolean;
   eligibleFor?: 'cycle_owner' | 'direct_manager';
   page?: number;

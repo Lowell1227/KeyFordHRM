@@ -64,6 +64,13 @@ describe('EmployeeOnboardingService', () => {
       expect(application.stage).toBe('onboarding');
     });
 
+    it.each(['  ', '其他', '其他：  '])('rejects incomplete intake cancellation reason %j before changing the request', async reason => {
+      const { service, numbers, tx } = cancellationSetup({ archivedAt: null, recordStatus: 'draft' });
+      await expect(service.cancelReentry('old-request', { reason }, 'hr1')).rejects.toThrow('取消原因');
+      expect(numbers.releaseReservation).not.toHaveBeenCalled();
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
+    });
+
     it('still cancels a live intake and records its application transition', async () => {
       const { service, tx, numbers, application } = cancellationSetup({ archivedAt: null, recordStatus: 'draft' });
       await service.cancelReentry('old-request', { reason: 'Synthetic cancellation' }, 'hr1');
@@ -73,7 +80,7 @@ describe('EmployeeOnboardingService', () => {
         data: expect.objectContaining({ action: 'cancel_onboarding', fromStage: 'onboarding', toStage: 'accepted' }),
       }));
       expect(tx.employeeDataChangeRequest.update).toHaveBeenCalledWith(expect.objectContaining({
-        data: expect.objectContaining({ recordStatus: 'cancelled', onboardingStatus: 'cancelled' }),
+        data: expect.objectContaining({ recordStatus: 'cancelled', onboardingStatus: 'cancelled', cancelledReason: 'Synthetic cancellation' }),
       }));
     });
   });

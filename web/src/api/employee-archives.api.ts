@@ -100,7 +100,7 @@ export interface EmployeeDataReview {
   cancelledAt?: string | null;
   createdAt: string;
   updatedAt: string;
-  recordStatus?: 'draft' | 'submitted' | 'archived';
+  recordStatus?: 'draft' | 'submitted' | 'cancelled' | 'archived';
   archivedAt?: string | null;
   intakeType?: 'new_hire' | 'reentry' | null;
   onboardingStatus?: 'draft' | 'submitted' | 'pending_entry' | 'effective' | 'cancelled' | null;
@@ -114,6 +114,7 @@ export interface EmployeeDataReview {
   requestVersion?: number;
   changedFields?: string[];
   revisionHistory?: EmployeeReviewRevision[];
+  reopenBlock?: { message: string; requestId?: string };
   canResume?: boolean;
   canCancel?: boolean;
   user?: { id: string; name: string; employeeNo: string | null; status: string; archivedAt?: string | null; dept?: { name: string } | null; position?: string | null } | null;
@@ -235,6 +236,8 @@ export interface EmployeeRosterImportBatch {
 }
 
 export interface EmployeeArchive {
+  cancelledOnboardingId?: string;
+  firstHireArrivalUnconfirmed?: boolean;
   id: string;
   archiveVersion: string;
   name: string;

@@ -78,6 +78,25 @@ describe('UsersService', () => {
       });
     });
 
+    it.each([true, false])('filters cancelled first hires before counting/pagination and preserves viewer scope: %s', async cancelledOnboarding => {
+      const scope = { deptId: 'visible-department' };
+      const count = jest.fn().mockResolvedValue(0);
+      const findMany = jest.fn().mockResolvedValue([]);
+      const prisma = { user: { count, findMany }, auditLog: { create: jest.fn() }, $queryRaw: jest.fn().mockResolvedValue([{ userId: 'retained', requestId: 'cancelled-application' }]) };
+      const service = new UsersService(prisma as any, { getVisibleEmployeeFilter: jest.fn().mockResolvedValue(scope) } as any, noBusinessIdentities as any);
+      const dto = { cancelledOnboarding, status: UserStatus.pending_entry, page: 1, pageSize: 20, skip: 0, take: 20 } as any;
+      const viewer = { id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: false };
+      await service.findAll(dto, viewer);
+      await service.exportRoster({ ...dto, columns: 'name,status' }, viewer);
+      expect(count).toHaveBeenCalledTimes(2);
+      for (const [args] of count.mock.calls) expect(args.where.AND).toEqual([scope, {
+        status: 'pending_entry', id: cancelledOnboarding ? { in: ['retained'] } : { notIn: ['retained'] },
+      }]);
+      const basic = { ...viewer, sysRole: SysRole.employee };
+      await expect(service.findAll(dto, basic)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+
     it('已归档视图只返回已离职且已归档员工', async () => {
       const count = jest.fn().mockResolvedValue(0);
       const findMany = jest.fn().mockResolvedValue([]);

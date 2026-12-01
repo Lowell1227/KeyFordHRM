@@ -131,7 +131,8 @@ export class EmployeeEffectiveDateService {
     const today = shanghaiBusinessDate(at);
     if (employment.effectiveFrom > today) return { activated: false, historicalOnly: false };
     if (request.requiresArrivalConfirmation && (!request.arrivalDate
-      || request.arrivalDate.getTime() !== employment.effectiveFrom.getTime() || request.arrivalDate > today)) {
+      || request.arrivalDate.getTime() !== employment.effectiveFrom.getTime() || request.arrivalDate > today
+      || (request.intakeType === 'new_hire' && employment.entryDate?.getTime() !== request.arrivalDate.getTime()))) {
       return { activated: false, historicalOnly: false };
     }
     const assignment = request.employeeNumbers.find((item) => item.status === EmployeeNumberStatus.reserved)
@@ -169,7 +170,8 @@ export class EmployeeEffectiveDateService {
       positionId: employment.positionId,
       position: employment.position,
       directManagerId: performanceManagerId,
-      entryDate: employment.entryDate ?? employment.effectiveFrom,
+      entryDate: request.intakeType === 'new_hire' && request.requiresArrivalConfirmation
+        ? request.arrivalDate : employment.entryDate ?? employment.effectiveFrom,
       plannedRegularDate: employment.plannedRegularDate,
       actualRegularDate: employment.actualRegularDate,
       leaveDate: null,

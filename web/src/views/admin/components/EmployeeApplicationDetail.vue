@@ -107,13 +107,20 @@ function displayValue(key: string, value: unknown, source: Record<string, any>) 
 const employmentItems = computed(() => {
   const keys = ['companyText', 'company', 'deptId', 'position', 'jobGrade', 'jobFamily', 'workLocation', 'employeeStatus', 'status', 'employmentType', 'entryDate', 'effectiveDate', 'effectiveFrom', 'effectiveTo', 'leaveDate', 'managerId', 'probationMonths', 'plannedRegularDate', 'actualRegularDate'];
   const seenLabels = new Set<string>();
+  const firstHire = props.request.intakeType === 'new_hire' && props.request.requiresArrivalConfirmation;
+  const samePlannedDay = String(employee.value.entryDate ?? '').slice(0, 10) === String(employee.value.effectiveFrom ?? '').slice(0, 10);
   const items = keys.flatMap((key) => {
     const value = employee.value[key];
-    const label = fieldLabels[key];
+    if (firstHire && samePlannedDay && key === 'entryDate') return [];
+    const label = firstHire && key === 'effectiveFrom' ? '拟到岗日期'
+      : firstHire && key === 'entryDate' ? '原填入职日期' : fieldLabels[key];
     if (!label || !hasValue(value) || seenLabels.has(label)) return [];
     seenLabels.add(label);
     return [{ key, label: key === 'managerId' ? '花名册直属上级' : label, value: displayValue(key, value, employee.value) }];
   });
+  if (props.request.arrivalConfirmedAt && props.request.arrivalDate) {
+    items.push({ key: 'arrivalDate', label: '实际到岗日期', value: formatDate(props.request.arrivalDate) });
+  }
   if (hasValue(performance.value.managerId)) {
     items.push({ key: 'performance.managerId', label: '绩效直属上级', value: displayValue('managerId', performance.value.managerId, performance.value) });
   }
@@ -302,6 +309,11 @@ const processSteps = computed<PersonnelProcessStep[]>(() => {
 
 const timeline = computed<PersonnelProcessStep[]>(() => {
   const history = personnelEventSteps(props.request.events ?? [], props.request);
+  if (props.request.recordStatus === 'draft') {
+    // A returned draft can retain events from earlier submissions.
+    if (history[history.length - 1]?.eventAction?.includes('draft')) return history;
+    return [...history, { key: 'draft', title: '草稿', status: hasRejected.value ? '待修改' : '待提交', tone: 'current', current: true }];
+  }
   // Audit entries retain earlier rounds; current state supplies only missing or pending stages.
   const pending: PersonnelProcessStep[] = [];
   const completed: PersonnelProcessStep[] = [...history];

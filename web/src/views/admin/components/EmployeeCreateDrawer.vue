@@ -3,7 +3,7 @@ import dayjs from 'dayjs';
 import { archiveFieldPath } from '@/utils/employee-archive-fields';
 import { isCancelledNewHireArrival } from '@/utils/employee-lifecycle';
 import { contractTitle } from '@/utils/employee-contract-presentation';
-import { validateOnboardingStep } from '@/utils/onboarding-validation';
+import { isHistoricalFirstHire, validateOnboardingStep } from '@/utils/onboarding-validation';
 import { validateContractDates } from '@/utils/employee-contract-validation';
 import { useContractUploads } from '@/utils/employee-contract-uploads';
 import { isAxiosError } from 'axios';
@@ -176,12 +176,18 @@ const saveStateLabel = computed(() => ({
 }[saveState.value]));
 const selectedDepartment = computed(() => flatten(props.departments).find((item) => item.id === form.deptId));
 const selectedPosition = computed(() => positions.value.find((item) => item.id === form.positionId));
+const historicalHire = computed(() => isHistoricalFirstHire(form));
+const conflictingPlan = computed(() => !historicalHire.value && !!form.entryDate && !!form.effectiveFrom && form.entryDate !== form.effectiveFrom);
+const plannedDate = computed({
+  get: () => conflictingPlan.value ? '' : form.entryDate || form.effectiveFrom,
+  set: (date: string | null) => { form.entryDate = form.effectiveFrom = date || ''; },
+});
 const missingForSubmit = computed(() => [
   { key: 'name', label: '姓名', step: 0, missing: !form.name.trim() },
   { key: 'companyText', label: '所属公司', step: 1, missing: !(form.employee.contractSubjectId || form.employee.companyText || form.company) },
   { key: 'deptId', label: '部门', step: 1, missing: !form.deptId },
-  { key: 'entryDate', label: '入职日期', step: 1, missing: !form.entryDate },
-  { key: 'effectiveFrom', label: '任职开始', step: 1, missing: !form.effectiveFrom },
+  { key: 'entryDate', label: historicalHire.value ? '入职日期' : '拟到岗日期', step: 1, missing: !form.entryDate || conflictingPlan.value },
+  { key: 'effectiveFrom', label: '任职开始', step: 1, missing: historicalHire.value && !form.effectiveFrom },
   { key: 'employmentType', label: '用工类型', step: 1, missing: !form.employmentType },
   { key: 'employeeStatus', label: '员工状态', step: 1, missing: !form.employeeStatus },
 ].filter((item) => item.missing));
@@ -252,6 +258,7 @@ function reset() {
     if (props.initialRecruitment?.positionId) form.positionId = props.initialRecruitment.positionId;
     if (props.initialRecruitment?.expectedEntryDate) form.entryDate = props.initialRecruitment.expectedEntryDate;
   }
+  if (!historicalHire.value && !conflictingPlan.value) plannedDate.value = form.entryDate || form.effectiveFrom;
   Object.assign(form.employee, {
     contractSubjectId: employee.contractSubjectId ?? undefined,
     companyText: employee.companyText ?? null,
@@ -911,8 +918,11 @@ onBeforeUnmount(() => { generation++; contractUploads.clear(); if (autosaveTimer
             <el-form-item data-archive-field="employee.workLocation" label="工作地点" :error="fieldErrors['employee.workLocation']"><PersonnelReferenceSelect v-model="form.employee.workLocation" v-model:reference-id="form.employee.workLocationId" kind="work_location" label="工作地点" /></el-form-item>
             <el-form-item data-archive-field="employee.employmentType" label="用工类型" required :error="fieldErrors['employee.employmentType']"><el-select v-model="form.employmentType" placeholder="待核实后选择" aria-label="用工类型"><el-option label="全职" value="full_time" /><el-option label="兼职" value="part_time" /><el-option label="实习" value="internship" /><el-option label="返聘" value="rehire" /><el-option label="外部" value="external" /></el-select></el-form-item>
             <el-form-item data-archive-field="employee.employeeStatus" label="员工状态" required :error="fieldErrors['employee.employeeStatus']"><el-select v-model="form.employeeStatus" placeholder="待核实后选择" aria-label="员工状态"><el-option label="试用期" value="probation" /><el-option label="在职" value="active" /></el-select></el-form-item>
-            <el-form-item data-archive-field="employee.entryDate" label="入职日期" required :error="fieldErrors['employee.entryDate']"><el-date-picker v-model="form.entryDate" type="date" value-format="YYYY-MM-DD" /><small v-if="!draft && initialRecruitment?.expectedEntryDate" class="field-help">已带入录用约定的预计到岗日期，请核对本次入职日期。</small></el-form-item>
-            <el-form-item data-archive-field="employee.effectiveFrom" label="任职开始" required :error="fieldErrors['employee.effectiveFrom']"><el-date-picker v-model="form.effectiveFrom" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+            <el-form-item v-if="!historicalHire" data-archive-field="employee.entryDate" label="拟到岗日期" required :error="fieldErrors['employee.entryDate']"><el-date-picker v-model="plannedDate" type="date" value-format="YYYY-MM-DD" /><small v-if="conflictingPlan" class="field-help">原入职日期 {{ form.entryDate }}，任职开始 {{ form.effectiveFrom }}。请核对后选择。</small><small v-else-if="!draft && initialRecruitment?.expectedEntryDate" class="field-help">已带入录用约定的预计到岗日期。</small></el-form-item>
+            <template v-else>
+              <el-form-item data-archive-field="employee.entryDate" label="入职日期" required :error="fieldErrors['employee.entryDate']"><el-date-picker v-model="form.entryDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+              <el-form-item data-archive-field="employee.effectiveFrom" label="任职开始" required :error="fieldErrors['employee.effectiveFrom']"><el-date-picker v-model="form.effectiveFrom" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+            </template>
             <el-form-item v-if="form.effectiveTo || fieldErrors['employee.effectiveTo']" data-archive-field="employee.effectiveTo" label="任职结束" :error="fieldErrors['employee.effectiveTo']"><el-date-picker v-model="form.effectiveTo" type="date" value-format="YYYY-MM-DD" /></el-form-item>
             <el-form-item data-archive-field="employee.probationMonths" label="试用期（月）" :error="fieldErrors['employee.probationMonths']"><el-input-number v-model="form.employee.probationMonths" :min="0" :max="12" /><small v-if="form.employee.probationMonths === null">未提供月数，保持空值，可核实后补充。</small></el-form-item>
             <el-form-item data-archive-field="employee.plannedRegularDate" label="预计转正日期" :error="fieldErrors['employee.plannedRegularDate']"><el-date-picker v-model="form.employee.plannedRegularDate" type="date" value-format="YYYY-MM-DD" @change="plannedRegularDateAuto = false" /></el-form-item>
@@ -1013,7 +1023,7 @@ onBeforeUnmount(() => { generation++; contractUploads.clear(); if (autosaveTimer
             <div><dt>所属公司</dt><dd>{{ form.employee.companyText || '未填写' }}</dd></div>
             <div><dt>姓名</dt><dd>{{ form.name || '未填写' }}</dd></div><div><dt>手机号</dt><dd>{{ form.phone || '未填写' }}</dd></div>
             <div><dt>部门</dt><dd>{{ selectedDepartment?.fullPath || selectedDepartment?.name || '未填写' }}</dd></div><div><dt>岗位</dt><dd>{{ selectedPosition?.name || form.employee.position || '未填写' }}</dd></div>
-            <div><dt>入职日期</dt><dd>{{ form.entryDate || '未填写' }}</dd></div><div><dt>任职开始</dt><dd>{{ form.effectiveFrom || '未填写' }}</dd></div>
+            <div><dt>{{ historicalHire ? '入职日期' : '拟到岗日期' }}</dt><dd>{{ (historicalHire ? form.entryDate : plannedDate) || '待核对' }}</dd></div><div v-if="historicalHire"><dt>任职开始</dt><dd>{{ form.effectiveFrom || '未填写' }}</dd></div>
             <div><dt>花名册直属主管</dt><dd>{{ form.rosterManagerId ? '已设置' : '未设置' }}</dd></div><div><dt>绩效直属上级</dt><dd>{{ form.performanceManagerId ? '已设置' : '未设置' }}</dd></div>
             <div><dt>合同</dt><dd>{{ form.contracts.length }} 份</dd></div><div><dt>工号</dt><dd>审核通过后使用系统生成的新工号</dd></div>
           </dl>

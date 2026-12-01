@@ -30,14 +30,14 @@ function newHireDraft() {
       draftMeta: { currentStep: 1, completedSteps: [0], layoutVersion: 2 },
     } };
 }
-async function setup(page: Page, kind: string, company: Record<string, unknown> = {}, capability = 'employee_archive_edit') {
-  const record = archive(company);
+async function setup(page: Page, kind: string, company: Record<string, unknown> = {}, capability = 'employee_archive_edit', draft = newHireDraft(), archiveOverrides: Record<string, unknown> = {}) {
+  const record = { ...archive(company), ...archiveOverrides };
   const requests: { path: string; method: string; body: any }[] = [];
   await page.addInitScript(fixture => {
     (window as any).companyDirectoryFixture = fixture;
     localStorage.setItem('token', 'fixture-only');
     localStorage.setItem('expiresAt', String(Date.now() + 600000));
-  }, { kind, capability, archive: record, draft: kind === 'create' ? newHireDraft() : undefined,
+  }, { kind, capability, archive: record, draft: kind === 'create' ? draft : undefined,
     departments: [{ id: 'fixture-dept', name: '虚构部门', fullPath: '虚构部门', company: 'fuede', children: [] }] });
   await page.route('**/*', async route => {
     const request = route.request(), url = new URL(request.url());
@@ -86,6 +86,48 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 }
 
 for (const width of [1440, 390]) {
+  test(`cancelled first hire keeps the original date read-only at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page, 'archive', { employeeStatus: 'pending_entry' }, 'employee_archive_edit', newHireDraft(), {
+      status: 'pending_entry', firstHireArrivalUnconfirmed: true, cancelledOnboardingId: 'cancelled-fixture', entryDate: '2026-11-16',
+    });
+    const date = field(page, '原登记入职日期');
+    await expect(date.locator('input')).toBeDisabled();
+    await expect(date.locator('input')).toHaveValue('2026-11-16');
+    await expect(date).toContainText('查看取消记录');
+    await expect(page.getByText('待到岗员工请在入离职申请中修改到岗日期。')).toHaveCount(0);
+  });
+
+  test(`reopened first hire keeps its legacy date distinct from a confirmed arrival at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await setup(page, 'archive', { employeeStatus: 'pending_entry' }, 'employee_archive_edit', newHireDraft(), {
+      status: 'pending_entry', firstHireArrivalUnconfirmed: true, entryDate: '2026-11-16',
+      currentEmployment: null, employmentHistory: [],
+    });
+    const date = field(page, '原登记入职日期');
+    await expect(date.locator('input')).toBeDisabled();
+    await expect(date.locator('input')).toHaveValue('2026-11-16');
+    await expect(field(page, '入职日期')).toHaveCount(0);
+    await expect(date).toContainText('未确认到岗');
+  });
+
+  test(`first hire resolves split draft dates into one planned date at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const draft = newHireDraft();
+    draft.proposedValue.employee.effectiveFrom = '2026-11-19';
+    const requests = await setup(page, 'create', {}, 'employee_archive_edit', draft);
+    const planned = field(page, '拟到岗日期');
+    await expect(planned).toContainText('原入职日期 2026-11-16，任职开始 2026-11-19');
+    await expect(planned.locator('input')).toHaveValue('');
+    await expect(field(page, '任职开始')).toHaveCount(0);
+    await page.getByRole('button', { name: '下一步', exact: true }).click();
+    await expect(planned.locator('.el-form-item__error')).toContainText('拟到岗日期');
+    await planned.locator('input').fill('2026-11-19');
+    await planned.locator('input').press('Tab');
+    await expect(planned).not.toContainText('原入职日期');
+    await expect.poll(() => requests.filter(r => r.path.endsWith('/drafts') && r.method === 'POST').at(-1)?.body)
+      .toMatchObject({ entryDate: '2026-11-19', effectiveFrom: '2026-11-19' });
+  });
   test(`directory saves a company name without requiring a mapping at ${width}px`, async ({ page }, info) => {
     await page.setViewportSize({ width, height: 900 });
     const requests = await setup(page, 'directory');

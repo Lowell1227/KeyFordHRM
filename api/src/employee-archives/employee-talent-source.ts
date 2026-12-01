@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { EmployeeDataChangeRequest, Prisma } from '@prisma/client';
 
 export const talentSourceSelect = { id: true, name: true, deletedAt: true } as const;
 
@@ -13,6 +13,8 @@ export async function resolveTalentSource(
   existing?: { id: string; talentCandidateId?: string | null },
   userId?: string | null,
   requestedApplicationId?: string,
+  mode: 'read' | 'write' = 'write',
+  onOpenIntake?: (request: Pick<EmployeeDataChangeRequest, 'id' | 'sourceSystem' | 'createdById' | 'sourceType' | 'recordStatus'>) => never,
 ): Promise<string | null> {
   const existingId = existing?.talentCandidateId ?? null;
   if (existing && inputId !== undefined && inputId !== existingId) {
@@ -21,7 +23,7 @@ export async function resolveTalentSource(
   const id = existingId ?? inputId;
   if (!id) return null;
   // Serialize intake creation with other intakes and candidate deletion.
-  await lockTalentSource(tx, id);
+  if (mode === 'write') await lockTalentSource(tx, id);
   const candidate = await tx.talentCandidate.findUnique({ where: { id },
     select: { id: true, deletedAt: true, convertedUserId: true } });
   if (!candidate || (!existingId && candidate.deletedAt)) throw new NotFoundException('来源人才不存在或已删除');
@@ -32,7 +34,8 @@ export async function resolveTalentSource(
     talentCandidateId: id, ...(existing ? { id: { not: existing.id } } : {}),
     archivedAt: null, cancelledAt: null,
     onboardingStatus: { in: ['draft', 'submitted', 'pending_entry'] },
-  }, select: { id: true, talentApplicationId: true } });
+  }, select: { id: true, talentApplicationId: true, sourceSystem: true, createdById: true, sourceType: true, recordStatus: true } });
+  if (open && onOpenIntake) onOpenIntake(open);
   if (open && requestedApplicationId && open.talentApplicationId !== requestedApplicationId) {
     throw new ConflictException('该人才的其他应聘已有未完成的入职申请，请先核对后再办理本次应聘');
   }

@@ -163,7 +163,7 @@ test('accepted recruitment opens an editable onboarding draft with reliable pref
     await expect(drawer.locator('[data-archive-field="employee.positionId"]')).toContainText(f.position.name);
     const date = drawer.locator('[data-archive-field="employee.entryDate"] input');
     await expect(date).toHaveValue(expectedDate); await expect(date).toBeEditable();
-    await expect(drawer.getByText('已带入录用约定的预计到岗日期，请核对本次入职日期。', { exact: true })).toBeVisible();
+    await expect(drawer.getByText('已带入录用约定的预计到岗日期。', { exact: true })).toBeVisible();
     await expect(drawer.locator('[data-archive-field="employee.companyText"]')).toContainText('选择所属公司');
     await expect(drawer.locator('[data-archive-field="employee.companyText"] .legacy-company')).toHaveCount(0);
     await capture(page, info, proof, '07-accepted-offer-onboarding-prefill-requires-hr-confirmation');

@@ -57,7 +57,7 @@ async function submitFirstHire(page: Page, intake: Locator) {
   await intake.locator('[data-archive-field="employee.positionId"] .el-select').click();
   await page.getByRole('option', { name: /^预览岗位(?:（.*）)?$/ }).click();
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
-  for (const field of ['entryDate', 'effectiveFrom']) await date(intake.locator(`[data-archive-field="employee.${field}"] input`), today);
+  await date(intake.getByLabel('拟到岗日期', { exact: true }), today);
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   await intake.getByRole('button', { name: '下一步', exact: true }).click();
   const submitted = response(page, 'POST', '/employee-archives');
@@ -221,7 +221,7 @@ for (const restoreEarlier of [false, true]) test(restoreEarlier
     await approve(first.id);
     await processing.getByRole('button', { name: '取消本次入职', exact: true }).click();
     const prompt = page.getByRole('dialog', { name: '取消本次入职', exact: true });
-    await prompt.locator('input').fill('虚构首轮未到岗');
+    await prompt.getByText('未按期到岗', { exact: true }).click();
     const cancelled = response(page, 'POST', '/employee-archives/applications/' + first.id + '/cancel');
     await prompt.getByRole('button', { name: '确认取消', exact: true }).click();
     const old = (await (await cancelled).json()).data;
@@ -259,7 +259,7 @@ for (const restoreEarlier of [false, true]) test(restoreEarlier
     await approve(second.id);
     if (restoreEarlier) {
       await processing.getByRole('button', { name: '取消本次入职', exact: true }).click();
-      await prompt.locator('input').fill('虚构第二轮未到岗');
+      await prompt.getByText('未按期到岗', { exact: true }).click();
       const stopped = response(page, 'POST', '/employee-archives/applications/' + second.id + '/cancel');
       await prompt.getByRole('button', { name: '确认取消', exact: true }).click();
       expect((await (await stopped).json()).data.userId).toBe(old.userId);

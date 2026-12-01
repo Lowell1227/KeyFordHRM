@@ -143,7 +143,7 @@ test('新增员工采用四步向导，补充资料可直接继续且不重复�
   await expect(drawer.getByLabel('提交后流程')).toHaveCount(0);
   await drawer.getByLabel('姓名', { exact: true }).fill('分步员工');
   await drawer.getByRole('button', { name: '下一步' }).click();
-  await expect(drawer.getByLabel('任职开始', { exact: true })).toBeVisible();
+  await expect(drawer.getByLabel('拟到岗日期', { exact: true })).toBeVisible();
   await expect(drawer.getByLabel('任职结束', { exact: true })).toHaveCount(0);
   await expect(drawer.getByLabel('实际转正日期', { exact: true })).toHaveCount(0);
   const futureFlow = drawer.getByRole('list', { name: '后续办理流程' });
@@ -201,13 +201,13 @@ test('缺失的提交信息只在抽屉内汇总并返回对应步骤', async ({
   await drawer.getByRole('button', { name: '下一步' }).click();
   await drawer.getByRole('button', { name: '下一步' }).click();
   await expect(reminder).toHaveCount(1);
-  await expect(reminder).toContainText('提交前还需补充：入职日期、任职开始');
+  await expect(reminder).toContainText('提交前还需补充：拟到岗日期');
 
   await drawer.getByRole('button', { name: '提交审核' }).click();
 
   await expect(drawer.locator('.el-step__title.is-process')).toHaveText('本次任职');
   await expect(reminder).toBeVisible();
-  await expect(reminder).toContainText('提交前还需补充：入职日期、任职开始');
+  await expect(reminder).toContainText('提交前还需补充：拟到岗日期');
   await expect(page.locator('.el-message')).toHaveCount(0);
 });
 
@@ -238,12 +238,12 @@ test('输入姓名后静默自动保存并从上次步骤继续填写', async ({
 
   const resumed = page.getByRole('dialog', { name: '新增员工' });
   await expect(resumed.locator('.el-step__title.is-process')).toHaveText('本次任职');
-  await resumed.getByLabel('入职日期').fill('2026-09-18');
-  await resumed.getByLabel('入职日期').press('Enter');
-  await expect(resumed.getByLabel('任职开始')).toHaveValue('2026-09-18');
+  await resumed.getByLabel('拟到岗日期').fill('2026-09-18');
+  await resumed.getByLabel('拟到岗日期').press('Enter');
+  await expect(resumed.getByLabel('任职开始')).toHaveCount(0);
   await expect(resumed.getByLabel('预计转正日期')).toHaveValue('2026-12-18');
-  await resumed.getByLabel('任职开始').fill('2026-09-20');
-  await resumed.getByLabel('任职开始').press('Enter');
+  await resumed.getByLabel('拟到岗日期').fill('2026-09-20');
+  await resumed.getByLabel('拟到岗日期').press('Enter');
   await expect(resumed.getByLabel('预计转正日期')).toHaveValue('2026-12-20');
 });
 
@@ -328,11 +328,11 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
       : page.locator('.draft-workspace .desktop-result-table');
     if (viewport.width !== 390) {
       await expect(list.getByRole('columnheader')).toHaveText(['草稿', '填写情况', '最后更新', '操作']);
-      await expect(list.getByText('待补充：部门、入职日期、任职开始', { exact: true })).toBeVisible();
+      await expect(list.getByText('待补充：部门、拟到岗日期', { exact: true })).toBeVisible();
       await expect(list.getByText('创建人：姚瑶', { exact: true })).toBeVisible();
     } else {
       await expect(list.getByText('待补充', { exact: true })).toBeVisible();
-      await expect(list.getByText('部门、入职日期、任职开始', { exact: true })).toBeVisible();
+      await expect(list.getByText('部门、拟到岗日期', { exact: true })).toBeVisible();
       await expect(list.getByText('创建人', { exact: true })).toBeVisible();
       await expect(list.getByText('姚瑶', { exact: true })).toBeVisible();
     }
@@ -374,7 +374,7 @@ for (const scenario of [
 
     const drawer = page.getByRole('dialog', { name: '新增员工' });
     await expect(drawer.locator('.el-step__title.is-process')).toHaveText('本次任职');
-    await expect(drawer.getByLabel('入职日期', { exact: true })).toHaveValue('');
+    await expect(drawer.getByLabel('拟到岗日期', { exact: true })).toHaveValue('');
     await expect(drawer.getByLabel('姓名', { exact: true })).toHaveValue('测试办理员工');
     await expect(drawer.locator('.el-step').nth(2)).not.toContainText('可跳过');
     if (scenario.width === 390) await expect(drawer.locator('.mobile-step')).toHaveText('2/4 本次任职');
@@ -384,7 +384,7 @@ for (const scenario of [
     await drawer.getByRole('button', { name: '下一步' }).click();
     await expect(drawer.locator('.el-step').nth(1).locator('.el-step__title')).not.toHaveClass(/is-success/);
     await expect(drawer.locator('.el-step').nth(2).locator('.el-step__title')).not.toHaveClass(/is-success/);
-    await expect(drawer.getByRole('alert')).toContainText('提交前还需补充：部门、入职日期、任职开始');
+    await expect(drawer.getByRole('alert')).toContainText('提交前还需补充：部门、拟到岗日期');
     await expect(drawer.getByRole('button', { name: '提交审核' })).toBeVisible();
     await drawer.getByRole('button', { name: '保存并退出' }).click();
     await expect(drawer).toHaveCount(0);
@@ -419,8 +419,8 @@ test('草稿进度：清空已填日期后立即取消完成标记，仍可继�
   await expect(drawer.locator('.el-step').nth(1).locator('.el-step__title')).toHaveClass(/is-success/);
   await drawer.getByRole('button', { name: '上一步' }).click();
   await drawer.getByRole('button', { name: '上一步' }).click();
-  await drawer.getByLabel('入职日期', { exact: true }).clear();
-  await drawer.getByLabel('入职日期', { exact: true }).press('Enter');
+  await drawer.getByLabel('拟到岗日期', { exact: true }).clear();
+  await drawer.getByLabel('拟到岗日期', { exact: true }).press('Enter');
   await drawer.getByRole('button', { name: '下一步' }).click();
   await expect(drawer.locator('.el-step').nth(1).locator('.el-step__title')).not.toHaveClass(/is-success/);
   await drawer.getByRole('button', { name: '保存并退出' }).click();

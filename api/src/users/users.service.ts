@@ -12,7 +12,7 @@ import { ERROR_CODE } from '@/common/constants/error-codes';
 import { buildRosterWorkbook, parseRosterExportColumns, RosterWorkbookItem } from './users.excel';
 import { canExportArchiveFields, rosterExportFieldGroups, SENSITIVE_ROSTER_EXPORT_COLUMNS } from './roster-export-catalog';
 import { rosterArchiveCells } from './roster-export-data';
-import { companyTenure } from '@/common/personnel/company-tenure';
+import { companyTenure, type CompanyTenureSubject } from '@/common/personnel/company-tenure';
 import { UserQueryDto } from './dto/user-query.dto';
 import { UpdateManagerDto } from './dto/update-manager.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
@@ -25,6 +25,7 @@ import {
 import { hasHrCapability } from '@/auth/hr-capabilities';
 import * as bcrypt from 'bcrypt';
 import { currentWorkerWhere, CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
+import { cancelledOnboardingIds, firstHireArrivalCount, firstHireArrivalUnconfirmed } from '@/employee-archives/cancelled-onboarding-directory';
 import { activeApplicationWhere } from '@/employee-archives/employee-data-change-view';
 import { RosterSensitiveExportService } from './roster-sensitive-export.service';
 import { SensitiveRosterExportDto } from './dto/sensitive-roster-export.dto';
@@ -47,6 +48,17 @@ export function toSystemPermission(sysRole: SysRole): SystemPermission {
 
 /** 花名册单次导出上限，超出需缩小筛选范围。 */
 export const ROSTER_EXPORT_MAX = 5000;
+
+function directoryArrivalFields(person: CompanyTenureSubject & {
+  entryDate: Date | null; _count: { employeeChangeRequests: number };
+}) {
+  const unconfirmed = firstHireArrivalUnconfirmed(person);
+  return {
+    firstHireArrivalUnconfirmed: unconfirmed,
+    entryDate: unconfirmed ? null : person.entryDate,
+    companyTenure: unconfirmed ? '' : companyTenure(person),
+  };
+}
 
 /** 用户列表项字段（参考后端文档 3.2） */
 export interface UserListItem {
@@ -77,6 +89,8 @@ export interface UserListItem {
   matchedHistoricalEmployeeNo: string | null;
   archiveWarnings?: Array<{ field: string; message: string }>;
   archiveIssueCount?: number;
+  cancelledOnboardingId?: string;
+  firstHireArrivalUnconfirmed?: boolean;
   currentApplications?: Array<{ id: string; sourceType: string; onboardingStatus: string | null;
     profileReviewStatus: string; performanceReviewStatus: string; updatedAt: Date }>;
 }
@@ -140,6 +154,7 @@ export class UsersService {
   private async buildUserListWhere(dto: UserQueryDto, viewer: AuthUser): Promise<{
     where: Prisma.UserWhereInput;
     scopeFilter: Prisma.UserWhereInput;
+    cancelled?: Map<string, string>;
   }> {
     if (dto.needsMaintenance && !(hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review'))) {
       throw new ForbiddenException('无权限查看员工档案待完善事项');
@@ -207,6 +222,14 @@ export class UsersService {
     if (dto.eligibleFor === 'direct_manager') {
       Object.assign(where, currentWorkerWhere, { accountType: AccountType.employee });
     }
+    let cancelled: Map<string, string> | undefined;
+    if (dto.cancelledOnboarding !== undefined) {
+      if (!canExportArchiveFields(viewer)) throw new ForbiddenException('无权限查看入职办理状态');
+      cancelled = await cancelledOnboardingIds(this.prisma);
+      const ids = [...cancelled.keys()];
+      where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
+        { status: UserStatus.pending_entry, id: dto.cancelledOnboarding ? { in: ids } : { notIn: ids } }];
+    }
     if (dto.needsMaintenance) {
       // Evaluate the authorized result set before pagination; never filter only the visible page.
       const candidates = await this.prisma.user.findMany({ where, select: { ...currentArchiveFactsSelect,
@@ -216,12 +239,12 @@ export class UsersService {
       const ids = candidates.filter(u => (warnings.get(u.id)?.length ?? 0) > 0).map(u => u.id);
       where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []), { id: { in: ids } }];
     }
-    return { where, scopeFilter };
+    return { where, scopeFilter, cancelled };
   }
 
   /** GET /users — 查询用户列表 */
   async findAll(dto: UserQueryDto, viewer: AuthUser): Promise<Paginated<UserListItem>> {
-    const { where, scopeFilter } = await this.buildUserListWhere(dto, viewer);
+    const { where, scopeFilter, cancelled } = await this.buildUserListWhere(dto, viewer);
 
     const [total, users] = await Promise.all([
       this.prisma.user.count({ where }),
@@ -230,6 +253,7 @@ export class UsersService {
         skip: dto.skip,
         take: dto.take,
         include: {
+          _count: firstHireArrivalCount,
           employmentHistory: {
             where: approvedEmploymentSourceWhere,
             select: { id: true, effectiveFrom: true, effectiveTo: true, entryDate: true, leaveDate: true, employeeStatus: true },
@@ -270,6 +294,9 @@ export class UsersService {
       directReportGroups.map((group) => [group.directManagerId, group._count._all] as const),
     );
     const canViewArchive = hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review');
+    const cancelledIds = cancelled ?? (canViewArchive
+      ? await cancelledOnboardingIds(this.prisma, users.filter(u => u.status === UserStatus.pending_entry).map(u => u.id))
+      : undefined);
     const archiveWarnings = canViewArchive ? await this.getArchiveWarnings(users) : new Map();
     const items: UserListItem[] = users.map((u) => ({
       id: u.id,
@@ -286,14 +313,14 @@ export class UsersService {
       hrCapabilities: u.hrCapabilities,
       businessIdentities: identitiesByUser.get(u.id) ?? [],
       status: u.status,
+      cancelledOnboardingId: cancelledIds?.get(u.id),
+      ...directoryArrivalFields(u),
       employmentType: u.employmentType,
       directManagerId: u.directManagerId,
       directManagerName: u.directManager?.name ?? null,
       directReportCount: directReportCounts.get(u.id) ?? 0,
       isAssessorOnly: u.isAssessorOnly,
       canViewAll: u.canViewAll,
-      entryDate: u.entryDate,
-      companyTenure: companyTenure(u),
       dingtalkBindingState: u.externalIdentityBindings[0]?.status ?? 'unbound',
       archivedAt: u.archivedAt,
       ...(canViewArchive ? { archiveWarnings: archiveWarnings.get(u.id) ?? [], archiveIssueCount: archiveWarnings.get(u.id)?.length ?? 0 } : {}),
@@ -335,7 +362,7 @@ export class UsersService {
   private async createRosterExport(dto: UserQueryDto, viewer: AuthUser, filePassword?: string): Promise<StreamableFile> {
     const columns = parseRosterExportColumns(dto.columns, viewer);
     const archiveAccess = canExportArchiveFields(viewer);
-    const { where, scopeFilter } = await this.buildUserListWhere(dto, viewer);
+    const { where, scopeFilter, cancelled } = await this.buildUserListWhere(dto, viewer);
     const total = await this.prisma.user.count({ where });
     if (total > ROSTER_EXPORT_MAX) {
       throw new BadRequestException(`导出范围 ${total} 人超过上限 ${ROSTER_EXPORT_MAX}，请缩小筛选范围`);
@@ -344,6 +371,7 @@ export class UsersService {
         where,
         take: ROSTER_EXPORT_MAX,
         include: {
+          _count: firstHireArrivalCount,
           employmentHistory: {
             where: approvedEmploymentSourceWhere,
             select: { id: true, effectiveFrom: true, effectiveTo: true, createdAt: true, entryDate: true, leaveDate: true, employeeStatus: true,
@@ -388,6 +416,9 @@ export class UsersService {
     const directReportCounts = new Map<string | null, number>(
       directReportGroups.map((group) => [group.directManagerId, group._count._all] as const),
     );
+    const cancelledIds = cancelled ?? (archiveAccess
+      ? await cancelledOnboardingIds(this.prisma, users.filter(u => u.status === UserStatus.pending_entry).map(u => u.id))
+      : undefined);
     const items: RosterWorkbookItem[] = users.map((u) => ({
       id: u.id,
       employeeNo: u.employeeNo,
@@ -403,14 +434,14 @@ export class UsersService {
       hrCapabilities: u.hrCapabilities,
       businessIdentities: [],
       status: u.status,
+      cancelledOnboardingId: cancelledIds?.get(u.id),
+      ...directoryArrivalFields(u),
       employmentType: u.employmentType,
       directManagerId: u.directManagerId,
       directManagerName: u.directManager?.name ?? null,
       directReportCount: directReportCounts.get(u.id) ?? 0,
       isAssessorOnly: u.isAssessorOnly,
       canViewAll: u.canViewAll,
-      entryDate: u.entryDate,
-      companyTenure: companyTenure(u),
       dingtalkBindingState: u.externalIdentityBindings[0]?.status ?? 'unbound',
       archivedAt: u.archivedAt,
       matchedHistoricalEmployeeNo: null,
@@ -433,6 +464,7 @@ export class UsersService {
       entityType: 'employee_roster_export',
       newValue: { total: items.length, columns, ...(filePassword ? { encrypted: true, identityIncluded: columns.includes('idNumber'), bankAccountIncluded: columns.includes('bankAccount') } : {}), filters: {
         deptId: dto.deptId ?? null, status: dto.status ?? null,
+        ...(dto.cancelledOnboarding !== undefined ? { cancelledOnboarding: dto.cancelledOnboarding } : {}),
         sysRole: dto.sysRole ?? null, archived: dto.archived ?? false,
         includeResigned: dto.includeResigned ?? false,
         employmentType: dto.employmentType ?? null, unassigned: dto.unassigned ?? false,
@@ -517,6 +549,8 @@ export class UsersService {
     const user = await this.prisma.user.findUnique({
       where: { id, deletedAt: null },
       include: {
+        _count: firstHireArrivalCount,
+        employmentHistory: { where: approvedEmploymentSourceWhere, select: { id: true }, take: 1 },
         dept: { select: { name: true, fullPath: true } },
         directManager: { select: { name: true } },
       },
@@ -551,7 +585,7 @@ export class UsersService {
       directManagerName: user.directManager?.name ?? null,
       isAssessorOnly: user.isAssessorOnly,
       canViewAll: user.canViewAll,
-      entryDate: user.entryDate,
+      entryDate: firstHireArrivalUnconfirmed(user) ? null : user.entryDate,
       leaveDate: user.leaveDate,
       createdAt: user.createdAt,
       archivedAt: user.archivedAt,

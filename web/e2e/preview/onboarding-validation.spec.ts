@@ -11,10 +11,12 @@ test('step validation is scoped and optional identity fields stay optional', () 
 
 test('employment step accepts a directory company without legacy code and still requires company information', () => {
   const missing = validateOnboardingStep({}, 1);
-  expect(Object.keys(missing)).toEqual(['employee.companyText', 'employee.deptId', 'employee.positionId', 'employee.entryDate', 'employee.effectiveFrom', 'employee.employmentType', 'employee.employeeStatus']);
+  expect(Object.keys(missing)).toEqual(['employee.companyText', 'employee.deptId', 'employee.positionId', 'employee.entryDate', 'employee.employmentType', 'employee.employeeStatus']);
   const filled = { company: 'fuede', deptId: 'department', positionId: 'position', entryDate: '2026-11-13', effectiveFrom: '2026-11-13',
     employmentType: 'full_time', employeeStatus: 'probation', employee: { contractSubjectId: 'subject', companyText: '虚构主体' } };
   expect(validateOnboardingStep(filled, 1)).toEqual({});
+  expect(validateOnboardingStep({ ...filled, effectiveFrom: '2026-11-14' }, 1)['employee.entryDate']).toMatch(/拟到岗日期/);
+  expect(validateOnboardingStep({ ...filled, effectiveFrom: '2026-11-14', employeeStatus: 'resigned' }, 1)).toEqual({});
   expect(validateOnboardingStep({ ...filled, company: null }, 1)).toEqual({});
   expect(validateOnboardingStep({ ...filled, company: undefined }, 1)).toEqual({});
   expect(validateOnboardingStep({ ...filled, company: null, employee: { companyText: '历史公司原文' } }, 1)).toEqual({});

@@ -16,6 +16,7 @@ function matches(row: any, where: any): boolean {
     if (key === 'OR') return value.some((part: any) => matches(row, part));
     if (key === 'AND') return value.every((part: any) => matches(row, part));
     if (value && typeof value === 'object' && !(value instanceof Date)) {
+      if (Array.isArray(value.path)) return value.path.reduce((item: any, field: string) => item?.[field], row[key]) === value.equals;
       return (!('not' in value) || row[key] !== value.not)
         && (!('in' in value) || value.in.includes(row[key]))
         && (!('lte' in value) || row[key] <= value.lte)
@@ -261,6 +262,23 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     expect(f.assignments).toHaveLength(1);
   });
 
+  it('explains the blocking archive draft and keeps the original cancellation intact', async () => {
+    const f = setup();
+    await f.cancel();
+    f.otherRequests.push({ id: 'archive-draft', userId: 'u1', sourceType: 'manual_archive_change', recordStatus: 'draft',
+      archivedAt: null, cancelledAt: null });
+    const before = structuredClone(f.request);
+    f.tx.$queryRaw.mockClear();
+    const blocked = () => f.onboarding.cancelledReopenBlock(f.request, editor.id);
+    await expect(blocked()).resolves.toEqual({ message: '重新办理前，请先处理档案变更草稿', requestId: 'archive-draft' });
+    expect(f.tx.$queryRaw).not.toHaveBeenCalled();
+    await expect(f.reopen()).rejects.toBeInstanceOf(ConflictException);
+    expect(f.tx.$queryRaw).toHaveBeenCalled();
+    Object.assign(f.otherRequests[0], { sourceSystem: 'archive_assistant_pilot', createdById: 'another-editor' });
+    await expect(blocked()).resolves.toEqual({ message: '当前无法重新办理，请联系档案经办人' });
+    expect(f.request).toEqual(before);
+  });
+
   it('discovers the recoverable original application for the pending identity without changing it', async () => {
     const f = setup();
     await f.cancel();
@@ -271,6 +289,15 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     expect(f.assignments).toHaveLength(1);
     f.records.push({ id: 'history', userId: 'u1', employeeStatus: 'resigned' });
     expect(await f.onboarding.getCurrentReentry('u1')).toBeNull();
+  });
+
+  it('opens a later hiring application explicitly linked to the retained identity before profile approval', async () => {
+    const f = setup();
+    await f.cancel();
+    f.otherRequests.push({ ...structuredClone(f.request), id: 'next-application', userId: null, sourceType: 'manual_employee_create',
+      baseValue: { firstHireIdentity: { userId: 'u1' } }, recordStatus: 'submitted', onboardingStatus: 'submitted',
+      archivedAt: null, cancelledAt: null });
+    expect(await f.onboarding.getCurrentReentry('u1')).toMatchObject({ id: 'next-application', onboardingStatus: 'submitted' });
   });
 
   it('keeps the same-date reopened application discoverable before and after profile review', async () => {
@@ -313,10 +340,19 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
   it('does not reopen while another identity has an unfinished application from the same source', async () => {
     const f = setup();
     await f.cancel();
-    f.otherRequests.push({ id: 'r2', userId: null, talentCandidateId: 't1', intakeType: 'new_hire',
+    f.otherRequests.push({ id: 'replacement-archive-request', userId: null, talentCandidateId: 't1',
+      talentApplicationId: 'different-recruitment-application', intakeType: 'new_hire',
       onboardingStatus: 'draft', recordStatus: 'draft', archivedAt: null, cancelledAt: null });
+    const explanation = () => f.onboarding.cancelledReopenBlock(f.request, editor.id);
+    await expect(explanation()).resolves.toMatchObject({ requestId: 'replacement-archive-request' });
     await expect(f.reopen()).rejects.toBeInstanceOf(ConflictException);
     expect(await f.onboarding.getCurrentReentry('u1')).toBeNull();
+    Object.assign(f.otherRequests[0], { sourceSystem: 'archive_assistant_pilot', createdById: 'pilot-owner' });
+    await expect(explanation()).resolves.toEqual({ message: '当前无法重新办理，请联系档案经办人' });
+    await expect(f.onboarding.cancelledReopenBlock(f.request, 'pilot-owner')).resolves.toMatchObject({ requestId: 'replacement-archive-request' });
+    const denied = await f.reopen().catch((error: ConflictException) => error.getResponse());
+    expect(denied).toEqual({ statusCode: 409, error: 'Conflict', message: '当前无法重新办理，请联系档案经办人' });
+    expect(f.request.onboardingStatus).toBe('cancelled');
   });
 
   it('refuses profile approval if employment history appears after reopening', async () => {

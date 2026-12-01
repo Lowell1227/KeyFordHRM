@@ -27,7 +27,7 @@ export function currentArchiveIssues(user: Facts, context: Context = {}): Archiv
       source: { value: null }, current: { value: safeArchiveIssueText(current) }, status: 'open', canConfirmCurrent: false, canExplain: true,
       fingerprint, contractIds, fields: fields ?? [field], exemptionVersion: exemption?.version ?? 0, maintenance: { employeeId: user.id, requestId: '', draft: false } });
   };
-  if (!entry) add('entry-missing', 'employee.entryDate', '入职日期待补充', '未填写入职日期', '请补实际入职日期；查不到可继续保留，不要猜填。', null);
+  if (!entry && user.status !== 'pending_entry') add('entry-missing', 'employee.entryDate', '入职日期待补充', '未填写入职日期', '请补实际入职日期；查不到可继续保留，不要猜填。', null);
   if (!user.deptId) add('department-missing', 'employee.deptId', '所属部门待补充', '未设置所属部门', '请选择实际所属部门；确认不适用时说明原因。', null);
   const regularProblems: string[] = [];
   if (regular && leave && regular > leave) regularProblems.push(`实际转正日${regular}晚于离职日${leave}`);
