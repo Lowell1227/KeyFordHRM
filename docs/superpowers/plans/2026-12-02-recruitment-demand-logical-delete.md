@@ -47,11 +47,11 @@ Files: `web/src/types/recruitment-demand.types.ts`, `web/src/api/recruitment-dem
 
 ## Task 3: Integration, Delivery and Scoped Cleanup
 
-- [ ] Run focused RED/GREEN checks, full API tests, API build and Web type/build checks.
-- [ ] Exercise real isolated backend, PC 1440/1024 and mobile 390 layouts, editor/viewer/reviewer boundaries, linked application continuity and source replay.
-- [ ] Review the final diff and pin the release candidate. Record actual commit/push/release independently; preserve parallel main changes.
-- [ ] Before any production change, refresh authorization, running versions, migration and backup/rollback checks. Deploy only affected services under the task's confirmed release scope.
-- [ ] Delete only the approved six test demands through the new API with current revisions; verify current queues/pickers exclude them and existing accepted application plus source events remain intact.
+- [x] Run focused RED/GREEN checks, full API tests, API build and Web type/build checks.
+- [x] Exercise real isolated backend, PC 1440/1024 and mobile 390 layouts, editor/viewer/reviewer boundaries, linked application continuity and source replay.
+- [x] Review the final diff and pin the release candidate. Record actual commit/push/release independently; preserve parallel main changes.
+- [x] Before any production change, refresh authorization, running versions, migration and backup/rollback checks. Deploy only affected services under the task's confirmed release scope.
+- [x] Delete only the approved six test demands through the new audited business deletion service with current revisions; verify current queues/pickers exclude them and existing accepted application plus source events remain intact.
 
 ## Review Focus
 
@@ -63,11 +63,14 @@ Files: `web/src/types/recruitment-demand.types.ts`, `web/src/api/recruitment-dem
 
 ## Progress and Evidence
 
-- Current step: implementation and independent review complete; preparing the fixed release candidate.
+- Current step: technical delivery and scoped cleanup complete; awaiting business user acceptance.
 - Full API run: 308 suites / 6255 tests passed. A final indirect-posting guard was then rechecked with the affected real PostgreSQL suites (4 suites / 64 tests), plus the added queued-deletion revocation test (5 concurrency cases). Do not describe the earlier full run as containing that final SQL assertion.
-- API build and Web type check passed. UI-only checks cover 1440/1024/390px and atomic history/work-queue switching; final production Web build remains part of release preparation.
+- API build and Web type check passed. UI-only checks cover 1440/1024/390px and atomic history/work-queue switching; the formal-parameter Linux Web build and fixed API image also passed.
 - Full NestJS application, real JWT/current-account checks, disposable PostgreSQL and real Vue pages passed at 1440/390px: stale delete retains input, audited retry is singular, viewer/reviewer writes are denied, existing hiring confirmation and acceptance continue with the original frozen snapshot. Storage is inert and unused in this deletion scenario; no live external adapters or real personal data.
 - Independent review identified four concrete continuity/filter/indirect-link problems. Regression tests reproduced them before repair; the reviewer rechecked all four changes without further findings.
 - Fixed 5173 belongs to another worktree and was not changed. Owned temporary 3007/5189 verification servers and disposable databases are stopped after each run.
-- Next owner: Codex, final build, migration/restore verification and controlled release, then the exact six approved test demands only.
-- No feature commit, deployment or demand cleanup yet. Production baseline is still API/Web `c49057f9`, with 101 completed migrations and none pending.
+- Feature commit `ada19044` was pushed and fast-forwarded to main. At 2026-12-02 11:01:52 Asia/Shanghai, API/Web both ran that fixed revision (version 0.9.3); only those services changed, over an 18.44-second switch. Configuration, quick-login disabled state and unrelated infrastructure were preserved.
+- The new custom backup was restored in an owned network-none database. The final API image migrated it from 101 to 102 completed migrations, and the six-record deletion rehearsal rolled back with all tables unchanged; the temporary real-data copy and its volume were removed.
+- Production cleanup used the new service under one controlled transaction and the existing authorized maintenance account, not raw deletion SQL. Exactly six demand records were logically deleted, original events and the linked accepted application remained unchanged, and 98 unrelated tables were unchanged. Re-read confirmed all six gone from current demand scope and retained in history.
+- Production verification: public health/DB and final asset hashes passed, 18 read-only HTTP checks and four existing accounts across PC/mobile (8 groups) passed after child panels finished loading. No real approval, offer acceptance, onboarding or external notification was performed during smoke.
+- Next owner: HR/business user, check current records and the deleted-history filter. Restore and bulk-delete UI remain out of scope; business sign-off is not claimed.
