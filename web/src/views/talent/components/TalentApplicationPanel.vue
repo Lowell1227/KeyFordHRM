@@ -30,8 +30,9 @@ const props = defineProps<{
   convertedUserId?: string | null;
   applicationMatch?: TalentApplicationMatch;
   beforeSwitch?: () => Promise<boolean>;
+  compact?: boolean;
 }>();
-const emit = defineEmits<{ changed: []; selected: [application: TalentApplicationView | null]; interview: [application: Pick<TalentApplicationView, 'id' | 'positionName' | 'recruitmentBatch'>] }>();
+const emit = defineEmits<{ changed: []; selected: [application: TalentApplicationView | null]; applications: [applications: TalentApplicationView[]]; interview: [application: Pick<TalentApplicationView, 'id' | 'positionName' | 'recruitmentBatch'>] }>();
 const router = useRouter();
 const auth = useAuthStore();
 const { canEdit: canEditRecruitment, canOnboard: canMaintainArchive } = useTalentPermissions();
@@ -97,8 +98,30 @@ const leave = useRecruitmentLeaveGuard({
   busy: () => busy.value || confirming.value,
   discard: () => { resetEditor(); command.value = null; note.value = ''; reserveReasons.value = []; },
 });
-defineExpose({ prepareToLeave: leave.prepareToLeave, openNewApplication: () => openEditor(true), refreshSelected: () => selectedId.value ? select(selectedId.value, true) : loadList() });
+const primaryOperation = computed(() => {
+  if (canOnboard.value) return { label: '办理入职', run: openOnboarding, action: '' };
+  if (canViewArchive.value && activeOnboarding.value) return { label: '查看入职申请', run: openOnboardingRequest, action: '' };
+  if (canViewArchive.value && current.value?.stage === 'hired' && props.convertedUserId) return { label: '查看员工档案',
+    run: () => router.push({ path: '/users', query: { employeeId: props.convertedUserId } }), action: '' };
+  if (canOpenHiringReview.value) return { label: '录用确认', run: () => router.push({ path: '/talent-hiring', query: { applicationId: current.value!.id } }), action: '' };
+  if (current.value?.stage === 'offered' && actions.value.includes('accept_offer')) return { label: '接受录用', run: () => beginAction('accept_offer'), action: 'accept_offer' };
+  const activity = current.value?.activitySummary;
+  if (current.value?.stage === 'interviewing' && activity?.completedCount && !activity.scheduledCount
+    && !activity.unsubmittedFeedbackCount && actions.value.includes('submit_hiring')) {
+    return { label: '提交录用', run: () => beginAction('submit_hiring'), action: 'submit_hiring' };
+  }
+  if (canArrange.value) return { label: '安排面试', run: () => emit('interview', current.value!), action: '' };
+  return null;
+});
+const secondaryActions = computed(() => actions.value.filter(action => action !== primaryOperation.value?.action));
+function runMore(command: string) {
+  if (command === 'edit') void openEditor(false);
+  else void beginAction(command as TalentApplicationAction);
+}
+defineExpose({ prepareToLeave: leave.prepareToLeave, openNewApplication: () => openEditor(true), selectApplication: (id: string) => select(id),
+  primaryOperation, loading, loadFailed, selectionError, error, refreshSelected: () => selectedId.value ? select(selectedId.value, true) : loadList() });
 watch(current, value => emit('selected', value));
+watch(rows, value => emit('applications', value), { deep: true });
 function active(token: number, candidateId: string, applicationId?: string) {
   return token === session && candidateId === props.candidateId && (!applicationId || applicationId === selectedId.value);
 }
@@ -200,7 +223,7 @@ async function openEditor(create: boolean, preserveHiring = false) {
     intentDemandId: row?.intentDemandId || '', intentChangeReason: '', sourceChannel: row?.sourceChannel || '' });
   ++intentSession; ++intentSelection; intentRows.value = []; intentSelected.value = row?.intentDemandCurrent || null;
   intentError.value = ''; intentLoadError.value = ''; intentPage.value = 1; intentKeyword.value = ''; intentTotal.value = 0; intentChoosing.value = false;
-  owners.value = row ? [{ id: row.ownerId, name: row.ownerName ?? '原应聘负责人', employeeNo: null, deptName: null }] : [];
+  owners.value = row ? [{ id: row.ownerId, name: row.ownerName ?? '原应聘经办人', employeeNo: null, deptName: null }] : [];
   formRef.value?.clearValidate(); void loadOptions(); void loadIntentOptions();
 }
 function resetEditor() { editing.value = false; createRequestId.value = ''; error.value = ''; conflict.value = false; ++ownerSearch; ++optionSession; ++intentSession; ++intentSelection; intentChoosing.value = false; intentLoading.value = false; }
@@ -422,7 +445,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
         <el-form-item label="岗位名称" prop="positionName"><el-input v-model="form.positionName" aria-label="岗位名称" maxlength="100" /></el-form-item>
         <el-form-item label="招聘批次" prop="recruitmentBatch"><el-input v-model="form.recruitmentBatch" maxlength="100" /></el-form-item>
         <el-form-item label="部门（选填）" prop="deptId" :error="departmentError"><el-select v-model="form.deptId" clearable filterable @change="departmentError = ''"><el-option v-for="dept in departmentOptions" :key="dept.id" :value="dept.id" :label="dept.name" :disabled="dept.disabled" /></el-select></el-form-item>
-        <el-form-item label="应聘负责人"><el-select v-model="form.ownerId" clearable filterable remote :remote-method="searchOwners" :loading="searching" placeholder="默认当前经办" @focus="searchOwners()"><el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="[owner.name, owner.deptName].filter(Boolean).join(' · ')" /></el-select></el-form-item>
+        <el-form-item label="应聘经办人"><el-select v-model="form.ownerId" clearable filterable remote :remote-method="searchOwners" :loading="searching" placeholder="默认当前经办" @focus="searchOwners()"><el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="[owner.name, owner.deptName].filter(Boolean).join(' · ')" /></el-select></el-form-item>
         <el-form-item label="预计到岗"><el-date-picker v-model="form.expectedEntryDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
       </div>
       <el-form-item v-if="intentChanged" label="意向需求变更原因" required :error="intentError"><el-input v-model="form.intentChangeReason" aria-label="意向需求变更原因" type="textarea" :rows="2" maxlength="2000" show-word-limit /></el-form-item>
@@ -431,14 +454,27 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
       <div class="application-panel__actions"><el-button @click="cancelEditor">取消编辑</el-button><el-button type="primary" :loading="busy" :disabled="loading || conflict || (!creating && !canEditRecord)" @click="save">{{ creating ? '建立应聘' : '保存修改' }}</el-button></div>
     </el-form>
     <template v-else-if="current">
-      <dl><dt>本次应聘阶段</dt><dd class="application-panel__stage">{{ applicationStageLabel(current) }}</dd><dt>应聘负责人</dt><dd>{{ current.ownerName || '未指定' }}</dd><dt>部门</dt><dd>{{ current.departmentNameSnapshot || '未指定' }}</dd><dt>预计到岗</dt><dd>{{ current.expectedEntryDate ? formatDate(current.expectedEntryDate) : '未填写' }}</dd></dl>
+      <dl><dt>本次应聘阶段</dt><dd class="application-panel__stage">{{ applicationStageLabel(current) }}</dd><template v-if="!compact"><dt>应聘经办人</dt><dd>{{ current.ownerName || '未指定' }}</dd></template><dt>部门</dt><dd>{{ current.departmentNameSnapshot || '未指定' }}</dd><dt>预计到岗</dt><dd>{{ current.expectedEntryDate ? formatDate(current.expectedEntryDate) : '未填写' }}</dd></dl>
+      <details v-if="compact" class="application-panel__ownership"><summary>经办信息</summary><span>应聘经办人 {{ current.ownerName || '未指定' }}</span></details>
       <dl aria-label="当前意向归属"><dt>当前意向需求</dt><dd><el-button v-if="current.intentDemandId" class="application-panel__intent-link" link type="primary" @click="router.push({ path: '/recruitment/demands', query: { demandId: current.intentDemandId } })">{{ current.intentDemandCurrent ? demandOptionLabel(current.intentDemandCurrent) : '查看意向需求原单' }}</el-button><span v-else>未关联</span></dd><dt>本次应聘来源</dt><dd>{{ current.sourceChannel ? TALENT_SOURCE_LABELS[current.sourceChannel] : '待核对' }}</dd></dl>
       <p v-if="['screening', 'interviewing', 'reserve'].includes(current.stage)" class="application-panel__muted">下一步：{{ applicationNextStep(current) }}。</p>
       <p v-if="current.stage === 'hiring_review'" class="application-panel__muted">待其他有录用确认权限的人员办理，提交人不能确认本人提交的申请。</p>
       <p v-else-if="current.stage === 'offered'" class="application-panel__muted">下一步：由经办记录候选人接受或拒绝；候选人接受后，交人事办理入职。</p>
       <p v-else-if="current.stage === 'accepted' && !canMaintainArchive" class="application-panel__muted">候选人已接受录用，下一步交人事办理入职。</p>
       <p v-if="editable && canEditRecruitment && activeOnboarding" class="application-panel__muted">如本次录用需终止，请先由有权限的人事按原流程撤回在办入职申请；撤回或取消单次入职不释放名额。</p>
-      <div v-if="!command" class="application-panel__actions">
+      <template v-if="!command">
+      <div v-if="compact" class="application-panel__actions">
+        <el-button v-if="primaryOperation" type="primary" :disabled="busy || confirming || loading" @click="primaryOperation.run()">{{ primaryOperation.label }}</el-button>
+        <el-button v-if="canViewArchive && current.onboardingRequest && !activeOnboarding" @click="openOnboardingRequest">查看历史入职</el-button>
+        <el-dropdown v-if="canEditRecord || secondaryActions.length" trigger="click" :disabled="busy || confirming" @command="runMore">
+          <el-button :disabled="busy || confirming">更多</el-button>
+          <template #dropdown><el-dropdown-menu>
+            <el-dropdown-item v-if="canEditRecord" command="edit">修改应聘</el-dropdown-item>
+            <el-dropdown-item v-for="action in secondaryActions" :key="action" :command="action">{{ actionLabel(action) }}</el-dropdown-item>
+          </el-dropdown-menu></template>
+        </el-dropdown>
+      </div>
+      <div v-else class="application-panel__actions">
         <el-button v-if="canOpenHiringReview" size="small" :disabled="busy" @click="router.push({ path: '/talent-hiring', query: { applicationId: current.id } })">录用确认</el-button>
         <el-button v-if="canEditRecord" size="small" :disabled="busy" @click="openEditor(false)">修改应聘</el-button>
         <el-button v-for="action in actions" :key="action" size="small" :disabled="busy || confirming || (action === 'terminate_offer' && !!activeOnboarding)" :type="action === 'terminate_offer' ? 'danger' : ['submit_hiring', 'approve_hiring', 'accept_offer'].includes(action) || (action === 'start_interview' && current.activitySummary?.completedCount) ? 'primary' : 'default'" @click="beginAction(action)">{{ actionLabel(action) }}</el-button>
@@ -447,6 +483,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
         <el-button v-if="canViewArchive && current.onboardingRequest" size="small" :type="activeOnboarding ? 'primary' : 'default'" @click="openOnboardingRequest">{{ activeOnboarding ? '查看入职申请' : '查看历史入职' }}</el-button>
         <el-button v-if="canViewArchive && current.stage === 'hired' && convertedUserId" size="small" type="primary" @click="router.push({ path: '/users', query: { employeeId: convertedUserId } })">查看员工档案</el-button>
       </div>
+      </template>
       <el-form v-if="command" label-position="top" :disabled="busy || confirming" class="application-panel__command">
         <strong>{{ actionLabel(command) }}</strong>
         <template v-if="command === 'submit_hiring'">
@@ -461,7 +498,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
           <p v-if="demandConnection && !demandConnection.configured" class="application-panel__muted">钉钉需求未接通，可选择已批准的HRM需求。<ConfigurationLink setting="recruitment-demand" /></p>
           <el-alert v-if="demandLoadError" :title="demandLoadError" type="error" :closable="false"><el-button link type="primary" @click="loadDemandOptions()">重试需求读取</el-button></el-alert>
           <p v-if="!demandLoading && !demandLoadError && !demandApplicationIssue && !demandRows.length" class="application-panel__muted">当前应聘没有匹配的可用需求。请核对需求是否已审核通过，并与当前应聘的部门、岗位一致。</p>
-          <div class="application-panel__actions">
+      <div class="application-panel__actions">
             <a class="application-panel__demand-link" :href="router.resolve(demandTarget).href" target="_blank" rel="noopener noreferrer">查看招聘需求</a>
             <el-button v-if="!demandApplicationIssue" link type="primary" :disabled="busy" @click="openEditor(false, true)">修改当前应聘（保留录用意见）</el-button>
             <template v-if="demandTotal > 20"><el-button size="small" :disabled="demandPage <= 1 || demandLoading" @click="demandPage--; loadDemandOptions()">上一页需求</el-button><span>{{ demandPage }} / {{ Math.ceil(demandTotal / 20) }}</span><el-button size="small" :disabled="demandPage * 20 >= demandTotal || demandLoading" @click="demandPage++; loadDemandOptions()">下一页需求</el-button></template>
@@ -484,6 +521,8 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
 </template>
 
 <style scoped>
+.application-panel__ownership { font-size: 12px; color: var(--el-text-color-secondary); margin: 8px 0; }
+.application-panel__ownership summary { cursor: pointer; margin-bottom: 6px; }
 .application-panel { min-width: 0; margin-top: 20px; overflow-wrap: anywhere; }
 header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 h4, h5 { font-size: 14px; margin: 12px 0; }

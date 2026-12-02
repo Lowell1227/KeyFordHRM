@@ -68,7 +68,7 @@ for (const width of [1440, 390]) test(`list follow-up actions preserve the arran
   await page.setViewportSize({ width, height: 860 });
   const state = await install(page);
   await page.goto('/talents');
-  await expect(page.getByRole('combobox', { name: '负责范围' })).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: '查看范围' })).toHaveCount(0);
   await page.getByRole('button', { name: '首次跟进', exact: true }).filter({ visible: true }).click();
   const first = page.getByRole('dialog', { name: second.name + ' · 跟进' });
   await expect(first.getByPlaceholder('本次沟通要点（必填）')).toBeVisible();

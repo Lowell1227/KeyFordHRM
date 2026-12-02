@@ -32,7 +32,7 @@ test('application actions use server revision and refresh the selected record', 
   const { writes, calls } = await install(page);
   await page.goto('/talents');
   await page.getByRole('button', { name: /^更多筛选/ }).click();
-  await page.getByRole('combobox', { name: '负责范围', exact: true }).press('ArrowDown');
+  await page.getByRole('combobox', { name: '查看范围', exact: true }).press('ArrowDown');
   await page.getByRole('option', { name: '我负责的人才', exact: true }).click();
   await expect.poll(() => calls.some(url => url.includes('responsibilityScope=talent'))).toBe(true);
   await page.getByText(candidate.name, { exact: true }).first().click();

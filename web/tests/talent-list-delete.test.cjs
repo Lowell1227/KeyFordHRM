@@ -227,6 +227,7 @@ test('selection UI exists on both layouts and detail single delete remains', () 
   assert.match(source, /aria-label="全选本页"/);
   assert.match(source, /`选择\$\{item.name\}`/);
   const detail = fs.readFileSync(path.resolve(__dirname, '../src/views/talent/components/TalentDetailDrawer.vue'), 'utf8');
-  assert.match(detail, /@click="removeCandidate">删除/);
+  assert.match(detail, /command="delete"[^>]*>删除人才/);
+  assert.match(detail, /command === 'delete'.*removeCandidate/);
   assert.match(detail, /impactVersion: deleteImpact.value.version/);
 });

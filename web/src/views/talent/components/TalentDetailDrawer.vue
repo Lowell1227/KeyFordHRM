@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onBeforeUnmount, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import {
   TALENT_STATUS_LABELS,
-  TALENT_STATUS_TAG,
+  APPLICATION_STAGE_LABELS,
   TALENT_EMPLOYMENT_STATUS_LABELS,
   TALENT_SOURCE_LABELS,
   TALENT_TAG_LABELS,
@@ -17,8 +17,10 @@ import {
   type TalentApplicationMatch,
   type TalentApplicationView,
   INTERVIEW_STATUS_LABELS,
+  type TalentInterviewView,
 } from '@/types/talent.types';
-import { formatDate } from '@/utils/date';
+import { formatDate, formatDateTime } from '@/utils/date';
+import { talentActivities } from '../talent-detail-presentation';
 import { formatTalentSalary } from '@/utils/talent-salary';
 import { formatTalentBirth, formatReportedTalentAge } from '@/utils/talent-demographics';
 import { useAuthStore } from '@/stores/auth.store';
@@ -39,7 +41,7 @@ const canViewEmployeeArchive = computed(() => !auth.user?.isAssessorOnly && (['h
 
 /**
  * 候选人详情抽屉（需求 §5.3）。
- * 头部操作：编辑 / 设置人才状态 / 删除（软删除二次确认）；转发与办理入职由父页补充。
+ * 概览、应聘、资料与简历、办理记录复用同一份详情与现有办理组件。
  */
 
 const props = defineProps<{
@@ -56,7 +58,7 @@ const emit = defineEmits<{
   changed: [];
 }>();
 
-const router = useRouter();
+const router = useRouter(), route = useRoute();
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit('update:modelValue', value),
@@ -68,6 +70,17 @@ const detail = ref<TalentCandidateDetail | null>(null);
 const employmentStatusLabel = computed(() => TALENT_EMPLOYMENT_STATUS_LABELS[detail.value?.employmentStatus ?? 'unknown']);
 const applicationPanel = ref<InstanceType<typeof TalentApplicationPanel>>();
 const currentApplication = ref<TalentApplicationView | null>(null);
+const applications = ref<TalentApplicationView[]>([]);
+const nextInterview = ref<TalentInterviewView | null>(null);
+const tabs = [{ id: 'overview', label: '概览' }, { id: 'applications', label: '应聘' },
+  { id: 'profile', label: '资料与简历' }, { id: 'records', label: '办理记录' }] as const;
+type DetailTab = typeof tabs[number]['id'];
+const activeTab = ref<DetailTab>('overview');
+const followTimeline = ref<InstanceType<typeof TalentFollowUpTimeline>>();
+const fileList = ref<InstanceType<typeof TalentFileList>>();
+const recordPage = ref(1);
+const activities = computed(() => talentActivities(detail.value?.followUps || [], applications.value));
+const visibleActivities = computed(() => activities.value.slice((recordPage.value - 1) * 10, recordPage.value * 10));
 const interviewPanel = ref<InstanceType<typeof TalentInterviewPanel>>();
 const shareVisible = ref(false);
 const shareContext = ref<{ candidateId: string; session: number } | null>(null);
@@ -76,16 +89,77 @@ const deleteVisible = ref(false), deleting = ref(false), deleteError = ref('');
 let requestId = 0;
 let session = 0;
 const leave = useRecruitmentLeaveGuard({ dirty: () => false, busy: () => deleting.value || rejecting.value, discard: () => {} }, true);
+async function changeTab(tab: DetailTab) {
+  if (activeTab.value === tab) return true;
+  const id = detail.value?.id, token = session;
+  if (!id || !await leave.prepareToLeave() || !active(id, token)) return false;
+  activeTab.value = tab;
+  return true;
+}
+async function recordFollowUp() {
+  if (await changeTab('overview')) { await nextTick(); await followTimeline.value?.recordFollowUp(); }
+}
+async function openApplicationRecord(id?: string) {
+  if (!await changeTab('applications')) return;
+  await nextTick();
+  if (id) await applicationPanel.value?.selectApplication(id);
+}
+async function openResume() {
+  if (!await changeTab('profile')) return;
+  await nextTick();
+  try {
+    if (detail.value?.files.length === 1) await fileList.value?.previewFirst();
+    else if (canEdit.value || detail.value?.files.length) fileList.value?.focusFiles();
+  }
+  catch { actionError.value = '简历读取失败，请在资料与简历中重试。'; }
+}
+async function moveTab(event: KeyboardEvent, index: number) {
+  const targets: Record<string, number> = { ArrowRight: (index + 1) % tabs.length,
+    ArrowLeft: (index + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 };
+  const target = targets[event.key], tablist = (event.currentTarget as HTMLElement).parentElement;
+  if (target === undefined) return;
+  event.preventDefault();
+  if (await changeTab(tabs[target]!.id)) tablist?.querySelectorAll<HTMLButtonElement>('button')[target]?.focus();
+}
+const overviewOperation = computed(() => {
+  if (applicationPanel.value?.loadFailed || applicationPanel.value?.loading || applicationPanel.value?.selectionError) return null;
+  if (!currentApplication.value) return canEdit.value ? { label: '建立应聘', run: async () => {
+    if (await changeTab('applications')) { await nextTick(); await applicationPanel.value?.openNewApplication(); }
+  } } : null;
+  if (nextInterview.value?.applicationId === currentApplication.value.id && currentApplication.value.stage === 'interviewing') return { label: '查看面试', run: async () => {
+    if (await changeTab('applications')) { await nextTick(); interviewPanel.value?.openNextInterview(); }
+  } };
+  const operation = applicationPanel.value?.primaryOperation;
+  if (operation && !['screening', 'reserve'].includes(currentApplication.value.stage)) return {
+    label: operation.label, run: async () => {
+      const id = currentApplication.value?.id;
+      if (await changeTab('applications') && id === currentApplication.value?.id) await applicationPanel.value?.primaryOperation?.run();
+    },
+  };
+  if (['hiring_review', 'accepted', 'hired', 'offered'].includes(currentApplication.value.stage)) return {
+    label: currentApplication.value.stage === 'hiring_review' ? '查看审核进度' : currentApplication.value.stage === 'accepted' ? '查看入职进度' : '查看应聘',
+    run: () => openApplicationRecord(),
+  };
+  return canEdit.value ? { label: '记录跟进', run: recordFollowUp } : null;
+});
+function candidateCommand(command: string) {
+  if (command === 'edit') void startEdit();
+  if (command === 'share') openShare();
+  if (command === 'reject') void markRejected();
+  if (command === 'delete') void removeCandidate();
+}
 async function beforeClose(done: () => void) { if (await leave.prepareToLeave()) done(); }
 async function prepareInterviewSwitch() { return await interviewPanel.value?.prepareToLeave() ?? true; }
 defineExpose({ prepareToLeave: leave.prepareToLeave });
 watch([() => props.startApplication, () => detail.value?.id], async () => {
-  if (props.startApplication && detail.value && props.modelValue) { await nextTick(); await applicationPanel.value?.openNewApplication(); }
+  if (props.startApplication && detail.value && props.modelValue && await changeTab('applications')) { await nextTick(); await applicationPanel.value?.openNewApplication(); }
 });
 
 watch(() => [props.modelValue, props.candidateId], () => {
   ++session; ++requestId;
   detail.value = null; currentApplication.value = null;
+  applications.value = []; nextInterview.value = null; recordPage.value = 1;
+  activeTab.value = props.startApplication || typeof route.query.applicationId === 'string' ? 'applications' : 'overview';
   shareVisible.value = false; shareContext.value = null;
   deleteVisible.value = false; deleteImpact.value = null; impactLoading.value = false;
   deleting.value = false; rejecting.value = false; actionError.value = ''; loadError.value = '';
@@ -213,38 +287,67 @@ function onShareChanged(context: { candidateId: string; session: number }) {
     :before-close="beforeClose" :saving="leave.saving.value" variant="workflow" class="talent-detail-drawer">
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false"><el-button link type="primary" @click="loadDetail">重试</el-button></el-alert>
     <div v-if="detail" class="talent-detail">
-      <div class="talent-detail__header">
-        <div class="talent-detail__badges">
-          <el-tag :type="TALENT_STATUS_TAG[detail.status].type"
-            :effect="TALENT_STATUS_TAG[detail.status].effect ?? 'light'" size="small">
-            人才库状态：{{ TALENT_STATUS_LABELS[detail.status] }}
-          </el-tag>
-          <el-tag v-if="detail.employmentStatus" data-testid="talent-current-employment" size="small" effect="plain"
-            :type="detail.employmentStatus === 'resigned' || detail.employmentStatus === 'unknown' ? 'warning' : 'info'">
-            员工当前：{{ employmentStatusLabel }}
-          </el-tag>
-          <span class="talent-detail__source">来源：{{ TALENT_SOURCE_LABELS[detail.sourceChannel] }}</span>
-          <span class="talent-detail__updated">更新于 {{ formatDate(detail.updatedAt) }}</span>
-        </div>
-        <div v-if="canEdit" class="talent-detail__actions">
-          <el-button v-if="canOnboard && detail.onboardingRequest" size="small" type="primary" plain @click="goOnboarding">查看入职申请</el-button>
-          <el-button v-if="canShare" size="small" plain @click="openShare">转发</el-button>
-          <el-button size="small" @click="startEdit">编辑</el-button>
-          <el-button v-if="detail.status !== 'rejected' && detail.status !== 'hired'" size="small" type="warning"
-            plain :loading="rejecting" @click="markRejected">设置人才状态</el-button>
-          <el-button v-if="canDelete" size="small" type="danger" plain :loading="impactLoading" @click="removeCandidate">删除</el-button>
-        </div>
+      <div class="talent-detail__top">
+        <section class="talent-detail__summary" aria-label="人才摘要">
+          <dl>
+            <dt>手机</dt><dd><a :href="'tel:' + detail.phone">{{ detail.phone }}</a></dd>
+            <dt>意向岗位</dt><dd>{{ field(detail.appliedPosition) }}</dd>
+            <dt>工作年限</dt><dd>{{ detail.yearsOfExperience == null ? '—' : detail.yearsOfExperience + ' 年' }}</dd>
+            <dt>期望薪资</dt><dd>{{ salaryText(detail) }}</dd>
+            <template v-if="detail.employmentStatus"><dt>任职</dt><dd data-testid="talent-current-employment">{{ employmentStatusLabel }}</dd></template>
+          </dl>
+          <div class="talent-detail__tools">
+            <el-button :disabled="leave.saving.value" @click="openResume">{{ detail.files.length ? '查看简历' : canEdit ? '添加简历' : '查看资料' }}</el-button>
+            <el-dropdown v-if="canEdit" trigger="click" :disabled="leave.saving.value" @command="candidateCommand">
+              <el-button :disabled="leave.saving.value">更多</el-button>
+              <template #dropdown><el-dropdown-menu>
+                <el-dropdown-item command="edit">编辑资料</el-dropdown-item>
+                <el-dropdown-item v-if="canShare" command="share">转发简历</el-dropdown-item>
+                <el-dropdown-item v-if="detail.status !== 'rejected' && detail.status !== 'hired'" command="reject" divided>人才库标记淘汰</el-dropdown-item>
+                <el-dropdown-item v-if="canDelete" command="delete" divided>删除人才</el-dropdown-item>
+              </el-dropdown-menu></template>
+            </el-dropdown>
+          </div>
+        </section>
+        <nav class="talent-detail__tabs" role="tablist" aria-label="人才详情">
+          <button v-for="(tab, index) in tabs" :id="'talent-detail-tab-' + tab.id" :key="tab.id" type="button" role="tab"
+            :aria-selected="activeTab === tab.id" :tabindex="activeTab === tab.id ? 0 : -1" :aria-controls="'talent-detail-' + tab.id" @click="changeTab(tab.id)" @keydown="moveTab($event, index)">{{ tab.label }}</button>
+        </nav>
       </div>
       <el-alert v-if="actionError" :title="actionError" type="error" :closable="false" />
-
-      <el-alert v-if="detail.status === 'hired'" type="success" :closable="false" class="talent-detail__converted">
-        已于 {{ formatDate(detail.convertedAt) }} 办理入职，
-        <el-button v-if="canViewEmployeeArchive" link type="primary" @click="openEmployeeArchive">查看员工档案：{{ detail.name }}</el-button>
-      </el-alert>
-
-      <TalentApplicationPanel ref="applicationPanel" :key="detail.id" :candidate-id="detail.id" :application-match="applicationMatch" :editable="canEdit" :converted-user-id="detail.convertedUserId" :before-switch="prepareInterviewSwitch" @selected="currentApplication = $event" @changed="onFollowUpChanged" @interview="application => interviewPanel?.openForApplication(application)" />
-      <TalentInterviewPanel ref="interviewPanel" :key="detail.id" :candidate-id="detail.id" :candidate-name="detail.name" :application="currentApplication" :editable="canEdit" @changed="onInterviewChanged" />
-      <el-collapse class="talent-detail__supporting"><el-collapse-item title="人才资料与简历" name="profile">
+      <section v-show="activeTab === 'overview'" id="talent-detail-overview" role="tabpanel" aria-labelledby="talent-detail-tab-overview" class="talent-detail__overview">
+        <el-alert v-if="applicationPanel?.loadFailed" title="应聘记录读取失败，请到应聘页重试。" type="error" :closable="false" />
+        <el-alert v-if="applicationPanel?.selectionError" :title="applicationPanel.selectionError" type="warning" :closable="false"><el-button link type="primary" @click="openApplicationRecord()">选择应聘</el-button></el-alert>
+        <div class="talent-detail__current">
+          <header><h3>当前应聘</h3><el-button v-if="currentApplication && overviewOperation?.label !== '查看应聘'" link type="primary" @click="openApplicationRecord()">查看应聘</el-button></header>
+          <p v-if="applicationPanel?.loading" class="muted">正在读取应聘</p>
+          <template v-else-if="currentApplication">
+            <strong>{{ currentApplication.positionName }}</strong>
+            <el-tag size="small" effect="plain">本次应聘：{{ APPLICATION_STAGE_LABELS[currentApplication.stage] }}</el-tag>
+            <p v-if="currentApplication.departmentNameSnapshot" class="muted">{{ currentApplication.departmentNameSnapshot }}</p>
+          </template>
+          <p v-else-if="!applicationPanel?.loadFailed && !applicationPanel?.selectionError" class="muted">尚无应聘记录</p>
+          <p v-if="nextInterview && currentApplication && nextInterview.applicationId === currentApplication.id" class="talent-detail__next"><span>最近面试</span><strong>{{ formatInterviewTime(nextInterview.startsAt) }}</strong></p>
+          <p v-if="currentApplication?.expectedEntryDate" class="talent-detail__next"><span>预计到岗</span><strong>{{ formatDate(currentApplication.expectedEntryDate) }}</strong></p>
+          <div v-if="canEdit && !followTimeline?.editing" class="talent-detail__main-actions">
+            <el-button v-if="overviewOperation" type="primary" :disabled="leave.saving.value" @click="overviewOperation.run()">{{ overviewOperation.label }}</el-button>
+            <el-button v-if="overviewOperation?.label !== '记录跟进'" :disabled="leave.saving.value" @click="recordFollowUp">记录跟进</el-button>
+            <el-button v-if="overviewOperation?.label === '记录跟进' && applicationPanel?.primaryOperation?.label === '安排面试'" :disabled="leave.saving.value" @click="async () => { if (await changeTab('applications')) applicationPanel?.primaryOperation?.run(); }">安排面试</el-button>
+          </div>
+        </div>
+        <TalentFollowUpTimeline ref="followTimeline" :key="detail.id" :candidate-id="detail.id" :editable="canEdit" compact @changed="onFollowUpChanged" />
+      </section>
+      <section v-show="activeTab === 'applications'" id="talent-detail-applications" role="tabpanel" aria-labelledby="talent-detail-tab-applications">
+        <TalentApplicationPanel ref="applicationPanel" :key="detail.id" :candidate-id="detail.id" :application-match="applicationMatch"
+          :editable="canEdit" :converted-user-id="detail.convertedUserId" :before-switch="prepareInterviewSwitch" compact
+          @applications="applications = $event" @selected="currentApplication = $event" @changed="onFollowUpChanged"
+          @interview="async application => { activeTab = 'applications'; await nextTick(); interviewPanel?.openForApplication(application); }" />
+        <TalentInterviewPanel v-show="!applicationPanel?.selectionError && !applicationPanel?.loadFailed && !applicationPanel?.loading" ref="interviewPanel" :key="detail.id" :candidate-id="detail.id" :candidate-name="detail.name"
+          :application="currentApplication" :editable="canEdit" @next-interview="nextInterview = $event" @changed="onInterviewChanged" />
+      </section>
+      <section v-show="activeTab === 'profile'" id="talent-detail-profile" role="tabpanel" aria-labelledby="talent-detail-tab-profile">
+        <div class="talent-detail__profile-actions"><el-button v-if="canEdit" @click="startEdit">编辑资料</el-button><el-button v-if="canOnboard && detail.onboardingRequest" @click="goOnboarding">查看入职申请</el-button><el-button v-if="canViewEmployeeArchive && detail.convertedUserId" @click="openEmployeeArchive">查看员工档案</el-button></div>
+        <dl class="talent-detail__metadata"><dt>人才库标记</dt><dd>{{ TALENT_STATUS_LABELS[detail.status] }}</dd><dt>来源</dt><dd>{{ TALENT_SOURCE_LABELS[detail.sourceChannel] }}</dd><dt>人才经办人</dt><dd>{{ detail.ownerName || '未指定' }}</dd><dt>最近更新</dt><dd>{{ formatDateTime(detail.updatedAt) }}</dd></dl>
       <h4 class="talent-detail__section-title">基本信息</h4>
       <div class="talent-detail__grid">
         <div class="talent-detail__field"><span class="talent-detail__label">手机</span><span>{{ detail.phone }}</span></div>
@@ -255,7 +358,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
         <div class="talent-detail__field"><span class="talent-detail__label">当前公司</span><span>{{ field(detail.currentCompany) }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">当前职位</span><span>{{ field(detail.currentPosition) }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">工作年限</span><span>{{ detail.yearsOfExperience == null ? '—' : `${detail.yearsOfExperience} 年` }}</span></div>
-        <div class="talent-detail__field"><span class="talent-detail__label">来源</span><span>{{ TALENT_SOURCE_LABELS[detail.sourceChannel] }}</span></div>
+
       </div>
 
       <h4 class="talent-detail__section-title">求职意向</h4>
@@ -263,7 +366,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
         <div class="talent-detail__field"><span class="talent-detail__label">意向岗位</span><span>{{ field(detail.appliedPosition) }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">期望城市</span><span>{{ field(detail.expectCity) }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">期望薪资</span><span>{{ salaryText(detail) }}</span></div>
-        <div class="talent-detail__field"><span class="talent-detail__label">学历</span><span>{{ detail.education ? EDUCATION_LABELS[detail.education as keyof typeof EDUCATION_LABELS] ?? detail.education : '—' }}</span></div>
+        </div><h4 class="talent-detail__section-title">教育经历</h4><div class="talent-detail__grid"><div class="talent-detail__field"><span class="talent-detail__label">学历</span><span>{{ detail.education ? EDUCATION_LABELS[detail.education as keyof typeof EDUCATION_LABELS] ?? detail.education : '—' }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">院校</span><span>{{ field(detail.school) }}</span></div>
         <div class="talent-detail__field"><span class="talent-detail__label">专业</span><span>{{ field(detail.major) }}</span></div>
         <div class="talent-detail__field talent-detail__field--wide">
@@ -281,14 +384,25 @@ function onShareChanged(context: { candidateId: string; session: number }) {
       </div>
 
       <h4 class="talent-detail__section-title">简历文件（{{ detail.files.length }}）</h4>
-      <TalentFileList :candidate-id="detail.id" :files="detail.files" :editable="canEdit" @changed="loadDetail" />
+      <TalentFileList ref="fileList" :candidate-id="detail.id" :files="detail.files" :editable="canEdit" @changed="loadDetail" />
 
-      </el-collapse-item></el-collapse>
 
-      <el-collapse class="talent-detail__supporting"><el-collapse-item title="人才跟进与历史" name="followups">
-      <TalentFollowUpTimeline :key="detail.id" :candidate-id="detail.id" :editable="canEdit" @changed="onFollowUpChanged" />
-      </el-collapse-item></el-collapse>
-
+      </section>
+      <section v-show="activeTab === 'records'" id="talent-detail-records" role="tabpanel" aria-labelledby="talent-detail-tab-records">
+        <section aria-label="办理记录">
+          <el-alert v-if="applicationPanel?.loadFailed" title="应聘记录读取失败，当前仅显示已取得的记录。" type="warning" :closable="false" />
+          <ol v-if="visibleActivities.length" class="talent-detail__records">
+            <li v-for="event in visibleActivities" :key="event.id">
+              <header><strong>{{ event.title }}</strong><span>{{ event.scope }}</span><span v-if="event.actor">{{ event.actor }}</span></header>
+              <time :datetime="event.at">{{ formatDateTime(event.at) }}</time>
+              <p v-if="event.note">{{ event.note }}</p>
+              <el-button v-if="event.applicationId" link type="primary" @click="openApplicationRecord(event.applicationId)">查看应聘</el-button>
+            </li>
+          </ol>
+          <p v-else class="muted">暂无办理记录</p>
+          <el-pagination v-if="activities.length > 10" v-model:current-page="recordPage" small layout="prev, pager, next" :page-size="10" :total="activities.length" />
+        </section>
+      </section>
       <slot name="extra" />
     </div>
     <template v-for="context in shareContext ? [shareContext] : []" :key="`${context.candidateId}:${context.session}`">
@@ -311,29 +425,34 @@ function onShareChanged(context: { candidateId: string; session: number }) {
 </template>
 
 <style scoped>
-.talent-detail__header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
-}
-.talent-detail__badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 13px;
-  color: var(--el-text-color-secondary);
-}
-.talent-detail__actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.talent-detail__actions .el-button + .el-button { margin-left: 0; }
-.talent-detail__converted { margin-bottom: 12px; }
+.talent-detail__top { position: sticky; top: 0; z-index: 5; background: var(--el-bg-color); padding-top: 2px; }
+.talent-detail :deep(.interview-panel) { scroll-margin-top: 150px; }
+.talent-detail__summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; padding: 4px 0 14px; }
+.talent-detail__summary dl { display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); gap: 8px 10px; flex: 1; min-width: 0; margin: 0; font-size: 13px; }
+.talent-detail__summary dt, .talent-detail__metadata dt { color: var(--el-text-color-secondary); }
+.talent-detail__summary dd, .talent-detail__metadata dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.talent-detail__summary a { color: var(--el-text-color-primary); text-decoration: none; }
+.talent-detail__tools, .talent-detail__main-actions, .talent-detail__profile-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: start; }
+.talent-detail__tools :deep(.el-button), .talent-detail__main-actions :deep(.el-button), .talent-detail__profile-actions :deep(.el-button) { margin-left: 0; }
+.talent-detail__tabs { display: flex; border-bottom: 1px solid var(--el-border-color); margin-bottom: 16px; }
+.talent-detail__tabs button { flex: 1; background: none; border: 0; border-bottom: 2px solid transparent; padding: 12px 4px; cursor: pointer; color: var(--el-text-color-regular); font: inherit; font-size: 14px; }
+.talent-detail__tabs button[aria-selected='true'] { border-bottom-color: var(--el-color-primary); color: var(--el-color-primary); font-weight: 500; }
+.talent-detail__current { padding: 0 0 16px; border-bottom: 1px solid var(--el-border-color-lighter); margin-bottom: 16px; font-size: 14px; }
+.talent-detail__current header { display: flex; justify-content: space-between; align-items: center; }
+.talent-detail__current h3 { font-size: 14px; font-weight: 600; margin: 0 0 12px; }
+.talent-detail__current :deep(.el-tag) { margin-left: 10px; }
+.talent-detail__next { display: flex; flex-wrap: wrap; gap: 12px; margin: 12px 0; }
+.talent-detail__next span, .muted { color: var(--el-text-color-secondary); }
+.talent-detail__next strong { font-weight: 500; }
+.talent-detail__metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 12px; margin: 16px 0; font-size: 13px; }
+.talent-detail__records { list-style: none; margin: 0; padding: 0 0 0 16px; border-left: 1px solid var(--el-border-color-lighter); }
+.talent-detail__records li { position: relative; padding: 0 0 20px 8px; overflow-wrap: anywhere; font-size: 13px; }
+.talent-detail__records li::before { content: ''; position: absolute; left: -20px; top: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--el-border-color-darker); }
+.talent-detail__records header { display: flex; flex-wrap: wrap; gap: 8px; }
+.talent-detail__records strong { font-weight: 500; }
+.talent-detail__records header span, .talent-detail__records time { color: var(--el-text-color-secondary); }
+.talent-detail__records time { display: block; margin-top: 4px; font-size: 12px; }
+.talent-detail__records p { white-space: pre-wrap; margin: 8px 0; }
 .talent-detail__section-title {
   margin: 18px 0 8px;
   font-size: 14px;
@@ -372,5 +491,9 @@ function onShareChanged(context: { candidateId: string; session: number }) {
 }
 @media (max-width: 768px) {
   .talent-detail__grid { grid-template-columns: 1fr; }
+  .talent-detail__summary { flex-direction: column; gap: 10px; }
+  .talent-detail__summary dl { grid-template-columns: max-content minmax(0, 1fr); width: 100%; gap: 6px 10px; }
+  .talent-detail__tabs button { font-size: 13px; }
+  .talent-detail :deep(.interview-panel) { scroll-margin-top: 270px; }
 }
 </style>

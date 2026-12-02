@@ -12,7 +12,7 @@ import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
 import { extractTencentMeetingLink, safeTencentMeetingLink } from '../interview-meeting-link';
 
 const props = defineProps<{ candidateId: string; editable: boolean; invitationId?: string; application?: InterviewApplication | null; candidateName?: string }>();
-const emit = defineEmits<{ changed: [] }>();
+const emit = defineEmits<{ changed: []; nextInterview: [interview: TalentInterviewView | null] }>();
 const rows = ref<TalentInterviewView[]>([]), loading = ref(false), busy = ref(false), error = ref('');
 const editing = ref(false), current = ref<TalentInterviewView | null>(null), formRef = ref<FormInstance>();
 const requestId = ref('');
@@ -24,6 +24,9 @@ const loadFailed = ref(false), conflict = ref(false), refreshingEditor = ref(fal
 const visibleRows = computed(() => props.invitationId || !props.application ? rows.value : rows.value.filter(row => row.applicationId === props.application!.id));
 const historicalRows = computed(() => props.application ? rows.value.filter(row => row.applicationId !== props.application!.id) : []);
 const displayedRows = computed(() => showHistory.value ? historicalRows.value : visibleRows.value);
+const nextInterview = computed(() => props.application ? [...visibleRows.value].filter(row => row.status === 'scheduled')
+  .sort((left, right) => Date.parse(left.startsAt) - Date.parse(right.startsAt))[0] || null : null);
+watch(nextInterview, value => emit('nextInterview', value));
 const calendarUnconfigured = computed(() => rows.value.some(row => !row.syncStatus || row.syncStatus === 'unconfigured'));
 const canSaveEditor = computed(() => props.editable && !conflict.value && !refreshingEditor.value
   && (!current.value || (current.value.status === 'scheduled' && !syncBlocked(current.value) && !current.value.sourceDeleted)));
@@ -213,7 +216,11 @@ async function openForApplication(application: InterviewApplication) {
   await openEditor(null, application);
   void nextTick(() => panelElement.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }));
 }
-defineExpose({ openForApplication, prepareToLeave: leave.prepareToLeave });
+defineExpose({ openForApplication, prepareToLeave: leave.prepareToLeave,
+  openNextInterview: async () => { if (nextInterview.value) {
+    showHistory.value = false; opened.value = [nextInterview.value.id];
+    await nextTick(); panelElement.value?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  } } });
 async function save() {
   const token = generation, editor = editorSession, candidateId = props.candidateId, row = current.value;
   const valid = () => canSaveEditor.value && token === generation && editor === editorSession && candidateId === props.candidateId && editing.value;
@@ -324,7 +331,7 @@ async function action(row: TalentInterviewView, command: 'cancel' | 'complete' |
       <el-form-item label="安排备注（内部参与人可见）" prop="note"><el-input v-model="form.note" type="textarea" :rows="2" maxlength="2000" show-word-limit /></el-form-item>
       <div class="interview-panel__actions"><el-button @click="closeEditor">取消编辑</el-button><el-button type="primary" :loading="busy" :disabled="!canSaveEditor || checkingParticipants || blockedParticipantIds.length > 0" @click="save">保存邀约</el-button></div>
     </el-form>
-    <el-empty v-if="!loading && !displayedRows.length && !editing" description="暂无面试邀约" :image-size="50" />
+    <p v-if="!loading && !displayedRows.length && !editing" class="interview-panel__empty">暂无面试安排</p>
     <el-collapse v-if="displayedRows.length" v-model="opened" class="interview-panel__list">
       <el-collapse-item v-for="row in displayedRows" :key="row.id" :name="row.id">
         <template #title><div class="interview-panel__summary"><span>{{ formatInterviewTime(row.startsAt) }}（北京时间）</span><span v-if="row.application !== undefined">{{ interviewApplicationLabel(row.application) }}</span><span>{{ INTERVIEW_STATUS_LABELS[row.status] }}</span><el-tag v-if="row.syncStatus && row.syncStatus !== 'unconfigured'" size="small" :type="row.syncStatus === 'synced' ? 'success' : 'info'">{{ INTERVIEW_SYNC_LABELS[row.syncStatus ?? 'unconfigured'] }}</el-tag></div></template>

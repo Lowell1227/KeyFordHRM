@@ -166,7 +166,7 @@ test('three responsibility scopes share list and export filters and open the mat
   });
   await page.route('**/api/v1/talent-recruitment/candidates/*/applications', route => route.fulfill(envelope([recent, owned])));
   await page.goto('/talents');
-  const scope = page.getByRole('combobox', { name: '负责范围' });
+  const scope = page.getByRole('combobox', { name: '经办范围' });
   await expect(page.locator('.el-table:visible')).toContainText('虚构新岗位 · 初筛');
   expect(queries.at(-1)?.get('responsibilityScope')).toBeNull();
   await expandFilters(page);
@@ -174,12 +174,12 @@ test('three responsibility scopes share list and export filters and open the mat
   await page.getByRole('option', { name: '我负责的人才', exact: true }).click();
   await expect.poll(() => queries.at(-1)?.get('responsibilityScope')).toBe('talent');
   await scope.press('ArrowDown');
-  await page.getByRole('option', { name: '我负责的应聘', exact: true }).click();
+  await page.getByRole('option', { name: '我经办的应聘', exact: true }).click();
   await expect(page.locator('.el-table:visible')).toContainText('虚构旧岗位 · 人才储备');
-  await expect(page.getByRole('columnheader', { name: '人才负责人', exact: true })).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: '人才经办人', exact: true })).toBeVisible();
   const panel = (await openDetail(page, 1440)).locator('.application-panel');
   await expect(panel.locator('.el-select').first()).toContainText('虚构旧岗位 · 秋季 · 人才储备');
-  await expect(panel).toContainText('应聘负责人');
+  await expect(panel).toContainText('应聘经办人');
   await page.locator('.talent-detail-drawer .el-drawer__close-btn').click();
   await page.getByTestId('talent-filter-application-position').click();
   await page.getByRole('option', { name: recent.positionName, exact: true }).click();
@@ -205,8 +205,8 @@ test('a matched application reassigned after list load requires explicit selecti
   await page.route('**/api/v1/talent-recruitment/candidates/*/applications', route => route.fulfill(envelope([latest, reassigned])));
   await page.goto('/talents');
   await expandFilters(page);
-  await page.getByRole('combobox', { name: '负责范围' }).press('ArrowDown');
-  await page.getByRole('option', { name: '我负责的应聘', exact: true }).click();
+  await page.getByRole('combobox', { name: '经办范围' }).press('ArrowDown');
+  await page.getByRole('option', { name: '我经办的应聘', exact: true }).click();
   await expect(page.getByRole('columnheader', { name: '匹配应聘', exact: true })).toBeVisible();
   await filterByStage(page);
   const panel = (await openDetail(page, 1440)).locator('.application-panel');

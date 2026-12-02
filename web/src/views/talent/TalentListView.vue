@@ -284,11 +284,11 @@ const emptyText = computed(() => Object.values(currentFilters()).some(value => v
           <el-input-number v-model="filters.salaryMax" :controls="false" placeholder="最高元/月"
             @change="onSearch" />
         </div>
-        <el-select v-model="filters.responsibilityScope" aria-label="负责范围"
+        <el-select v-model="filters.responsibilityScope" aria-label="经办范围"
           class="talent-filter-bar__select talent-filter-bar__scope" @change="onSearch">
           <el-option label="全部" value="all" />
-          <el-option label="我负责的人才" value="talent" />
-          <el-option label="我负责的应聘" value="application" />
+          <el-option label="我经办的人才" value="talent" />
+          <el-option label="我经办的应聘" value="application" />
         </el-select>
         <div class="talent-filter-bar__switches">
           <span class="talent-filter-toggle"><el-switch v-model="filters.staleOnly" aria-label="超18个月未联系" @change="onSearch" /> 超18个月未联系</span>
@@ -342,7 +342,7 @@ const emptyText = computed(() => Object.values(currentFilters()).some(value => v
           <template #default="{ row }">{{ nextFollowUpLabel(asRow(row)) }}</template>
         </el-table-column>
         <el-table-column prop="phone" label="手机" width="120" />
-        <el-table-column prop="ownerName" label="人才负责人" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ asRow(row).ownerName || '未指定' }}</template></el-table-column>
+        <el-table-column prop="ownerName" label="人才经办人" min-width="110" show-overflow-tooltip><template #default="{ row }"><span class="talent-owner-secondary">{{ asRow(row).ownerName || '未指定' }}</span></template></el-table-column>
         <el-table-column label="期望薪资" width="110">
           <template #default="{ row }">{{ formatSalary(asRow(row)) }}</template>
         </el-table-column>
@@ -390,7 +390,6 @@ const emptyText = computed(() => Object.values(currentFilters()).some(value => v
         <div v-for="field in [
           [hasApplicationFilter ? '匹配应聘' : '最新应聘', applicationLabel(item)],
           ['下次跟进', nextFollowUpLabel(item)],
-          ['人才负责人', item.ownerName || '未指定'],
         ]" :key="field[0]" class="mobile-result-field">
           <span class="mobile-result-field__label">{{ field[0] }}</span>
           <span class="mobile-result-field__value">{{ field[1] }}</span>
@@ -424,6 +423,7 @@ const emptyText = computed(() => Object.values(currentFilters()).some(value => v
 </template>
 
 <style scoped>
+.talent-owner-secondary { color: var(--el-text-color-secondary); font-size: 12px; }
 .talent-list__created { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 16px; }
 .talent-list__created span { overflow-wrap: anywhere; }
 .talent-list__created :deep(.el-button) { margin: 0; }

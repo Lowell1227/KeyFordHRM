@@ -35,7 +35,7 @@ async function editor(t, confirm = async () => { throw Error('keep editing'); })
     '@/api/talent-resume.api': { talentResumeApi: { status: async () => ({ enabled: false, configured: false }) } },
     '@/utils/image-compress': { isImageFile: () => false },
     './talent-file-upload': { TALENT_MAX_FILES: 3, TALENT_FILE_EXTENSIONS: ['pdf'] },
-    'element-plus': { ElMessage: {}, ElMessageBox: { confirm: (...args) => { prompts++; return confirm(...args); } } },
+    'element-plus': { ElMessage: { info() {} }, ElMessageBox: { confirm: (...args) => { prompts++; return confirm(...args); } } },
     './useResumeTask': { useResumeTask: () => ({
       task: vue.ref(null), error: vue.ref(''), recovered: vue.ref(false), checking: vue.ref(false),
       acting: vue.ref(false), elapsed: vue.ref(0), busy: vue.ref(false), open() {}, stop() {},
@@ -152,19 +152,21 @@ test('clean editor leaves without a prompt and does not cover the target detail'
   assert.equal(view.list.activeCandidateId.value, 'A');
 });
 
-test('a superseded navigation cannot close B when its old discard prompt resolves', async t => {
+test('pending navigation preserves B until one explicit decision then opens the latest target', async t => {
   const decision = deferred();
   const view = await editor(t, () => decision.promise);
   view.form.form.note = 'unsaved-B';
   const first = view.router.push('/talents?candidateId=A'); await flush();
-  const second = await view.router.push('/talents?candidateId=C');
-  assert.ok(isNavigationFailure(second, NavigationFailureType.aborted));
-  decision.resolve(); await first; await flush();
+  const second = view.router.push('/talents?candidateId=C'); await flush();
   assert.equal(view.router.currentRoute.value.fullPath, '/talents');
   assert.equal(view.list.activeCandidateId.value, 'B');
   assert.equal(view.form.form.note, 'unsaved-B');
   assert.equal(view.list.formVisible.value, true);
   assert.equal(view.prompts(), 1);
+  decision.resolve(); await Promise.all([first, second]); await flush();
+  assert.equal(view.router.currentRoute.value.fullPath, '/talents?candidateId=C');
+  assert.equal(view.list.activeCandidateId.value, 'C');
+  assert.equal(view.list.formVisible.value, false);
 });
 
 test('filter-only navigation does not discard an open editor', async t => {

@@ -17,6 +17,7 @@ const props = defineProps<{
   candidateId: string;
   editable?: boolean;
   startRecording?: boolean;
+  compact?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -62,7 +63,7 @@ const leave = useRecruitmentLeaveGuard({
   busy: () => saving.value,
   discard: () => { formMode.value = null; },
 });
-defineExpose({ prepareToLeave: leave.prepareToLeave, saving });
+defineExpose({ prepareToLeave: leave.prepareToLeave, saving, editing: computed(() => Boolean(formMode.value)), recordFollowUp: () => startCreate('supplement') });
 type DateField = 'occurredAt' | 'nextFollowUpAt';
 const errors = reactive({ occurredAt: '', nextFollowUpAt: '', summary: '' });
 const typedDates = reactive<Partial<Record<DateField, string>>>({});
@@ -287,19 +288,19 @@ async function cancelArrangement() {
 <template>
   <div class="talent-follow-ups">
     <div class="talent-follow-ups__header">
-      <h4 class="talent-follow-ups__title">跟进记录（{{ list.length }}）</h4>
-      <el-button v-if="editable && (!formMode || draftPlanChanged)" size="small" :disabled="!canChooseMode" @click="startCreate('supplement')">记录跟进</el-button>
+      <h4 class="talent-follow-ups__title">{{ compact ? '最近跟进' : '跟进记录（' + list.length + '）' }}</h4>
+      <el-button v-if="!compact && editable && (!formMode || draftPlanChanged)" size="small" :disabled="!canChooseMode" @click="startCreate('supplement')">记录跟进</el-button>
     </div>
 
     <section v-if="currentPlan && !loadError" aria-label="当前跟进安排" class="talent-follow-ups__current">
       <div class="talent-follow-ups__item-meta">
-        <strong>当前安排</strong>
+        <strong>{{ compact ? '下次跟进' : '当前安排' }}</strong>
         <span>{{ currentDate }}</span>
         <el-tag size="small" :type="currentTiming === '逾期' ? 'danger' : currentTiming === '今天' ? 'warning' : 'info'">{{ currentTiming }}</el-tag>
       </div>
       <p v-if="currentPlan.sourceFollowUpAt" class="talent-follow-ups__summary">原收件约定（北京时间）：{{ formatFollowUpTime(currentPlan.sourceFollowUpAt) }}</p>
       <div v-if="editable" class="talent-follow-ups__form-actions">
-        <el-button size="small" type="primary" :disabled="!canChooseMode" @click="startCreate('complete')">完成并记录</el-button>
+        <el-button size="small" :type="compact ? 'default' : 'primary'" :disabled="!canChooseMode" @click="startCreate('complete')">完成并记录</el-button>
         <el-button size="small" :disabled="!actionReady || Boolean(formMode)" @click="cancelArrangement">取消安排</el-button>
       </div>
     </section>
@@ -358,14 +359,15 @@ async function cancelArrangement() {
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" class="talent-follow-ups__error">
       <el-button v-if="!saveVerification" link type="primary" :disabled="loading" @click="load">重试</el-button>
     </el-alert>
-    <el-empty v-if="!loading && !loadError && !list.length && !formMode" description="还没有跟进记录" :image-size="60" />
+    <p v-if="compact && !loading && !loadError && !list.length && !formMode" class="talent-follow-ups__empty">暂无跟进记录</p>
+    <el-empty v-else-if="!loading && !loadError && !list.length && !formMode" description="还没有跟进记录" :image-size="60" />
     <el-timeline v-else v-loading="loading" class="talent-follow-ups__timeline">
-      <el-timeline-item v-for="item in list" :key="item.id" :timestamp="item.recordType === 'plan' ? formatFollowUpTime(item.createdAt) : formatFollowUpDate(item.occurredAt)" placement="top">
+      <el-timeline-item v-for="item in (compact ? list.slice(0, 3) : list)" :key="item.id" :timestamp="item.recordType === 'plan' ? formatFollowUpTime(item.createdAt) : formatFollowUpDate(item.occurredAt)" placement="top">
         <div class="talent-follow-ups__item">
           <div class="talent-follow-ups__item-meta">
             <el-tag size="small" effect="plain">{{ item.recordType === 'plan' ? '收件承接安排' : FOLLOW_UP_CHANNEL_LABELS[item.channel] }}</el-tag>
             <span class="talent-follow-ups__recorder">{{ item.createdByName ?? '—' }}</span>
-            <el-tag v-if="item.planStatus === 'pending'" size="small" effect="plain">待跟进 {{ formatFollowUpDate(item.nextFollowUpAt) }}</el-tag>
+            <el-tag v-if="item.planStatus === 'pending' && !compact" size="small" effect="plain">待跟进 {{ formatFollowUpDate(item.nextFollowUpAt) }}</el-tag>
             <el-tag v-if="item.nextFollowUpAt && item.planStatus in closedPlanLabels" size="small" type="info" effect="plain">
               {{ closedPlanLabels[item.planStatus as keyof typeof closedPlanLabels] }} {{ formatFollowUpDate(item.nextFollowUpAt) }}
             </el-tag>

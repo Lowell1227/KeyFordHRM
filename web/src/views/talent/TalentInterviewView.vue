@@ -119,7 +119,7 @@ onBeforeUnmount(()=>{++generation;++peopleGeneration;});
     <template #primary-action><el-button v-if="canEdit" type="primary" @click="pickerOpen=true;picked='';searchPeople()">建立应聘</el-button><el-button :icon="Refresh" @click="load">刷新</el-button></template>
     <template #filters>
       <QueryFilterPanel><el-input v-model="keyword" clearable placeholder="搜索候选人或应聘岗位" @keyup.enter="search()" />
-        <el-select v-model="scope" aria-label="负责范围"><template v-if="mode==='applications'"><el-option label="全部授权应聘" value="all"/><el-option label="我负责的应聘" value="owned"/></template><template v-else><el-option v-if="canManage" label="全部授权面试" value="all"/><el-option v-if="canManage" label="我负责应聘的面试" value="responsible"/><el-option label="我参与的面试" value="mine"/><el-option v-if="canManage" label="我发起的面试" value="created"/></template></el-select>
+        <el-select v-model="scope" aria-label="查看范围"><template v-if="mode==='applications'"><el-option label="全部授权应聘" value="all"/><el-option label="我经办的应聘" value="owned"/></template><template v-else><el-option v-if="canManage" label="全部授权面试" value="all"/><el-option v-if="canManage" label="我经办应聘的面试" value="responsible"/><el-option label="我参与的面试" value="mine"/><el-option v-if="canManage" label="我发起的面试" value="created"/></template></el-select>
         <el-select v-if="mode==='applications'" v-model="stage" clearable placeholder="全部应聘阶段" aria-label="应聘阶段"><el-option v-for="(label,value) in APPLICATION_STAGE_LABELS" :key="value" :label="label" :value="value"/></el-select>
         <el-date-picker v-else v-model="day" type="date" value-format="YYYY-MM-DD" placeholder="面试日期（北京时间）" aria-label="面试日期"/>
         <el-button type="primary" @click="search()">查询</el-button><el-button @click="reset">重置</el-button>

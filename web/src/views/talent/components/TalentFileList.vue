@@ -5,6 +5,7 @@ import { talentPoolApi } from '@/api/talent-pool.api';
 import { uploadApi } from '@/api/upload.api';
 import type { TalentResumeFile } from '@/types/talent.types';
 import { isImageFile } from '@/utils/image-compress';
+import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
 import {
   TALENT_MAX_FILES,
   formatTalentFileSize,
@@ -28,8 +29,14 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   changed: [];
 }>();
+useRecruitmentLeaveGuard({ dirty: () => false, busy: () => uploading.value || Boolean(removing.value), discard: () => {} });
+defineExpose({ previewFirst: () => props.files[0] ? preview(props.files[0]) : Promise.resolve(),
+  focusFiles: () => listElement.value?.scrollIntoView({ block: 'center', behavior: 'smooth' }) });
 
 const uploading = ref(false);
+const removing = ref('');
+const uploadError = ref('');
+const listElement = ref<HTMLElement>();
 const previewUrl = ref('');
 const previewName = ref('');
 const previewVisible = ref(false);
@@ -39,6 +46,7 @@ function isImageRecord(file: TalentResumeFile): boolean {
 }
 
 async function handleFiles(fileList: FileList | null) {
+  if (uploading.value || removing.value || !props.editable) return;
   const picked = fileList ? Array.from(fileList) : [];
   if (!picked.length) return;
   const room = TALENT_MAX_FILES - props.files.length;
@@ -47,13 +55,16 @@ async function handleFiles(fileList: FileList | null) {
     return;
   }
   uploading.value = true;
+  uploadError.value = '';
   try {
     for (const file of picked) {
       await uploadAndBindTalentFile(props.candidateId, file);
     }
-    emit('changed');
+  } catch {
+    uploadError.value = '简历上传未完成，请核对文件列表，再选择未完成的文件重试。';
   } finally {
     uploading.value = false;
+    emit('changed');
   }
 }
 
@@ -64,14 +75,19 @@ function onPick(event: Event) {
 }
 
 async function removeFile(file: TalentResumeFile) {
-  await ElMessageBox.confirm(`移除「${file.fileName}」？对象存储中的文件保留，仅解除关联。`, '移除简历文件', {
-    confirmButtonText: '移除',
-    cancelButtonText: '取消',
-    type: 'warning',
-  });
-  await talentPoolApi.unbindFile(props.candidateId, file.id);
-  ElMessage.success('已移除');
-  emit('changed');
+  if (!props.editable || uploading.value || removing.value) return;
+  uploadError.value = '';
+  removing.value = file.id;
+  try {
+    try {
+      await ElMessageBox.confirm(`移除「${file.fileName}」？`, '移除简历文件', {
+        confirmButtonText: '移除', cancelButtonText: '取消', type: 'warning',
+      });
+    } catch { return; }
+    await talentPoolApi.unbindFile(props.candidateId, file.id);
+    ElMessage.success('已移除'); emit('changed');
+  } catch { uploadError.value = '简历移除失败，请重试。'; }
+  finally { removing.value = ''; }
 }
 
 function downloadUrl(file: TalentResumeFile): string {
@@ -102,7 +118,8 @@ async function download(file: TalentResumeFile) {
 </script>
 
 <template>
-  <div class="talent-file-list">
+  <div ref="listElement" class="talent-file-list">
+    <el-alert v-if="uploadError" :title="uploadError" type="error" :closable="false" />
     <div v-for="file in files" :key="file.id" class="talent-file-list__item">
       <el-icon class="talent-file-list__icon" :class="{ 'is-image': isImageRecord(file) }">
         <component :is="isImageRecord(file) ? 'Picture' : 'Document'" />
@@ -114,20 +131,20 @@ async function download(file: TalentResumeFile) {
       <div class="talent-file-list__actions">
         <el-button link type="primary" @click="preview(file)">预览</el-button>
         <el-button link type="primary" @click="download(file)">下载</el-button>
-        <el-button v-if="editable" link type="danger" @click="removeFile(file)">删除</el-button>
+        <el-button v-if="editable" link type="danger" :disabled="uploading || Boolean(removing)" @click="removeFile(file)">移除</el-button>
       </div>
     </div>
-    <el-empty v-if="!files.length" description="还没有简历文件" :image-size="60" />
+    <p v-if="!files.length" class="talent-file-list__empty">暂无简历文件</p>
     <div v-if="editable" class="talent-file-list__upload">
-      <input id="talent-file-input" type="file" class="talent-file-list__input" multiple
+      <input id="talent-file-input" type="file" class="talent-file-list__input" multiple :disabled="uploading"
         accept=".pdf,.doc,.docx,image/*" @change="onPick" />
-      <input id="talent-camera-input" type="file" class="talent-file-list__input" accept="image/*" capture="environment"
+      <input id="talent-camera-input" type="file" class="talent-file-list__input" accept="image/*" capture="environment" :disabled="uploading"
         @change="onPick" />
-      <label for="talent-file-input" class="el-button el-button--default talent-file-list__pick">
+      <label for="talent-file-input" class="el-button el-button--default talent-file-list__pick" :class="{ 'is-disabled': uploading }" :aria-disabled="uploading">
         <el-icon><Plus /></el-icon><span>添加文件</span>
       </label>
       <label for="talent-camera-input" class="el-button el-button--primary talent-file-list__pick is-camera"
-        :class="{ 'is-disabled': uploading }">
+        :class="{ 'is-disabled': uploading }" :aria-disabled="uploading">
         <el-icon><Camera /></el-icon><span>拍照上传</span>
       </label>
       <span class="talent-file-list__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤10MB，最多 {{ TALENT_MAX_FILES }} 个；照片自动压缩后上传</span>

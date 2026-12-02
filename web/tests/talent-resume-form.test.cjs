@@ -369,7 +369,7 @@ test('owner rejection is shown at the owner field and clears on selection change
   state.form.ownerId = 'valid-hr'; await vue.nextTick();
   assert.equal(state.ownerFieldError.value, '');
   const source = fs.readFileSync(path.resolve(__dirname, '../src/views/talent/components/TalentFormDrawer.vue'), 'utf8');
-  assert.match(source, /<el-form-item[^>]*label="人才负责人"[^>]*:error="ownerFieldError \|\| ownerError"/);
+  assert.match(source, /<el-form-item[^>]*label="人才经办人"[^>]*:error="ownerFieldError \|\| ownerError"/);
 });
 
 test('late photo preparation after replacing candidate cannot start parsing or change its form', async t => {
