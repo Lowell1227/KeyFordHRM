@@ -3057,7 +3057,8 @@ onBeforeUnmount(() => {
         <template #arrival-action>
           <div v-if="applicationDetail.reopenBlock" class="archive-pending-record" role="status">
             <span>{{ applicationDetail.reopenBlock.message }}</span>
-            <el-button v-if="applicationDetail.reopenBlock.requestId" link type="primary" @click="openApplication(applicationDetail.reopenBlock.requestId)">查看待处理申请</el-button>
+            <el-button v-if="applicationDetail.reopenBlock.requestId" link type="primary" @click="openApplication(applicationDetail.reopenBlock.requestId)">处理待办</el-button>
+            <small v-if="applicationDetail.reopenBlock.requestId">核对后可继续编辑，或撤回不再使用的修改，再返回本次入职。</small>
           </div>
           <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canReviewArchive" :can-edit="canEditArchive" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
         </template>

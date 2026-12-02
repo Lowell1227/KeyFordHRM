@@ -2,6 +2,7 @@
 import { ref, computed, nextTick, onBeforeUnmount, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { isAxiosError } from 'axios';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import {
   TALENT_STATUS_LABELS,
@@ -66,6 +67,7 @@ const visible = computed({
 
 const loading = ref(false);
 const loadError = ref(''), actionError = ref(''), rejecting = ref(false), impactLoading = ref(false);
+const unavailable = ref(false);
 const detail = ref<TalentCandidateDetail | null>(null);
 const employmentStatusLabel = computed(() => TALENT_EMPLOYMENT_STATUS_LABELS[detail.value?.employmentStatus ?? 'unknown']);
 const applicationPanel = ref<InstanceType<typeof TalentApplicationPanel>>();
@@ -162,7 +164,7 @@ watch(() => [props.modelValue, props.candidateId], () => {
   activeTab.value = props.startApplication || typeof route.query.applicationId === 'string' ? 'applications' : 'overview';
   shareVisible.value = false; shareContext.value = null;
   deleteVisible.value = false; deleteImpact.value = null; impactLoading.value = false;
-  deleting.value = false; rejecting.value = false; actionError.value = ''; loadError.value = '';
+  deleting.value = false; rejecting.value = false; actionError.value = ''; loadError.value = ''; unavailable.value = false;
   if (props.modelValue) void loadDetail();
 }, { immediate: true });
 onBeforeUnmount(() => { ++requestId; ++session; });
@@ -174,15 +176,27 @@ async function loadDetail() {
   const recordId = props.candidateId, token = session;
   loading.value = true;
   loadError.value = '';
+  unavailable.value = false;
   try {
     const result = await talentPoolApi.detail(recordId);
     if (id !== requestId || !active(recordId, token)) return;
     detail.value = result;
-  } catch {
-    if (id === requestId && active(recordId, token)) loadError.value = '人才详情读取失败，请重试。';
+  } catch (error) {
+    if (id !== requestId || !active(recordId, token)) return;
+    const status = isAxiosError(error) ? error.response?.status : undefined;
+    unavailable.value = status === 403 || status === 404;
+    if (unavailable.value) detail.value = null;
+    loadError.value = status === 404 ? '人才记录已删除或不存在，请返回列表重新选择。'
+      : status === 403 ? '当前账号无权查看这份人才资料，请返回列表。' : '人才详情读取失败，请重试。';
   } finally {
     if (id === requestId) loading.value = false;
   }
+}
+
+async function returnToList() {
+  if (!await leave.prepareToLeave()) return;
+  visible.value = false;
+  emit('changed');
 }
 
 function field(value: string | number | null | undefined): string {
@@ -285,7 +299,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
 <template>
   <BusinessDetailDrawer v-model="visible" :title="detail?.name ?? '人才详情'" :loading="loading"
     :before-close="beforeClose" :saving="leave.saving.value" variant="workflow" class="talent-detail-drawer">
-    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false"><el-button link type="primary" @click="loadDetail">重试</el-button></el-alert>
+    <el-alert v-if="loadError" :title="loadError" type="error" :closable="false"><el-button v-if="unavailable" link type="primary" @click="returnToList">返回列表</el-button><el-button v-else link type="primary" @click="loadDetail">重试</el-button></el-alert>
     <div v-if="detail" class="talent-detail">
       <div class="talent-detail__top">
         <section class="talent-detail__summary" aria-label="人才摘要">

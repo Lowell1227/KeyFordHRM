@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue';
-import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { Delete } from '@element-plus/icons-vue';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import { usePagination } from '@/composables/usePagination';
@@ -38,7 +38,7 @@ import { useTalentPermissions } from './useTalentPermissions';
 
 const { canEdit, canExport, canDelete } = useTalentPermissions();
 const auth = useAuthStore();
-const route = useRoute();
+const route = useRoute(), router = useRouter();
 
 const list = ref<TalentCandidateListItem[]>([]);
 const loading = ref(false);
@@ -157,6 +157,12 @@ function openDetail(id: string, applicationId?: string, createApplication = fals
 }
 function openRow(row: TalentCandidateListItem) {
   openDetail(row.id, row.latestApplication?.id);
+}
+async function closeDetail(value: boolean) {
+  detailVisible.value = value;
+  if (!value && route.query.candidateId === activeCandidateId.value) {
+    await router.replace({ query: { ...route.query, candidateId: undefined, applicationId: undefined, newApplication: undefined } });
+  }
 }
 onBeforeRouteLeave(async () => !formVisible.value || await formDrawer.value?.prepareToLeave() === true);
 onBeforeRouteUpdate(async (to, from) => {
@@ -408,8 +414,8 @@ const emptyText = computed(() => Object.values(currentFilters()).some(value => v
     </template>
 
     <template #detail>
-      <TalentDetailDrawer v-model="detailVisible" :candidate-id="activeCandidateId" :application-match="activeApplicationMatch" :start-application="startApplication"
-        @edit="openEdit" @removed="onSaved" @changed="onSaved" />
+      <TalentDetailDrawer :model-value="detailVisible" :candidate-id="activeCandidateId" :application-match="activeApplicationMatch" :start-application="startApplication"
+        @update:model-value="closeDetail" @edit="openEdit" @removed="onSaved" @changed="onSaved" />
       <TalentFormDrawer ref="formDrawer" v-model="formVisible" :candidate-id="activeCandidateId"
         @saved="onSaved" @created="newCandidate = $event" @open-existing="openDetail" />
       <BusinessDetailDrawer v-if="followTarget" :model-value="true" :title="followTarget.name + ' · 跟进'"

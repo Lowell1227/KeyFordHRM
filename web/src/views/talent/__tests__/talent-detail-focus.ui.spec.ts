@@ -89,3 +89,76 @@ for (const width of [1440, 1024, 390]) {
     }
   });
 }
+
+for (const width of [1440, 390]) {
+  test(`unavailable talent links return to the actual list at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const candidate = { id: 'active-talent', name: '虚构可用人才', phone: '17000000000', status: 'new',
+      sourceChannel: 'referral', gender: 'unknown', tags: [], files: [], followUps: [], shares: [],
+      updatedAt: '2037-01-01T00:00:00Z', editVersion: 'v1' };
+    await page.addInitScript(() => { localStorage.setItem('token', 'fictional'); localStorage.setItem('expiresAt', String(Date.now() + 600000)); });
+    let failure = 404;
+    await page.route('**/api/v1/**', route => {
+      const endpoint = new URL(route.request().url()).pathname.replace('/api/v1', '');
+      if (endpoint === '/talents/deleted-talent') return route.fulfill({ status: failure, json: { code: failure, message: 'Unavailable', data: null } });
+      let data: unknown = [];
+      if (endpoint === '/auth/me') data = { id: 'hr', sysRole: 'hr', hrCapabilities: [], businessCapabilities: {} };
+      if (endpoint === '/talents') data = { items: [candidate], total: 1 };
+      if (endpoint === '/talent-recruitment/applications') data = { items: [], total: 0 };
+      if (endpoint === '/talents/' + candidate.id) data = candidate;
+      return route.fulfill({ json: { code: 0, data } });
+    });
+    await page.goto('/talents?candidateId=deleted-talent');
+    const detail = page.getByRole('dialog', { name: '人才详情', exact: true });
+    await expect(detail).toContainText('人才记录已删除或不存在');
+    await expect(detail.getByRole('button', { name: '重试', exact: true })).toHaveCount(0);
+    await detail.getByRole('button', { name: '返回列表', exact: true }).click();
+    await expect(detail).toBeHidden();
+    await expect.poll(() => new URL(page.url()).searchParams.has('candidateId')).toBe(false);
+    await page.getByRole('button', { name: candidate.name, exact: true }).click();
+    await expect(page.getByRole('dialog', { name: candidate.name, exact: true }).getByRole('region', { name: '人才摘要', exact: true })).toBeVisible();
+    failure = 403;
+    await page.goto('/talents?candidateId=deleted-talent');
+    await expect(detail).toContainText('当前账号无权查看这份人才资料');
+    await expect(detail.getByRole('button', { name: '返回列表', exact: true })).toBeVisible();
+    failure = 503;
+    await page.goto('/talents?candidateId=deleted-talent');
+    await expect(detail.getByRole('button', { name: '重试', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    failure = 404;
+    await page.goto('/talent-interviews?work=applications&candidateId=deleted-talent&newApplication=1');
+    await detail.getByRole('button', { name: '返回列表', exact: true }).click();
+    await expect(detail).toBeHidden();
+    await expect.poll(() => new URL(page.url()).searchParams.has('newApplication')).toBe(false);
+    expect(new URL(page.url()).searchParams.has('candidateId')).toBe(false);
+  });
+}
+
+test('temporary detail refresh failure preserves follow-up input after a plan conflict', async ({ page }) => {
+  const candidate = { id: 'refresh-talent', name: '虚构保留输入', phone: '17000000000', status: 'new', sourceChannel: 'referral',
+    gender: 'unknown', tags: [], files: [], followUps: [], shares: [], updatedAt: '2037-01-01T00:00:00Z', editVersion: 'v1' };
+  let failRefresh = false;
+  await page.addInitScript(() => { localStorage.setItem('token', 'fictional'); localStorage.setItem('expiresAt', String(Date.now() + 600000)); });
+  await page.route('**/api/v1/**', route => {
+    const endpoint = new URL(route.request().url()).pathname.replace('/api/v1', '');
+    if (endpoint.endsWith('/follow-ups') && route.request().method() === 'POST') {
+      failRefresh = true;
+      return route.fulfill({ status: 409, json: { code: 409, data: null, message: '跟进安排已变化，请刷新后核对' } });
+    }
+    if (endpoint === '/talents/' + candidate.id && failRefresh) return route.fulfill({ status: 503, json: { code: 503, data: null, message: 'Temporary failure' } });
+    let data: unknown = [];
+    if (endpoint === '/auth/me') data = { id: 'hr', sysRole: 'hr', hrCapabilities: [], businessCapabilities: {} };
+    if (endpoint === '/talents') data = { items: [candidate], total: 1 };
+    if (endpoint === '/talents/' + candidate.id) data = candidate;
+    return route.fulfill({ json: { code: 0, data } });
+  });
+  await page.goto('/talents?candidateId=' + candidate.id);
+  const detail = page.getByRole('dialog', { name: candidate.name, exact: true });
+  await detail.getByRole('button', { name: '记录跟进', exact: true }).click();
+  const summary = detail.getByPlaceholder('本次沟通要点（必填）');
+  await summary.fill('尚未保存的沟通内容');
+  await detail.getByRole('button', { name: '保存跟进', exact: true }).click();
+  await detail.getByRole('button', { name: '刷新安排，保留输入', exact: true }).click();
+  await expect(detail).toContainText('人才详情读取失败，请重试');
+  await expect(summary).toHaveValue('尚未保存的沟通内容');
+});

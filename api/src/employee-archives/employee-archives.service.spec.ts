@@ -3,6 +3,30 @@ import { ConflictException } from '@nestjs/common';
 import { EmployeeArchivesService } from './employee-archives.service';
 
 describe('EmployeeArchivesService', () => {
+  it('keeps the original cancelled onboarding reachable while an archive draft blocks reopening', async () => {
+    const original = { id: 'original-onboarding' };
+    const tx = { employeeDataChangeRequest: { findFirst: jest.fn(async () => original) } };
+    const onboarding = { recoverableTalentFirstHire: jest.fn(async () => {
+      throw new ConflictException('重新办理前，请先处理档案变更草稿');
+    }) };
+    const service = new EmployeeArchivesService({} as any, undefined, undefined, undefined, onboarding as any);
+    const history = { userId: 'retained-identity', sourceRequestId: original.id,
+      issue: '本次应聘已有取消的首次入职申请，请从原申请恢复办理' };
+    await expect((service as any).redirectToCancelledFirstHire(tx, history, 'same-application'))
+      .rejects.toMatchObject({ response: { message: history.issue, data: { applicationId: original.id } } });
+    expect(onboarding.recoverableTalentFirstHire).not.toHaveBeenCalled();
+  });
+
+  it('does not redirect to an original request when the explicit source no longer matches', async () => {
+    const tx = { employeeDataChangeRequest: { findFirst: jest.fn(async () => null) } };
+    const service = new EmployeeArchivesService({} as any);
+    let response: any;
+    try { await (service as any).redirectToCancelledFirstHire(tx,
+      { userId: 'retained-identity', sourceRequestId: 'changed-request', issue: 'Open original' }, 'same-application'); }
+    catch (error) { response = error.getResponse(); }
+    expect(response.data?.applicationId).toBeUndefined();
+    expect(response.message).toContain('原入职申请');
+  });
   it.each([null, 'Override'])('D01 compares the persisted same-ID approval snapshot after a directory change (family=%s)', async family => {
     const service = new EmployeeArchivesService({} as any);
     const employment = { positionId: 'position', position: 'Catalog', jobFamily: family, jobFamilyId: null };

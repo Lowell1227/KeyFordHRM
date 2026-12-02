@@ -272,8 +272,13 @@ export class EmployeeArchivesService {
   }
 
   private async redirectToCancelledFirstHire(tx: Prisma.TransactionClient, history: { userId: string; sourceRequestId: string; issue: string }, applicationId: string): Promise<never> {
-    if (!this.onboarding) throw new ConflictException('原首次入职申请暂时无法核对，请重试');
-    const original = await this.onboarding.recoverableTalentFirstHire(tx, history.userId, applicationId, history.sourceRequestId);
+    // Viewing the original application must remain possible while another draft blocks reopening it.
+    const original = await tx.employeeDataChangeRequest.findFirst({ where: {
+      id: history.sourceRequestId, userId: history.userId, talentApplicationId: applicationId,
+      sourceType: 'manual_employee_create', intakeType: 'new_hire', requiresArrivalConfirmation: true,
+      recordStatus: 'cancelled', onboardingStatus: 'cancelled', cancelledAt: { not: null },
+    }, select: { id: true } });
+    if (!original) throw new ConflictException('原入职申请已变化，请从办理记录中核对');
     throw new ConflictException({ message: history.issue, data: { applicationId: original.id } });
   }
 
