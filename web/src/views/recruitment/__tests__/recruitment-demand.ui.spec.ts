@@ -82,7 +82,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
     await drawer.getByRole('button', { name: '保存核对结果' }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]?.body).toMatchObject({ expectedRevision: 3, deptId: 'dept-A', positionId: 'job-A', approvedHeadcount: 2 });
-    await expect(drawer).toContainText('版本 4');
+    await expect(drawer.getByText('版本', { exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(await drawer.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     await page.screenshot({ path: `test-results/recruitment-demand-web/detail-${width}.png`, fullPage: true });
@@ -133,7 +133,7 @@ test(`hiring selector sends id/revision and conflict keeps opinion without retry
   await expect(command).toContainText(demand.instanceId);
   await expect(command.getByRole('button', { name: '提交录用', exact: true })).toBeDisabled();
   await panel.getByRole('button', { name: '刷新记录，保留输入', exact: true }).click();
-  await expect(command).toContainText('版本 4'); expect(writes).toHaveLength(1);
+  await expect(command.getByText('版本', { exact: true })).toHaveCount(0); expect(writes).toHaveLength(1);
   const link = command.getByRole('link', { name: '前往招聘需求核对' });
   await expect(link).toHaveAttribute('href', '/recruitment/demands?candidateId=candidate-A&applicationId=app-A');
   await expect(link).toHaveAttribute('target', '_blank');

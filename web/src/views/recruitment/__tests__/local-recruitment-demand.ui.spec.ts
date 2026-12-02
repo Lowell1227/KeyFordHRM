@@ -49,7 +49,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
     await expect(page.locator('.el-select__popper:visible')).toHaveCount(0);
     expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     await page.screenshot({ path: `test-results/recruitment-demand-web/local-form-${width}.png`, fullPage: true });
-    const primary = selfReview ? '提交并通过' : '提交给虚构审核人审核';
+    const primary = selfReview ? '提交并通过' : '提交审核';
     await expect(dialog.getByRole('button', { name: primary, exact: true })).toBeVisible();
     await dialog.getByRole('button', { name: width === 1440 ? '存草稿' : primary, exact: true }).click();
     await expect(dialog).not.toBeVisible();
@@ -100,7 +100,7 @@ test('an interrupted edit can compare the latest demand with retained input with
   const dialog = page.getByRole('dialog', { name: '修改招聘需求', exact: true });
   const reason = dialog.getByRole('textbox', { name: '招聘原因', exact: true });
   await reason.fill('保留这次输入'); await dialog.getByRole('button', { name: '存草稿', exact: true }).click();
-  await dialog.getByRole('button', { name: '核对最新版本', exact: true }).click();
+  await dialog.getByRole('button', { name: '核对最新记录', exact: true }).click();
   await expect(dialog.getByRole('region', { name: '最新需求详情' })).toContainText('另一经办已更新');
   await expect(reason).toHaveValue('保留这次输入'); expect(writes).toHaveLength(1);
   await dialog.getByRole('button', { name: '继续修改', exact: true }).click();

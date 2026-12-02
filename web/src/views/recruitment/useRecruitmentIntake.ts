@@ -65,7 +65,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   function draftSnapshot() { return { form: { ...form }, draft: copy(draft.value), application: { ...application } }; }
   const uncertainMaterial = shallowRef<{ kind: 'upload' | 'parse'; before: ReturnType<typeof draftSnapshot> } | null>(null);
   const canReconfirmVersion = computed(() => !!current.value && blocked.value && (!unknown.value || !!uncertainUpdate.value || !!uncertainMaterial.value));
-  const reconfirmLabel = computed(() => uncertainMaterial.value?.kind === 'upload' ? '核对附件' : uncertainMaterial.value?.kind === 'parse' ? '核对解析' : '核对版本');
+  const reconfirmLabel = computed(() => uncertainMaterial.value?.kind === 'upload' ? '核对附件' : uncertainMaterial.value?.kind === 'parse' ? '核对解析' : '核对最新记录');
   let epoch = 0, phoneEpoch = 0;
   const baseline = ref('');
   let parseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -89,7 +89,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
         const ownTerminal = latest.revision === row.revision + 1 && sourceVersion(latest, false) === unchangedFields &&
           ((latest.parseStatus === 'failed' && latest.state === 'needs_material') || (latest.parseStatus === 'succeeded' && latest.state === 'pending_review'));
         const unchangedProcessing = latest.revision === row.revision && latest.parseStatus === 'processing' && sourceVersion(latest) === source;
-        if (!ownTerminal && !unchangedProcessing) { blocked.value = true; error.value = '解析期间收件资料已变化，手填内容已保留，请核对新版本。'; return; }
+        if (!ownTerminal && !unchangedProcessing) { blocked.value = true; error.value = '解析期间收件资料已变化，手填内容已保留，请核对最新记录。'; return; }
         if (ownTerminal) {
           if (form.state === row.state) form.state = latest.state;
           const saved = JSON.parse(baseline.value) as IntakeFields;
@@ -223,10 +223,10 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const token = epoch, row = await refresh();
     if (token !== epoch || !row || !editable.value || !canReconfirmVersion.value || loading.value) return;
     const recovery = uncertainMaterial.value;
-    let message = `最新记录为版本 ${row.revision}。保留当前输入，核对后使用此版本继续办理吗？`;
+    let message = `已读取最新收件记录。保留当前输入，核对后继续办理吗？`;
     if (recovery?.kind === 'upload') message = row.files.length ? `当前共有 ${row.files.length} 个附件：${row.files.map(file => file.fileName).join('、')}。核对后可继续办理。` : '当前收件暂无附件。核对后可重新选择简历。';
     if (recovery?.kind === 'parse') message = `当前状态为“${INTAKE_PARSE_LABELS[row.parseStatus]}”。核对后可继续办理。`;
-    try { await ElMessageBox.confirm(message, recovery ? reconfirmLabel.value : '重新核对版本', { confirmButtonText: recovery ? '已核对，继续' : '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' }); }
+    try { await ElMessageBox.confirm(message, recovery ? reconfirmLabel.value : '核对最新记录', { confirmButtonText: recovery ? '已核对，继续' : '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' }); }
     catch { return; }
     if (token !== epoch || !canEdit.value || busy.value || current.value !== row) return;
     if (recovery) {
@@ -282,7 +282,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
         error.value = '已有应聘的意向需求与本次收件不同，请先到原应聘核对归属；当前输入已保留，不会自动改归属。'; return;
       }
       if (mode === 'candidate_application' && existingApp) {
-        if (!Number.isSafeInteger(existingApp.revision) || existingApp.revision < 0) { error.value = '已有应聘版本不可用，请重新读取原应聘后核对。'; return; }
+        if (!Number.isSafeInteger(existingApp.revision) || existingApp.revision < 0) { error.value = '已有应聘记录已变化，请重新读取原应聘后核对。'; return; }
         if (!existingApp.intentDemandId && form.demandId) {
           const selection = JSON.stringify([existingApplicationId.value, form.demandId, form.sourceChannel, application]);
           try { await ElMessageBox.confirm('该应聘尚无意向需求。本次将明确关联到已核对的收件需求，保留原应聘来源和历史录用快照。', '确认首次关联意向需求', { confirmButtonText: '关联需求并复用应聘', cancelButtonText: '继续核对', type: 'warning' }); }

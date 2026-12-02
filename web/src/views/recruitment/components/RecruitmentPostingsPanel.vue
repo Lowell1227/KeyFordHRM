@@ -91,7 +91,7 @@ async function reconfirm() {
   try {
     const latest = await recruitmentPostingsApi.detail(row.id);
     if (token !== formEpoch || !canEdit.value) return;
-    await ElMessageBox.confirm(`已读取版本 ${latest.revision}。请核对原归属和输入，保留当前输入继续修改吗？`, '核对职位新版本', { confirmButtonText: '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' });
+    await ElMessageBox.confirm(`已读取最新职位记录。请核对原归属和输入，保留当前输入继续修改吗？`, '核对最新职位记录', { confirmButtonText: '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' });
     if (token !== formEpoch || !canEdit.value) return;
     current.value = latest; expectedRevision = latest.revision; conflict.value = false; unknown.value = false; error.value = '';
   } catch (cause) { if (token === formEpoch) { conflict.value = true; error.value = intakeError(cause); } }
@@ -117,8 +117,8 @@ onBeforeUnmount(() => { ++epoch; ++formEpoch; });
     <ul class="posting-list"><li v-for="row in rows" :key="row.id"><strong>{{ row.channel }} · {{ row.name }}</strong><span>{{ row.active ? '使用中' : '已停用' }} · {{ row.verifiedIdentity ? '身份已核实' : '身份待核实，仅作线索' }} · {{ row.ownerName || '经办待核对' }}</span><a v-if="safePostingUrl(row.url)" :href="safePostingUrl(row.url)" target="_blank" rel="noopener noreferrer">查看外部职位</a><div class="actions"><el-button link type="primary" @click="edit(row)">查看归属</el-button><el-button link type="primary" :disabled="!row.active || !demand.usable || !!demand.deletedAt" @click="intake(row)">收简历</el-button></div></li></ul>
     <ListPagination v-if="total" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="list" />
     <el-dialog v-model="opened" :title="current ? '核对外部职位' : '登记发布'" width="min(620px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="close" class="posting-dialog">
-      <el-alert v-if="error" :title="error" type="error" :closable="false" /><el-button v-if="conflict && current" link type="primary" :disabled="saving" @click="reconfirm">读取新版本并保留输入</el-button>
-      <p v-if="current" class="muted">当前归属：{{ current.demandId }} · 版本 {{ current.revision }}</p>
+      <el-alert v-if="error" :title="error" type="error" :closable="false" /><el-button v-if="conflict && current" link type="primary" :disabled="saving" @click="reconfirm">核对最新记录，保留输入</el-button>
+      <p v-if="current" class="muted">已登记职位：{{ current.name }}</p>
       <el-form label-position="top" :disabled="saving || conflict || unknown" @submit.prevent="save">
         <el-form-item label="内部招聘需求" required :error="errors.demandId"><el-select :fit-input-width="true" v-model="form.demandId" filterable remote :remote-method="loadDemands" aria-label="外部职位所属需求"><el-option v-if="current?.demandId === demand.id && !demands.some(item => item.id === demand.id)" :value="demand.id" :label="`${demandOptionLabel(demand)}（原归属）`" /><el-option v-for="item in demands" :key="item.id" :value="item.id" :label="demandOptionLabel(item)" /></el-select></el-form-item>
         <div class="form-grid"><el-form-item label="渠道" required :error="errors.channel"><el-input v-model="form.channel" maxlength="80" aria-label="外部职位渠道" /></el-form-item><el-form-item label="外部职位名称" required :error="errors.name"><el-input v-model="form.name" maxlength="200" aria-label="外部职位名称" /></el-form-item></div>
@@ -127,7 +127,7 @@ onBeforeUnmount(() => { ++epoch; ++formEpoch; });
         <el-form-item><el-checkbox v-model="form.verifiedIdentity">已核对该渠道职位ID或唯一链接，确认职位身份及归属</el-checkbox></el-form-item><el-form-item label="身份核实依据" :required="form.verifiedIdentity" :error="errors.evidence"><el-input v-model="form.evidence" type="textarea" :rows="2" maxlength="2000" aria-label="身份核实依据" /></el-form-item>
         <el-form-item><el-switch v-model="form.active" active-text="用于新收件" /></el-form-item><el-form-item v-if="current" label="修改 / 更换归属原因" required :error="errors.reason"><el-input v-model="reason" type="textarea" :rows="2" maxlength="2000" aria-label="更换归属原因" /></el-form-item>
       </el-form>
-      <el-collapse v-if="current?.events?.length"><el-collapse-item title="职位归属历史" name="history"><el-timeline><el-timeline-item v-for="(event, index) in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }} · 版本 {{ event.revision }}<p>{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event, current.events[index - 1])" :key="mapping.label"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
+      <el-collapse v-if="current?.events?.length"><el-collapse-item title="职位归属历史" name="history"><el-timeline><el-timeline-item v-for="(event, index) in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }}<p>{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event, current.events[index - 1])" :key="mapping.label"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
       <template #footer><el-button :disabled="saving" @click="close()">{{ unknown ? '关闭，保留本次' : '取消' }}</el-button><el-button type="primary" :loading="saving" :disabled="conflict || !canEdit" @click="save">{{ unknown && !current ? '核对本次登记结果' : '保存' }}</el-button></template>
     </el-dialog>
   </section>

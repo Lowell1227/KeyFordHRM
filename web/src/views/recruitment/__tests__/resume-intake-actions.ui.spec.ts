@@ -113,7 +113,7 @@ for (const persisted of [true, false]) {
     const save = drawer.getByRole('button', { name: '存草稿', exact: true });
     await name.fill('虚构更正姓名'); await save.click();
     await expect(save).toBeDisabled();
-    await drawer.getByRole('button', { name: '核对版本', exact: true }).click();
+    await drawer.getByRole('button', { name: '核对最新记录', exact: true }).click();
     if (!persisted) await page.getByRole('button', { name: '已核对，保留输入', exact: true }).click();
     await expect(save).toBeEnabled(); await expect(name).toHaveValue('虚构更正姓名');
     await save.click();

@@ -10,6 +10,7 @@ import QueryFilterPanel from '@/components/common/QueryFilterPanel.vue';
 import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import RecruitmentDemandSeats from './components/RecruitmentDemandSeats.vue';
+import RecruitmentDemandHistory from './components/RecruitmentDemandHistory.vue';
 import RecruitmentDemandApplications from './components/RecruitmentDemandApplications.vue';
 import RecruitmentDemandLifecycle from './components/RecruitmentDemandLifecycle.vue';
 import RecruitmentChannelAnalysis from './components/RecruitmentChannelAnalysis.vue';
@@ -21,8 +22,8 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useTalentPermissions } from '../talent/useTalentPermissions';
 import { useRecruitmentLeaveGuard } from '../talent/useRecruitmentLeaveGuard';
 import type { RecruitmentDemandDirectories, RecruitmentDemandLocalAction, RecruitmentDemandLocalCreate, RecruitmentDemandSourceState, RecruitmentDemandStatus, RecruitmentDemandTrackingState, RecruitmentDemandView } from '@/types/recruitment-demand.types';
-import { DEMAND_SOURCE_LABELS, DEMAND_TRACKING_LABELS, LOCAL_DEMAND_ACTION_LABELS, demandDepartmentLabel, demandDetailIssues, demandErrorMessage, demandEventLabel, demandHeadcountLabel, demandNextStep, demandOriginLabel, demandPositionLabel, demandReference, demandReviewersLabel, demandStateLabel, demandTrackingLabel, isLocalDemand, safeDemandSourceLink } from './demand-presentation';
-import { formatDate } from '@/utils/date';
+import { DEMAND_SOURCE_LABELS, DEMAND_TRACKING_LABELS, LOCAL_DEMAND_ACTION_LABELS, demandDepartmentLabel, demandDetailIssues, demandErrorMessage, demandHeadcountLabel, demandNextStep, demandOriginLabel, demandPositionLabel, demandStateLabel, demandTrackingLabel, isLocalDemand, safeDemandSourceLink } from './demand-presentation';
+import { formatDate, formatDateTime } from '@/utils/date';
 
 const route = useRoute(), router = useRouter();
 const auth = useAuthStore();
@@ -82,7 +83,7 @@ const formSubmitAction = computed<'submit' | 'submit_approve' | null>(() => {
 });
 const formSubmitLabel = computed(() => {
   if (formSubmitAction.value === 'submit_approve') return '提交并通过';
-  return formReviewers.value?.length ? `提交给${demandReviewersLabel({ reviewers: formReviewers.value })}审核` : '提交审核';
+  return '提交审核';
 });
 const localAction = ref<RecruitmentDemandLocalAction | null>(null), localActionReason = ref(''), localActionError = ref(''), localActionBlocked = ref(false);
 const localActionRevision = ref(0), localActionDemandId = ref('');
@@ -102,11 +103,6 @@ const isApproved = computed(() => current.value?.sourceState === 'approved');
 const hasRecruitingHistory = computed(() => !!current.value && (isApproved.value
   || Boolean(current.value.approvedAt && current.value.approvedHeadcount != null)
   || (current.value.occupiedCount || 0) > 0 || (current.value.acceptedCount || 0) > 0 || (current.value.hiredCount || 0) > 0));
-async function copyDemandReference() {
-  if (!current.value) return;
-  try { await navigator.clipboard.writeText(current.value.instanceId || current.value.id); resultMessage.value = '需求编号已复制。'; }
-  catch { detailError.value = '复制失败，请选中需求编号后手动复制。'; }
-}
 const returnTarget = computed(() => {
   const candidateId = route.query.candidateId, applicationId = route.query.applicationId;
   return typeof candidateId === 'string' && candidateId && typeof applicationId === 'string' && applicationId
@@ -360,7 +356,7 @@ async function saveLocal(submitAction: 'submit' | 'submit_approve' | null = null
   if (submitAction && (submitAction !== formSubmitAction.value || localUnknown.value)) return;
   const editing = localMode.value === 'edit';
   if (editing && (!canLocalAction('edit') || current.value?.id !== localDemandId.value || current.value?.revision !== localRevision.value)) {
-    localConflict.value = true; localError.value = '需求已变化，请核对最新版本。'; return;
+    localConflict.value = true; localError.value = '需求已变化，请核对最新记录。'; return;
   }
   localErrors.deptId = directories.value.departments.some(row => row.id === localForm.deptId) ? '' : '请选择有效的 HRM 部门';
   localErrors.positionId = directories.value.positions.some(row => row.id === localForm.positionId) ? '' : '请选择有效的 HRM 岗位';
@@ -418,7 +414,7 @@ async function submitLocalAction() {
   const action = localAction.value;
   if (!action || saving.value || localActionBlocked.value || !canLocalAction(action)) return;
   if (current.value?.id !== localActionDemandId.value || current.value?.revision !== localActionRevision.value) {
-    localActionBlocked.value = true; localActionError.value = '需求版本已变化，意见已保留。请核对最新详情后重新发起操作。'; return;
+    localActionBlocked.value = true; localActionError.value = '需求已更新，意见已保留。请核对最新详情后重新发起操作。'; return;
   }
   const reason = localActionReason.value.trim();
   localActionError.value = ['return', 'withdraw'].includes(action) && !reason ? '请填写原因' : reason.length > 1000 ? '原因最多1000字' : '';
@@ -602,6 +598,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
             <p v-if="returnReason" class="return-reason"><strong>退回意见：</strong>{{ returnReason }}</p>
           </section>
           <el-alert v-if="detailIssues.length && !current.deletedAt" title="需处理的异常" type="warning" :closable="false"><ul class="issues"><li v-for="issue in detailIssues" :key="issue">{{ issue }}</li></ul></el-alert>
+          <RecruitmentDemandHistory :demand="current" />
           <section v-if="!current.deletedAt && !isLocalDemand(current)" class="mapping-section" aria-label="部门、岗位和人数核对">
             <h3>部门、岗位和人数核对</h3>
             <dl><dt>来源部门</dt><dd>{{ current.rawDepartment || '—' }}</dd><dt>来源岗位</dt><dd>{{ current.rawPosition || '—' }}</dd><dt>来源人数</dt><dd>{{ current.rawHeadcount || '—' }}</dd></dl>
@@ -622,7 +619,21 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
             <el-collapse-item title="招聘结案与外部职位处理" name="lifecycle"><RecruitmentDemandLifecycle ref="lifecyclePanel" :demand-id="current.id" :revision="current.revision" @updated="reloadLifecycle" /></el-collapse-item>
             <el-collapse-item title="本岗位渠道转化" name="channels"><RecruitmentChannelAnalysis :demand-id="current.id" /></el-collapse-item>
           </el-collapse>
-          <el-collapse class="demand-more-information"><el-collapse-item title="更多信息" name="metadata"><dl><dt>需求来源</dt><dd>{{ demandOriginLabel(current) }}</dd><dt>{{ isLocalDemand(current) ? '需求编号' : '钉钉原单号' }}</dt><dd><span class="demand-reference">{{ demandReference(current) }}</span><el-button link type="primary" @click="copyDemandReference">复制编号</el-button></dd><dt>版本</dt><dd>{{ current.revision }}</dd><template v-if="current.createdByName"><dt>创建人</dt><dd>{{ current.createdByName }}</dd></template><template v-if="current.approvedAt"><dt>审核通过</dt><dd>{{ current.approvedByName || '—' }} · {{ formatDate(current.approvedAt) }}</dd></template><template v-if="!isLocalDemand(current)"><dt>最近同步</dt><dd>{{ current.lastSyncedAt ? formatDate(current.lastSyncedAt) : '尚未同步' }}</dd><dt>钉钉原单</dt><dd><a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer">查看钉钉原单</a><span v-else>未提供可用链接</span></dd></template></dl></el-collapse-item><el-collapse-item title="办理记录" name="history"><section aria-label="需求时间线"><el-timeline v-if="current.events?.length"><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)"><div>{{ event.actorName || '系统' }} · {{ demandEventLabel(event.action) }} · 版本 {{ event.revision }}</div><p v-if="event.reason" class="event-reason">{{ event.reason }}</p></el-timeline-item></el-timeline><p v-else class="muted">暂无变更记录</p></section></el-collapse-item></el-collapse>
+          <el-collapse class="demand-more-information">
+            <el-collapse-item title="更多信息" name="metadata">
+              <dl>
+                <dt>需求来源</dt><dd>{{ demandOriginLabel(current) }}</dd>
+                <template v-if="current.createdAt"><dt>创建时间</dt><dd>{{ formatDateTime(current.createdAt) }}</dd></template>
+                <template v-if="current.createdByName"><dt>创建人</dt><dd>{{ current.createdByName }}</dd></template>
+                <template v-if="current.events?.length"><dt>最近办理</dt><dd>{{ formatDateTime(current.events[current.events.length - 1]?.createdAt) }}</dd></template>
+                <template v-if="current.approvedAt"><dt>审核通过</dt><dd>{{ current.approvedByName || '—' }} · {{ formatDateTime(current.approvedAt) }}</dd></template>
+                <template v-if="!isLocalDemand(current)">
+                  <dt>最近同步</dt><dd>{{ current.lastSyncedAt ? formatDateTime(current.lastSyncedAt) : '尚未同步' }}</dd>
+                  <dt>钉钉原单</dt><dd><a v-if="sourceLink" :href="sourceLink" target="_blank" rel="noopener noreferrer">查看钉钉原单</a><span v-else>未提供可用链接</span></dd>
+                </template>
+              </dl>
+            </el-collapse-item>
+          </el-collapse>
         </template>
         <template #footer>
           <el-button :disabled="saving" @click="closeDetail()">关闭</el-button>
@@ -634,7 +645,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         </template>
       </BusinessDetailDrawer>
       <el-dialog :model-value="deleting !== null" title="删除招聘需求" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeDelete">
-        <p v-if="deleting" class="event-reason">{{ deleting.departmentName || deleting.rawDepartment }} / {{ deleting.positionName || deleting.rawPosition }} · 版本 {{ deleting.revision }}</p>
+        <p v-if="deleting" class="event-reason">{{ deleting.departmentName || deleting.rawDepartment }} / {{ deleting.positionName || deleting.rawPosition }}</p>
         <el-alert title="删除后不再供新流程选用；原应聘、面试、入职和审批历史保留，不会一并终止。" type="warning" :closable="false" />
         <el-alert v-if="deleteError" :title="deleteError" type="error" :closable="false"><el-button v-if="deleteBlocked && canRead" link type="primary" :disabled="saving" @click="refreshDeletion">重新核对</el-button></el-alert>
         <el-form label-position="top" :disabled="saving" @submit.prevent="submitDelete"><el-form-item label="删除原因" required :error="deleteReasonError"><el-input v-model="deleteReason" aria-label="删除原因" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>
@@ -660,7 +671,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         <template #footer>
           <el-button :disabled="saving" @click="closeLocal()">{{ localUnknown ? '关闭' : '取消' }}</el-button>
           <template v-if="localMode === 'edit' && localConflict">
-            <el-button :type="reviewedEdit ? 'default' : 'primary'" :disabled="!canRead || saving" :loading="detailLoading" @click="reviewLocalEdit">核对最新版本</el-button>
+            <el-button :type="reviewedEdit ? 'default' : 'primary'" :disabled="!canRead || saving" :loading="detailLoading" @click="reviewLocalEdit">核对最新记录</el-button>
             <el-button v-if="reviewedEdit && !reviewedEdit.deletedAt && canEdit && canLocalAction('edit')" type="primary" :disabled="saving || detailLoading" @click="continueLocalEdit">继续修改</el-button>
           </template>
           <template v-else>
@@ -670,7 +681,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         </template>
       </el-dialog>
       <el-dialog :model-value="localAction !== null" :title="localAction ? LOCAL_DEMAND_ACTION_LABELS[localAction] : ''" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
-        <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ current.positionName }} · 申请 {{ current.requestedHeadcount }} 人 · 版本 {{ localActionRevision }}</p>
+        <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ current.positionName }} · 申请 {{ current.requestedHeadcount }} 人</p>
         <el-alert v-if="localAction === 'withdraw'" title="撤销后不再供新录用选用；历史录用依据及已占名额保留。" type="warning" :closable="false" />
         <el-alert v-if="localActionError" :title="localActionError" type="error" :closable="false"><el-button v-if="localActionBlocked" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留意见</el-button></el-alert>
         <el-form label-position="top" :disabled="saving || localActionBlocked" @submit.prevent="submitLocalAction"><el-form-item :label="localAction === 'return' ? '退回原因' : localAction === 'withdraw' ? '撤销原因' : '办理意见'" :required="localAction === 'return' || localAction === 'withdraw'" :error="localActionError"><el-input v-model="localActionReason" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>

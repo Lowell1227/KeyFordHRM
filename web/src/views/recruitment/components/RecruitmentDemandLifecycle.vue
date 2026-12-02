@@ -119,7 +119,7 @@ onBeforeUnmount(() => { ++epoch; ++readSequence; ++applicationsSequence; });
         <div v-for="row in applications" :key="row.id" class="application-row"><span>{{ row.candidateUnavailable ? '资料已删除' : row.candidateName || '姓名未提供' }} · {{ row.positionName }} · {{ stageLabel(row.stage) }}</span><el-button link type="primary" :disabled="row.candidateUnavailable" @click="openApplication(row)">查看应聘</el-button></div>
         <ListPagination :current-page="applicationPage" :page-size="10" :page-sizes="[10]" :total="applicationTotal" :disabled="applicationsLoading" @update:current-page="applicationPage = $event" @change="loadApplications" />
       </div>
-      <el-collapse v-if="current.events.length"><el-collapse-item title="进度办理记录" name="tracking-history"><ol class="history"><li v-for="event in current.events" :key="event.id"><span>{{ formatDate(event.createdAt) }} · {{ event.actorName || '办理人待核对' }} · {{ labels[event.trackingState as RecruitmentTrackingState] || '进度登记' }} · 版本 {{ event.revision }}</span><p>{{ event.reason }}</p></li></ol></el-collapse-item></el-collapse>
+      <el-collapse v-if="current.events.length"><el-collapse-item title="进度办理记录" name="tracking-history"><ol class="history"><li v-for="event in current.events" :key="event.id"><span>{{ formatDate(event.createdAt) }} · {{ event.actorName || '办理人待核对' }} · {{ labels[event.trackingState as RecruitmentTrackingState] || '进度登记' }}</span><p>{{ event.reason }}</p></li></ol></el-collapse-item></el-collapse>
     </template>
     <el-dialog v-model="opened" title="登记招聘进度" width="min(620px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="close">
       <template v-if="current">

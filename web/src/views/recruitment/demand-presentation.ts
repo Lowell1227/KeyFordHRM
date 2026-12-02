@@ -9,11 +9,12 @@ export const LOCAL_DEMAND_ACTION_LABELS: Record<RecruitmentDemandLocalAction, st
 export const DEMAND_TRACKING_LABELS: Record<RecruitmentDemandTrackingState, string> = {
   recruiting: '招聘中', filled: '已招满', paused: '暂停招聘', cancelled: '取消招聘',
 };
-type DemandOrigin = { sourceKind?: RecruitmentDemandSourceKind; instanceId?: string | null; id?: string; demandId?: string };
+type DemandOrigin = { sourceKind?: RecruitmentDemandSourceKind; instanceId?: string | null; id?: string; demandId?: string;
+  departmentName?: string | null; positionName?: string | null };
 export function isLocalDemand(value: DemandOrigin | null | undefined): boolean { return value?.sourceKind === 'local'; }
 export function demandOriginLabel(value: DemandOrigin): string { return isLocalDemand(value) ? 'HRM录入' : '钉钉同步'; }
 export function demandReference(value: DemandOrigin): string {
-  return isLocalDemand(value) ? `系统需求 ${value.demandId || value.id || ''}`.trim() : value.instanceId || '原单号未取得';
+  return isLocalDemand(value) ? [value.departmentName, value.positionName].filter(Boolean).join(' / ') || 'HRM招聘需求' : value.instanceId || '原单号未取得';
 }
 export function demandStateLabel(value: DemandOrigin & { sourceState: RecruitmentDemandSourceState; deletedAt?: string | null }): string {
   if (value.deletedAt) return '已删除';
@@ -75,9 +76,8 @@ export function demandNextStep(value: RecruitmentDemandView): string {
     if (value.allowedActions?.includes('submit_approve')) return '提交并通过';
     if (value.sourceState === 'pending' && value.allowedActions?.includes('approve')) return '待我审核';
     if (!value.reviewers?.length) return '联系管理员设置审核人';
-    const reviewers = demandReviewersLabel(value);
-    if (value.sourceState === 'pending') return `待${reviewers}审核`;
-    return value.sourceState === 'rejected' ? `修改后提交${reviewers}审核` : `提交${reviewers}审核`;
+    if (value.sourceState === 'pending') return '待审核';
+    return value.sourceState === 'rejected' ? '修改后重新提交审核' : '提交审核';
   }
   if (value.sourceState !== 'approved') return '等待钉钉审批结果';
   if (!value.usable) return '核对异常信息';
@@ -85,8 +85,8 @@ export function demandNextStep(value: RecruitmentDemandView): string {
 }
 export function demandEventLabel(action: string): string {
   return ({ map: '核对部门、岗位和人数', sync: '同步原单', sync_failed: '同步未完成', superseded: '被更正单替代',
-    local_create: '新建需求草稿', local_edit: '修改需求草稿', local_update: '修改需求草稿', local_submit: '提交需求审核', local_submit_approve: '提交并通过需求', local_approve: '需求审核通过',
-    local_return: '退回需求修改', local_withdraw: '撤销需求', logical_delete: '删除招聘需求' } as Record<string, string>)[action] || '需求更新';
+    local_create: '新建需求草稿', local_edit: '更新需求', local_update: '更新需求', local_submit: '提交需求审核', local_submit_approve: '提交并通过需求', local_approve: '需求审核通过',
+    local_return: '退回需求修改', local_withdraw: '撤销需求', logical_delete: '删除招聘需求', tracking_change: '登记招聘进度' } as Record<string, string>)[action] || '需求更新';
 }
 
 export function safeDemandSourceLink(value: string | null | undefined): string {

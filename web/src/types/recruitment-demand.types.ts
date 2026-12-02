@@ -11,7 +11,17 @@ export interface RecruitmentDemandEvent {
   revision: number;
   createdAt: string;
   actorName: string | null;
+  actorId?: string;
   reason: string | null;
+  details?: {
+    departmentName?: string | null;
+    positionName?: string | null;
+    requestedHeadcount?: number | null;
+    approvedHeadcount?: number | null;
+    requestReason?: string | null;
+    trackingState?: RecruitmentDemandTrackingState | null;
+    previousTrackingState?: RecruitmentDemandTrackingState | null;
+  };
 }
 
 export interface RecruitmentDemandView {

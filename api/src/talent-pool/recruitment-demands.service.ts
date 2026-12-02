@@ -212,8 +212,18 @@ export class RecruitmentDemandsService {
     const events = await this.prisma.recruitmentDemandEvent.findMany({ where: { demandId: id }, orderBy: [{ revision: 'asc' }] });
     const names = new Map((await this.prisma.user.findMany({ where: { id: { in: [...new Set(events.map(event => event.actorId))] } }, select: { id: true, name: true } })).map(actor => [actor.id, actor.name]));
     const [current] = await attachRecruitmentDemandSeats(this.prisma, await this.withReviewContext(this.prisma, [this.view(row, undefined, actor)], actor));
-    return { ...current, events: events.map(event => ({ id: event.id, action: event.action, revision: event.revision,
-      createdAt: event.createdAt.toISOString(), actorName: names.get(event.actorId) ?? null, reason: event.reason })) };
+    return { ...current, events: events.map(event => {
+      const snapshot = event.snapshot && typeof event.snapshot === 'object' && !Array.isArray(event.snapshot)
+        ? event.snapshot as Record<string, Prisma.JsonValue> : {};
+      const string = (key: string) => typeof snapshot[key] === 'string' ? snapshot[key] as string : null;
+      const number = (key: string) => typeof snapshot[key] === 'number' && Number.isSafeInteger(snapshot[key]) ? snapshot[key] as number : null;
+      const tracking = (key: string) => ['recruiting', 'filled', 'paused', 'cancelled'].includes(string(key) || '') ? string(key) : null;
+      return { id: event.id, action: event.action, revision: event.revision, actorId: event.actorId,
+        createdAt: event.createdAt.toISOString(), actorName: names.get(event.actorId) ?? null, reason: event.reason,
+        details: { departmentName: string('departmentFullPath') || string('departmentName'), positionName: string('positionName'),
+          requestedHeadcount: number('requestedHeadcount'), approvedHeadcount: number('approvedHeadcount'), requestReason: string('requestReason'),
+          trackingState: tracking('trackingState'), previousTrackingState: tracking('previousTrackingState') } };
+    }) };
   }
 
   async intentOptions(query: RecruitmentDemandIntentOptionsQueryDto, user: AuthUser) {

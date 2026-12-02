@@ -450,8 +450,8 @@ test('source-correct snapshot and current labels are independent; absent legacy 
 
 test('system-created demand timelines recognize the backend edit event and its update alias', () => {
   const { demandEventLabel } = load(path.join(root, 'views/recruitment/demand-presentation.ts'), {});
-  assert.equal(demandEventLabel('local_edit'), '修改需求草稿');
-  assert.equal(demandEventLabel('local_update'), '修改需求草稿');
+  assert.equal(demandEventLabel('local_edit'), '更新需求');
+  assert.equal(demandEventLabel('local_update'), '更新需求');
   assert.equal(demandEventLabel('local_withdraw'), '撤销需求');
 });
 
@@ -491,7 +491,7 @@ test('draft demand summary does not pretend normal approval steps are errors or 
   const nodes = nestedNodes(renderTemplate('views/recruitment/RecruitmentDemandsView.vue', view.state).children.detail());
   const summary = nodes.find(node => node.props?.['aria-label'] === '招聘需求概要');
   assert.ok(summary); assert.match(displayText(summary), /Fictional job/);
-  assert.match(displayText(summary), /申请 2 人/); assert.match(displayText(summary), /招聘审核人/);
+  assert.match(displayText(summary), /申请 2 人/); assert.match(displayText(summary), /提交审核/);
   assert.doesNotMatch(displayText(summary), /demand-A|尚未批准|未取得批准时间|待核对或不可使用/);
   assert.equal(nodes.some(node => node.type === view.state.RecruitmentDemandSeats), false);
   assert.equal(nodes.some(node => node.type === view.state.RecruitmentDemandApplications), false);
@@ -507,7 +507,7 @@ test('desktop and mobile demand lists keep technical references in detail only',
   assert.ok(card);
   const mobile = displayText(card.children.title()) + displayText(card.children.default());
   for (const text of [desktop, mobile]) {
-    assert.match(text, /Fictional job/); assert.match(text, /申请 2 人/); assert.match(text, /招聘审核人/);
+    assert.match(text, /Fictional job/); assert.match(text, /申请 2 人/); assert.match(text, /提交审核/);
     assert.doesNotMatch(text, /demand-A|系统创建|系统需求|尚未批准|待核对或不可使用/);
   }
 });

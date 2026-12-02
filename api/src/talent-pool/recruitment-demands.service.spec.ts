@@ -87,6 +87,18 @@ function setup() {
 
 describe('local demand explicit self-created approval', () => {
   const fields = { requestId: '11111111-1111-4111-8111-111111111111', deptId: 'dept', positionId: 'position', headcount: 2, reason: 'Synthetic justification' };
+  it('returns historical business fields without exposing raw source fingerprints, and excludes departed reviewers', async () => {
+    const f = setup();
+    const draft = await f.sut.createLocal(fields, user);
+    await f.sut.updateLocal(draft.id, { ...fields, headcount: 3, expectedRevision: 1 }, user);
+    f.reviewer.status = 'resigned';
+    const view = await f.sut.detail(draft.id, user);
+    expect(view.reviewers).toEqual([]);
+    expect(view.events[0].details).toMatchObject({ requestedHeadcount: 2, positionName: f.position.name });
+    expect(view.events[1].details).toMatchObject({ requestedHeadcount: 3 });
+    expect(view.events[0].details).not.toHaveProperty('sourceFingerprint');
+    expect(view.events[0].actorId).toBe(user.id);
+  });
   it('keeps saving a draft inert and approves it only through the explicit combined action', async () => {
     const f = setup(); f.currentActor.hrCapabilities = ['recruitment_edit', 'recruitment_demand_review'];
     const draft = await f.sut.createLocal(fields, user);
