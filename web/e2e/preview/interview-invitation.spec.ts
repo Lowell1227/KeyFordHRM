@@ -175,7 +175,7 @@ test('HR invitation extraction and manual override persist through the real prev
   const candidateId = (await created.json()).data.id;
   try {
     await page.goto('/talents');
-    if (isMobile) await page.locator('.mobile-result-card').filter({ hasText: name }).getByRole('button', { name: '打开详情', exact: true }).click();
+    if (isMobile) await page.locator('.mobile-result-card').filter({ hasText: name }).locator('.talent-name-link:visible').click();
     else await page.getByText(name, { exact: true }).first().click();
     await page.getByRole('button', { name: '新增面试', exact: true }).click();
     const form = page.locator('.interview-panel__editor');

@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue';
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { recruitmentIntakesApi } from '@/api/recruitment-intakes.api';
 import { talentPoolApi } from '@/api/talent-pool.api';
@@ -9,20 +9,37 @@ import { prepareTalentFile, TALENT_FILE_EXTENSIONS, TALENT_MAX_FILE_BYTES } from
 import { talentSalaryYuan } from '@/utils/talent-salary';
 import type { IntakeConfirm, IntakeCreate, IntakeFields, IntakeState, RecruitmentIntake } from '@/types/recruitment-intake.types';
 import type { TalentApplicationView, TalentCandidateDetail, TalentCandidateInput, TalentPhoneCheckResult, TalentSourceChannel } from '@/types/talent.types';
-import { applyIntakeSuggestions, intakeError, validateIntakeDraft } from './intake-presentation';
+import { applyIntakeSuggestions, INTAKE_PARSE_LABELS, intakeError, validateIntakeDraft } from './intake-presentation';
 
 function compactDraft(value: TalentCandidateInput): TalentCandidateInput {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== '' && item !== undefined)) as TalentCandidateInput;
 }
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+function restoreLocalChanges<T extends object>(target: T, original: T, edited: T) {
+  const keys = new Set([...Object.keys(original), ...Object.keys(edited)] as (keyof T)[]);
+  for (const key of keys) {
+    if (JSON.stringify(original[key]) === JSON.stringify(edited[key])) continue;
+    if (Object.prototype.hasOwnProperty.call(edited, key)) target[key] = edited[key];
+    else delete target[key];
+  }
+}
+function draftMatches(saved: IntakeFields, row: RecruitmentIntake): boolean {
+  // PostgreSQL JSONB may return the same draft with its object keys in a different order.
+  const canonical = (value: unknown) => JSON.stringify(value, (_key, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+  return (Object.keys(saved) as Array<keyof IntakeFields>).every(key => canonical(saved[key]) === canonical(row[key]));
+}
 export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   const auth = useAuthStore(), { canEdit } = useTalentPermissions();
   const current = ref<RecruitmentIntake | null>(null), opened = ref(false), loading = ref(false), busy = ref(false);
   const preparing = ref(false);
+  const requestedIntakeId = ref('');
   const error = ref(''), result = ref(''), revision = ref(0), blocked = ref(false), unknown = ref(false);
   const draft = ref<TalentCandidateInput>({}), application = reactive({ deptId: '', positionName: '', ownerId: '' });
   const form = reactive({ state: 'awaiting_resume' as IntakeState, ownerId: '', sourceChannel: '' as TalentSourceChannel | '', postingId: '', demandId: '', positionName: '', sourceNotes: '', nextFollowUpAt: '' });
   const phone = ref<TalentPhoneCheckResult | null>(null), checkedPhone = ref(''), checkingPhone = ref(false), reuseExisting = ref(false);
+  const phoneCheckError = ref('');
   const existingProfile = ref<TalentCandidateDetail | null>(null), existingApplications = ref<TalentApplicationView[]>([]), existingApplicationId = ref(''), existingLoading = ref(false), existingError = ref('');
   const followUpPlanAction = ref<'keep' | 'replace'>('keep');
   const existingFollowUpPlan = computed(() => existingProfile.value?.followUps.find(item => item.planStatus === 'pending') || null);
@@ -42,7 +59,13 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   let existingLoad: Promise<void> | null = null;
   const chosenSuggestions = ref<string[]>([]), closeReason = ref('');
   const fieldErrors = ref<Record<string, string>>({});
+  let requireIdentity = false;
   const createIntent = ref<IntakeCreate | null>(null), confirmIntent = ref<IntakeConfirm | null>(null);
+  const uncertainUpdate = ref<{ expectedRevision: number; fields: IntakeFields } | null>(null);
+  function draftSnapshot() { return { form: { ...form }, draft: copy(draft.value), application: { ...application } }; }
+  const uncertainMaterial = shallowRef<{ kind: 'upload' | 'parse'; before: ReturnType<typeof draftSnapshot> } | null>(null);
+  const canReconfirmVersion = computed(() => !!current.value && blocked.value && (!unknown.value || !!uncertainUpdate.value || !!uncertainMaterial.value));
+  const reconfirmLabel = computed(() => uncertainMaterial.value?.kind === 'upload' ? '核对附件' : uncertainMaterial.value?.kind === 'parse' ? '核对解析' : '核对版本');
   let epoch = 0, phoneEpoch = 0;
   const baseline = ref('');
   let parseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +102,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     }
     parseTimer = setTimeout(next, 2000);
   }
-  const editable = computed(() => canEdit.value && !['completed', 'closed'].includes(current.value?.state || '') && !current.value?.associatedToId);
+  const editable = computed(() => canEdit.value && (!requestedIntakeId.value || !!current.value) && !['completed', 'closed'].includes(current.value?.state || '') && !current.value?.associatedToId);
   function fields(): IntakeFields {
     return { state: form.state, ownerId: form.ownerId, sourceChannel: form.sourceChannel || null, postingId: form.postingId || null,
       demandId: form.demandId || null, positionName: form.positionName.trim() || null, sourceNotes: form.sourceNotes.trim() || null,
@@ -105,16 +128,16 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   function reset() {
     stopPolling();
     ++epoch; ++phoneEpoch; current.value = null; opened.value = false; loading.value = false; busy.value = false; preparing.value = false;
-    error.value = ''; result.value = ''; blocked.value = false; unknown.value = false; revision.value = 0;
-    createIntent.value = null; confirmIntent.value = null; phone.value = null; checkedPhone.value = ''; reuseExisting.value = false;
-    checkingPhone.value = false; chosenSuggestions.value = []; closeReason.value = ''; fieldErrors.value = {}; fill();
+    error.value = ''; result.value = ''; blocked.value = false; unknown.value = false; revision.value = 0; requestedIntakeId.value = '';
+    createIntent.value = null; confirmIntent.value = null; uncertainUpdate.value = null; uncertainMaterial.value = null; phone.value = null; checkedPhone.value = ''; reuseExisting.value = false;
+    requireIdentity = false; checkingPhone.value = false; phoneCheckError.value = ''; chosenSuggestions.value = []; closeReason.value = ''; fieldErrors.value = {}; fill();
     existingProfile.value = null; existingApplications.value = []; existingApplicationId.value = ''; existingLoading.value = false; existingError.value = ''; existingLoad = null;
     followUpPlanAction.value = 'keep';
     followUpSourceIntakeId.value = ''; followUpSourceError.value = '';
   }
   async function open(id: string) {
     if (!canEdit.value || busy.value) return;
-    reset(); const token = epoch; opened.value = true; loading.value = true;
+    reset(); const token = epoch; requestedIntakeId.value = id; opened.value = true; loading.value = true;
     try { const row = await recruitmentIntakesApi.detail(id); if (token !== epoch || !canEdit.value) return; current.value = row; revision.value = row.revision; fill(row); pollParsing(row); }
     catch (cause) { if (token === epoch) error.value = intakeError(cause); }
     finally { if (token === epoch) loading.value = false; }
@@ -131,6 +154,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const changedRecord = current.value && current.value.id !== row.id;
     current.value = row; revision.value = row.revision;
     if (changedRecord) {
+      ++phoneEpoch; checkingPhone.value = false; phoneCheckError.value = '';
       fill(row); chosenSuggestions.value = []; phone.value = null; checkedPhone.value = ''; reuseExisting.value = false;
       existingProfile.value = null; existingApplications.value = []; existingApplicationId.value = '';
     } else form.state = row.state;
@@ -151,66 +175,108 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   async function save() {
     if (!editable.value || busy.value || blocked.value || (unknown.value && !!confirmIntent.value)) return;
     if (current.value?.parseStatus === 'processing') { error.value = '解析中，手填内容已保留，请等待解析结束再保存。'; return; }
-    fieldErrors.value = validateIntakeDraft(draft.value);
+    requireIdentity = false; fieldErrors.value = validateIntakeDraft(draft.value);
     if (Object.keys(fieldErrors.value).length) { error.value = '请核对标红的候选人字段。'; return; }
     if (!form.ownerId || form.sourceNotes.length > 2000 || form.positionName.length > 100) { error.value = '请核对经办负责人、岗位和来源说明。'; return; }
     let body: IntakeFields;
-    try { body = fields(); } catch { error.value = '请填写有效的下次跟进时间。'; return; }
-    const token = epoch, row = current.value;
+    try { body = copy(fields()); } catch { error.value = '请填写有效的下次跟进时间。'; return; }
+    const token = epoch, row = current.value, expectedRevision = revision.value;
+    if (row && !dirty.value && draftMatches(body, row)) { error.value = ''; result.value = '收件草稿已保存。'; return; }
     if (!row && !createIntent.value) createIntent.value = { ...copy(body), requestId: crypto.randomUUID() };
     busy.value = true; error.value = ''; result.value = '';
     try {
-      const saved = row ? await recruitmentIntakesApi.update(row.id, { ...body, expectedRevision: revision.value }) : await recruitmentIntakesApi.create(copy(createIntent.value!));
+      const saved = row ? await recruitmentIntakesApi.update(row.id, { ...body, expectedRevision }) : await recruitmentIntakesApi.create(copy(createIntent.value!));
       if (token !== epoch || !canEdit.value) return;
       createIntent.value = null; unknown.value = false; await accept(saved, '收件草稿已保存。');
-    } catch (cause) { if (token === epoch) failure(cause, 'save'); }
+    } catch (cause) {
+      if (token === epoch) {
+        failure(cause, 'save');
+        if (row && unknown.value) uncertainUpdate.value = { expectedRevision, fields: body };
+      }
+    }
     finally { if (token === epoch) busy.value = false; }
   }
   async function refresh() {
     const row = current.value;
-    if (!canEdit.value || !row || busy.value) return null;
+    if (!canEdit.value || !row || busy.value || loading.value) return null;
     const token = epoch; loading.value = true;
-    try { const latest = await recruitmentIntakesApi.detail(row.id); if (token !== epoch) return; current.value = latest;
-      if (['completed', 'closed'].includes(latest.state)) { unknown.value = false; blocked.value = false; confirmIntent.value = null; result.value = '已取得最新办理结果。'; }
+    try {
+      const latest = await recruitmentIntakesApi.detail(row.id);
+      if (token !== epoch || !canEdit.value || current.value?.id !== row.id || latest.id !== row.id) return null;
+      current.value = latest;
+      const attempt = uncertainUpdate.value;
+      if (['completed', 'closed'].includes(latest.state) || latest.associatedToId) {
+        revision.value = latest.revision; unknown.value = false; blocked.value = false; confirmIntent.value = null; uncertainUpdate.value = null;
+        uncertainMaterial.value = null;
+        error.value = ''; result.value = '已取得最新办理结果。';
+      } else if (attempt && latest.revision === attempt.expectedRevision + 1 && draftMatches(attempt.fields, latest)) {
+        baseline.value = JSON.stringify(attempt.fields); revision.value = latest.revision;
+        blocked.value = false; unknown.value = false; uncertainUpdate.value = null; error.value = ''; result.value = '草稿已保存。';
+        if (onSaved) { try { await onSaved(); } catch { if (token === epoch) result.value = '草稿已保存，请刷新列表。'; } }
+      }
       return current.value;
     } catch (cause) { if (token === epoch) { blocked.value = true; error.value = intakeError(cause); } return null; }
     finally { if (token === epoch) loading.value = false; }
   }
   async function reconfirm() {
-    if (!canEdit.value || !current.value || busy.value || (unknown.value && !!confirmIntent.value)) return;
-    const row = await refresh(), token = epoch;
-    if (!row || !editable.value || loading.value) return;
-    try { await ElMessageBox.confirm(`最新记录为版本 ${row.revision}。保留当前输入，核对后使用此版本继续办理吗？`, '重新核对版本', { confirmButtonText: '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' }); }
+    if (!canEdit.value || !canReconfirmVersion.value || busy.value) return;
+    const token = epoch, row = await refresh();
+    if (token !== epoch || !row || !editable.value || !canReconfirmVersion.value || loading.value) return;
+    const recovery = uncertainMaterial.value;
+    let message = `最新记录为版本 ${row.revision}。保留当前输入，核对后使用此版本继续办理吗？`;
+    if (recovery?.kind === 'upload') message = row.files.length ? `当前共有 ${row.files.length} 个附件：${row.files.map(file => file.fileName).join('、')}。核对后可继续办理。` : '当前收件暂无附件。核对后可重新选择简历。';
+    if (recovery?.kind === 'parse') message = `当前状态为“${INTAKE_PARSE_LABELS[row.parseStatus]}”。核对后可继续办理。`;
+    try { await ElMessageBox.confirm(message, recovery ? reconfirmLabel.value : '重新核对版本', { confirmButtonText: recovery ? '已核对，继续' : '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' }); }
     catch { return; }
     if (token !== epoch || !canEdit.value || busy.value || current.value !== row) return;
-    revision.value = row.revision; blocked.value = false; unknown.value = false; error.value = ''; confirmIntent.value = null;
+    if (recovery) {
+      const local = draftSnapshot();
+      fill(row);
+      restoreLocalChanges(form, recovery.before.form, local.form);
+      restoreLocalChanges(draft.value, recovery.before.draft, local.draft);
+      restoreLocalChanges(application, recovery.before.application, local.application);
+      uncertainMaterial.value = null;
+      pollParsing(row);
+    }
+    revision.value = row.revision; blocked.value = false; unknown.value = false; error.value = ''; confirmIntent.value = null; uncertainUpdate.value = null;
     followUpSourceError.value = '';
     if (reuseExisting.value) { followUpPlanAction.value = 'keep'; await loadExisting(true); }
   }
   async function checkPhone() {
     const value = draft.value.phone?.trim() || '';
     if (!canEdit.value || !/^1\d{10}$/.test(value) || unknown.value) { phone.value = null; checkedPhone.value = ''; return; }
-    const token = ++phoneEpoch; checkingPhone.value = true;
-    try { const result = await talentPoolApi.checkPhone(value); if (token !== phoneEpoch || !canEdit.value || value !== draft.value.phone?.trim()) return; phone.value = result; checkedPhone.value = value; }
-    catch (cause) { if (token === phoneEpoch) { error.value = intakeError(cause); checkedPhone.value = ''; } }
+    const token = ++phoneEpoch; checkingPhone.value = true; phoneCheckError.value = '';
+    try {
+      const result = await talentPoolApi.checkPhone(value);
+      if (token !== phoneEpoch || !canEdit.value || value !== draft.value.phone?.trim()) return;
+      phone.value = result; checkedPhone.value = value;
+    } catch (cause) {
+      if (token !== phoneEpoch) return;
+      phone.value = null; checkedPhone.value = ''; reuseExisting.value = false;
+      phoneCheckError.value = (cause as { response?: { status?: number } })?.response?.status === 403
+        ? intakeError(cause) : '手机号核对失败';
+    }
     finally { if (token === phoneEpoch) checkingPhone.value = false; }
   }
   async function confirm(mode: IntakeConfirm['mode']) {
-    const row = current.value;
-    if (!editable.value || !row || busy.value || preparing.value || loading.value || blocked.value || checkingPhone.value) return;
+    let row = current.value;
+    if (!editable.value || busy.value || preparing.value || loading.value || blocked.value || (unknown.value && !confirmIntent.value)) return;
     const context = epoch; preparing.value = true;
     try {
     if (confirmIntent.value && confirmIntent.value.mode !== mode) { error.value = '请先核对原办理结果，不能改用另一种入库方式。'; return; }
     if (!confirmIntent.value) {
-      if (form.state !== 'pending_review') { error.value = '请先补齐资料并选择待核对状态。'; return; }
-      if (!form.sourceChannel) { fieldErrors.value = { sourceChannel: '请选择实际资料来源' }; error.value = '实际来源待核实，请先核对并保存。'; return; }
-      draft.value.sourceChannel = form.sourceChannel;
+      if (form.state === 'awaiting_resume' || row?.parseStatus === 'processing') { error.value = '请先收到简历并完成核对。'; return; }
+      draft.value.sourceChannel = form.sourceChannel || undefined;
+      requireIdentity = true;
       fieldErrors.value = validateIntakeDraft(draft.value, true);
       if (Object.keys(fieldErrors.value).length) { error.value = '请核对标红的候选人字段。'; return; }
       if (checkedPhone.value !== draft.value.phone?.trim()) { await checkPhone(); if (checkedPhone.value !== draft.value.phone?.trim()) return; }
-      if (phone.value?.exists && (!reuseExisting.value || !phone.value.candidate?.id)) { error.value = '手机号已有档案，请核实同一人后明确确认复用；不会覆盖原资料。'; return; }
+      if (phone.value?.exists && (!reuseExisting.value || !phone.value.candidate?.id)) { error.value = '手机号已有档案，请核对是否同一人后复用。'; return; }
       if (phone.value?.exists) { await loadExisting(); if (!existingProfile.value || existingError.value) { error.value = '请先读取并核对已有档案及应聘。'; return; } }
       const existingApp = existingApplications.value.find(item => item.id === existingApplicationId.value);
+      if (mode === 'candidate_application' && !existingApplicationId.value && existingApplications.value.some(item => item.deptId === application.deptId && item.positionName === application.positionName.trim())) {
+        fieldErrors.value = { existingApplicationId: '请选择这次要关联的应聘' }; error.value = '此人已有同部门、同岗位应聘，请选择原记录。'; return;
+      }
       if (mode === 'candidate_application' && existingApplicationId.value && (!reuseExisting.value || !existingApp || existingApp.candidateId !== phone.value?.candidate?.id || existingApp.deptId !== application.deptId || existingApp.positionName !== application.positionName.trim())) { error.value = '请重新核对已有应聘的人员、部门和岗位。'; return; }
       if (mode === 'candidate_application' && existingApp && existingApp.intentDemandId && existingApp.intentDemandId !== (form.demandId || null)) {
         error.value = '已有应聘的意向需求与本次收件不同，请先到原应聘核对归属；当前输入已保留，不会自动改归属。'; return;
@@ -224,12 +290,20 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
           if (context !== epoch || selection !== JSON.stringify([existingApplicationId.value, form.demandId, form.sourceChannel, application])) return;
         }
       }
-      if (mode === 'candidate_application' && !existingApplicationId.value && (!application.deptId || !application.positionName.trim() || !application.ownerId)) { error.value = '请明确确认本次应聘的部门、岗位和负责人。'; return; }
-      if (context !== epoch || !canEdit.value || current.value?.id !== row.id) return;
+      if (mode === 'candidate_application' && !existingApplicationId.value) {
+        if (!application.deptId) fieldErrors.value.deptId = '请选择部门';
+        if (!application.positionName.trim()) fieldErrors.value.positionName = '请选择岗位';
+        if (!application.ownerId) fieldErrors.value.ownerId = '请选择负责人';
+        if (Object.keys(fieldErrors.value).length) { error.value = '请补齐应聘信息。'; return; }
+      }
+      if (context !== epoch || !canEdit.value || current.value?.id !== row?.id) return;
       if (followUpSources.value.length && !selectedFollowUpSource.value) { followUpSourceError.value = '有多条关联收件安排，请选择本次要承接的跟进约定。'; error.value = '请先核对入库后的跟进安排。'; return; }
-      if (dirty.value) {
+      form.state = 'pending_review';
+      if (!row || dirty.value) {
         await save();
-        if (context !== epoch || !canEdit.value || blocked.value || unknown.value || dirty.value || current.value?.id !== row.id || current.value?.state !== 'pending_review') return;
+        if (context !== epoch || !canEdit.value || blocked.value || unknown.value || dirty.value || (row && current.value?.id !== row.id) || current.value?.state !== 'pending_review') return;
+        if (!row && existingFollowUpPlan.value && selectedFollowUpSource.value) { result.value = '收件已保存，请核对已有跟进安排后入库。'; return; }
+        row = current.value;
       }
       confirmIntent.value = { requestId: crypto.randomUUID(), expectedRevision: revision.value, mode,
         ...(phone.value?.exists ? { existingCandidateId: phone.value.candidate!.id } : { candidate: { ...compactDraft(draft.value), ownerId: form.ownerId } }),
@@ -239,6 +313,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
         ...(mode === 'candidate_application' ? { application: { deptId: application.deptId, positionName: application.positionName.trim(), ownerId: application.ownerId,
           intentDemandId: form.demandId || null, sourceChannel: form.sourceChannel || null }, ...(existingApp ? { existingApplicationId: existingApp.id, expectedExistingApplicationRevision: existingApp.revision } : {}) } : {}) };
     }
+    if (!row) return;
     const token = epoch; busy.value = true; error.value = ''; result.value = '';
     try { const saved = await recruitmentIntakesApi.confirm(row.id, copy(confirmIntent.value)); if (token !== epoch || !canEdit.value) return;
       unknown.value = false; confirmIntent.value = null; await accept(saved, mode === 'candidate_only' ? '已入库，未创建应聘。' : '已入库并建立本次应聘。');
@@ -263,17 +338,25 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     })();
     return existingLoad;
   }
-  async function material(action: () => Promise<RecruitmentIntake>, message: string) {
+  async function material(action: () => Promise<RecruitmentIntake>, message: string, kind?: 'upload' | 'parse') {
     if (!editable.value || !current.value || busy.value || blocked.value || unknown.value) return;
     if (dirty.value) { error.value = '请先保存当前核对草稿。'; return; }
-    const token = epoch; busy.value = true; error.value = ''; result.value = '';
+    const token = epoch, recovery = kind ? { kind, before: draftSnapshot() } : null; busy.value = true; error.value = ''; result.value = '';
     try { const row = await action(); if (token !== epoch || !canEdit.value) return; await accept(row, message); }
-    catch (cause) { if (token === epoch) failure(cause, 'other'); }
+    catch (cause) {
+      if (token === epoch) {
+        failure(cause, 'other');
+        if (unknown.value && recovery) {
+          uncertainMaterial.value = recovery;
+          error.value = kind === 'upload' ? '上传结果待核对，请查看当前附件。' : '解析结果待核对，请查看当前状态。';
+        }
+      }
+    }
     finally { if (token === epoch) busy.value = false; }
   }
   async function parse(fileId?: string) {
     const row = current.value; if (!row) return;
-    await material(() => recruitmentIntakesApi.parse(row.id, revision.value, fileId), '解析已开始，手填资料会保留。');
+    await material(() => recruitmentIntakesApi.parse(row.id, revision.value, fileId), '解析已开始，手填资料会保留。', 'parse');
   }
   function applySuggestions() {
     if (!editable.value || busy.value || unknown.value || blocked.value) return;
@@ -290,7 +373,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
       if (!current.value || dirty.value) await save();
       const row = current.value;
       if (!row || token !== epoch || !canEdit.value || blocked.value || unknown.value || dirty.value) return;
-      await material(() => recruitmentIntakesApi.upload(row.id, revision.value, prepared), '简历已上传，请核对资料；也可选用解析。');
+      await material(() => recruitmentIntakesApi.upload(row.id, revision.value, prepared), '简历已上传，请核对资料；也可选用解析。', 'upload');
     } catch (cause) { if (token === epoch) error.value = intakeError(cause); }
     finally { if (token === epoch) preparing.value = false; }
   }
@@ -303,16 +386,16 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const row = current.value; if (!row || row.transport !== 'email' || target.state !== 'awaiting_resume') return;
     await material(() => recruitmentIntakesApi.associate(row.id, { expectedRevision: revision.value, targetIntakeId: target.id, expectedTargetRevision: target.revision }), '已关联原待收简历，来源及跟进记录保留。');
   }
-  watch(() => draft.value.phone, () => { ++phoneEpoch; phone.value = null; checkedPhone.value = ''; reuseExisting.value = false; checkingPhone.value = false; existingProfile.value = null; existingApplications.value = []; existingApplicationId.value = ''; existingLoad = null; });
+  watch(() => draft.value.phone, () => { ++phoneEpoch; phone.value = null; checkedPhone.value = ''; phoneCheckError.value = ''; reuseExisting.value = false; checkingPhone.value = false; existingProfile.value = null; existingApplications.value = []; existingApplicationId.value = ''; existingLoad = null; }, { flush: 'sync' });
   watch(() => form.sourceChannel, source => { draft.value.sourceChannel = source || undefined; });
   watch(reuseExisting, reuse => { if (reuse) void loadExisting(); else { existingApplicationId.value = ''; existingProfile.value = null; existingApplications.value = []; } });
-  watch(() => ({ ...draft.value }), value => { fieldErrors.value = validateIntakeDraft(value); });
+  watch(() => ({ ...draft.value }), value => { fieldErrors.value = validateIntakeDraft(value, requireIdentity); });
   watch([() => auth.user?.id, canEdit], () => { reset(); });
   watch(opened, value => { if (!value) stopPolling(); });
   onScopeDispose(() => { ++epoch; ++phoneEpoch; stopPolling(); });
   fill();
-  return { current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, form, draft, application, dirty,
-    phone, checkingPhone, reuseExisting, chosenSuggestions, closeReason, createIntent, confirmIntent, fieldErrors,
+  return { current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, canReconfirmVersion, reconfirmLabel, form, draft, application, dirty,
+    phone, checkingPhone, phoneCheckError, reuseExisting, chosenSuggestions, closeReason, createIntent, confirmIntent, fieldErrors,
     existingProfile, existingApplications, existingApplicationId, existingLoading, existingError, existingFollowUpPlan, followUpPlanAction,
     followUpSources, followUpSourceIntakeId, selectedFollowUpSource, followUpSourceError,
     open, start, save, refresh, reconfirm, checkPhone, loadExisting, confirm, parse, applySuggestions, upload, close, associate, reset };

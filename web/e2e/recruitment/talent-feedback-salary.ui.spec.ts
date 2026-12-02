@@ -33,12 +33,13 @@ async function install(page: Page, changes = {}) {
 }
 async function createForm(page: Page) {
   await page.goto('/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   const form = page.locator('.talent-form-drawer');
   await form.getByPlaceholder('候选人姓名', { exact: true }).fill('虚构精确金额');
   await form.getByPlaceholder('11 位手机号', { exact: true }).fill('17000000001');
   await form.getByTestId('talent-form-source').click();
   await page.getByRole('option', { name: '其他', exact: true }).click();
+  await form.getByRole('button', { name: '补充资料' }).click();
   return form;
 }
 for (const width of [1440, 390]) {
@@ -52,7 +53,7 @@ for (const width of [1440, 390]) {
     await expect(form.getByPlaceholder('最低', { exact: true })).toHaveValue('5501');
     await expect(form.getByPlaceholder('最高', { exact: true })).toHaveValue('6809');
     await expect(form).toContainText('期望薪资（元/月）');
-    await form.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await form.getByRole('button', { name: '存入人才库', exact: true }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toMatchObject({ expectSalaryMinYuan: 5501, expectSalaryMaxYuan: 6809 });
     expect(writes[0]).not.toHaveProperty('expectSalaryMin');
@@ -76,11 +77,11 @@ test('negative or fractional yuan is refused without silently rounding and a val
   const form = await createForm(page);
   await form.getByPlaceholder('最低', { exact: true }).fill('5500.5');
   await form.getByPlaceholder('最高', { exact: true }).fill('6800');
-  await form.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await form.getByRole('button', { name: '存入人才库', exact: true }).click();
   await expect(form.getByText('薪资请填写非负整数元/月', { exact: true })).toBeVisible();
   expect(writes).toHaveLength(0);
   await expect(form.getByPlaceholder('最低', { exact: true })).toHaveValue('5500.5');
   await form.getByPlaceholder('最低', { exact: true }).fill('5501');
-  await form.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await form.getByRole('button', { name: '存入人才库', exact: true }).click();
   await expect.poll(() => writes.length).toBe(1);
 });

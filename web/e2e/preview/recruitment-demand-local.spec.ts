@@ -73,7 +73,7 @@ async function openDemand(page: Page, f: Fixture, mobile: boolean) {
   await page.getByRole('button', { name: '查询', exact: true }).click(); await listed;
   const row = page.locator(mobile ? '.mobile-result-card' : '.el-table__row').filter({ hasText: f.position.name }).filter({ visible: true });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button', { name: mobile ? '查看需求' : '查看', exact: true }).click();
+  await row.getByRole('button', { name: /^(查看|审核)$/, exact: true }).click();
   const detail = page.getByRole('dialog', { name: '招聘需求详情', exact: true });
   await expect(detail).toContainText('HRM录入');
   for (const label of ['刷新钉钉原单', '核对部门、岗位和人数']) await expect(detail.getByRole('button', { name: label, exact: true })).toHaveCount(0);
@@ -101,32 +101,33 @@ async function abandon(page: Page, dialog: Locator) {
 }
 async function createCandidateAndApplication(page: Page, f: Fixture, mobile: boolean) {
   await as(page, f.actors.dual, '/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   const talent = page.locator('.talent-form'), name = `虚构${f.prefix}_系统需求候选人`;
   await talent.getByPlaceholder('候选人姓名').fill(name);
   await talent.getByPlaceholder('11 位手机号').fill(`170${randomInt(10000000, 100000000)}`);
   await page.getByTestId('talent-form-source').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: '其他', exact: true }).click();
+  await talent.getByRole('button', { name: '补充资料' }).click();
   await field(page, talent, '学历').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.education.name, exact: true }).click();
   const created = response(page, 'POST', '/talents');
-  await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await page.getByRole('button', { name: '存入人才库', exact: true }).click();
   const candidate = await json<{ id: string }>(await created, 201);
   const search = page.getByPlaceholder('姓名 / 手机 / 公司 / 职位');
   await search.fill(name); await search.press('Enter');
   const row = page.locator(mobile ? '.mobile-result-card' : '.el-table__row').filter({ hasText: name }).filter({ visible: true });
   await expect(row).toHaveCount(1);
-  if (mobile) await row.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await row.locator('.talent-name-link:visible').click();
   else await row.getByText(name, { exact: true }).click();
   const panel = page.locator('.talent-detail-drawer .application-panel');
-  await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   const form = panel.locator('.application-panel__form');
   await form.getByLabel('岗位名称', { exact: true }).fill(f.position.name);
   await form.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
   await field(page, form, '部门（选填）').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.department.name, exact: true }).click();
   const applied = response(page, 'POST', `/talent-recruitment/candidates/${candidate.id}/applications`);
-  await form.getByRole('button', { name: '保存应聘', exact: true }).click();
+  await form.getByRole('button', { name: '建立应聘', exact: true }).click();
   const application = await json<Application>(await applied, 201);
   expect(application.stage).toBe('screening'); expect(application.recruitmentDemandId).toBeNull();
   return { candidate, application, name };
@@ -158,7 +159,7 @@ test('system demand UI: independent return/approval, hiring confirmation and acc
     await as(page, f.actors.operator);
     await page.getByRole('button', { name: '新建招聘需求', exact: true }).click();
     const createDialog = page.getByRole('dialog', { name: '新建招聘需求', exact: true });
-    await createDialog.getByRole('button', { name: '保存草稿', exact: true }).click();
+    await createDialog.getByRole('button', { name: '存草稿', exact: true }).click();
     await expect(createDialog.getByText('请选择有效的 HRM 部门', { exact: true })).toBeVisible();
     for (const [label, option] of [['申请部门', f.department.name], ['申请岗位', f.position.name]]) {
       await createDialog.getByRole('combobox', { name: label, exact: true }).press('ArrowDown');
@@ -174,7 +175,7 @@ test('system demand UI: independent return/approval, hiring confirmation and acc
     await createDialog.getByRole('textbox', { name: '招聘原因', exact: true }).fill(`虚构${prefix}首版招聘申请依据`);
     await capture(page, info, '01-system-demand-create-form');
     const created = response(page, 'POST', '/recruitment-demands/local');
-    await createDialog.getByRole('button', { name: '保存草稿', exact: true }).click();
+    await createDialog.getByRole('button', { name: '存草稿', exact: true }).click();
     const createdResponse = await created;
     let demand = await json<Demand>(createdResponse, 201);
     proof.demandId = demand.id;
@@ -200,15 +201,15 @@ test('system demand UI: independent return/approval, hiring confirmation and acc
     const otherEditor = other.getByRole('dialog', { name: '修改招聘需求', exact: true });
     await otherEditor.getByRole('textbox', { name: '招聘原因', exact: true }).fill(`虚构${prefix}另一窗口已保存的依据`);
     const changed = response(other, 'PATCH', `/recruitment-demands/${demand.id}/local`);
-    await otherEditor.getByRole('button', { name: '保存草稿', exact: true }).click();
+    await otherEditor.getByRole('button', { name: '存草稿', exact: true }).click();
     demand = await json<Demand>(await changed, 200); await expect(otherEditor).not.toBeVisible();
     const stale = response(page, 'PATCH', `/recruitment-demands/${demand.id}/local`);
-    await editor.getByRole('button', { name: '保存草稿', exact: true }).click(); expect((await stale).status()).toBe(409);
+    await editor.getByRole('button', { name: '存草稿', exact: true }).click(); expect((await stale).status()).toBe(409);
     await expect(editor.getByRole('textbox', { name: '招聘原因', exact: true })).toHaveValue(preserved);
     await expect(editor.getByRole('spinbutton', { name: '申请人数', exact: true })).toHaveValue('3');
     await expect(field(page, editor, '申请部门')).toContainText(f.department.name);
     await expect(field(page, editor, '申请岗位')).toContainText(f.position.name);
-    await expect(editor.getByRole('button', { name: '保存草稿', exact: true })).toBeDisabled();
+    await expect(editor.getByRole('button', { name: '存草稿', exact: true })).toBeDisabled();
     await capture(page, info, '02-real-stale-version-input-retained');
     await editor.getByRole('button', { name: '刷新详情，保留输入', exact: true }).click();
     await expect(editor.getByRole('textbox', { name: '招聘原因', exact: true })).toHaveValue(preserved);
@@ -250,7 +251,7 @@ test('system demand UI: independent return/approval, hiring confirmation and acc
     const resubmitEditor = page.getByRole('dialog', { name: '修改招聘需求', exact: true });
     await resubmitEditor.getByRole('textbox', { name: '招聘原因', exact: true }).fill(`虚构${prefix}补齐后重新提交的业务依据`);
     const edited = response(page, 'PATCH', `/recruitment-demands/${demand.id}/local`);
-    await resubmitEditor.getByRole('button', { name: '保存草稿', exact: true }).click();
+    await resubmitEditor.getByRole('button', { name: '存草稿', exact: true }).click();
     demand = await json<Demand>(await edited, 200); await expect(resubmitEditor).not.toBeVisible();
     demand = await localAction(page, demand, 'submit', '提交审核');
     await as(page, f.actors.reviewer); await openDemand(page, f, mobile);

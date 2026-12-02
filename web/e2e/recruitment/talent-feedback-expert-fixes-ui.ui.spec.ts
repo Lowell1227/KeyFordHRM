@@ -56,14 +56,20 @@ async function install(page: Page, options: { missing?: boolean; withdrawn?: boo
 }
 
 async function openDetail(page: Page, width: number) {
-  if (width < 769) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (width < 769) await page.locator('.talent-name-link:visible').click();
   else await page.locator('.el-table:visible').getByText(candidate.name, { exact: true }).click();
   const drawer = page.locator('.talent-detail-drawer');
   await expect(drawer).toBeVisible();
   return drawer;
 }
 
+async function expandFilters(page: Page) {
+  const toggle = page.getByRole('button', { name: /^(更多筛选|收起筛选)/ });
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+}
+
 async function filterByStage(page: Page) {
+  await expandFilters(page);
   await page.getByTestId('talent-filter-application-stage').click();
   await page.getByRole('option', { name: '人才储备', exact: true }).click();
   await expect(page.getByText('虚构旧岗位 · 人才储备', { exact: true }).filter({ visible: true })).toBeVisible();
@@ -130,6 +136,7 @@ test('the unfiltered drawer defaults to latest and the talent status action stay
 test('a historical application can still be opened from the withdrawn filter', async ({ page }) => {
   await install(page, { withdrawn: true });
   await page.goto('/talents');
+  await expandFilters(page);
   await page.getByTestId('talent-filter-application-stage').click();
   await page.getByRole('option', { name: '已撤回', exact: true }).click();
   await expect(page.locator('.el-table:visible').getByText('虚构旧岗位 · 已撤回', { exact: true })).toBeVisible();
@@ -162,6 +169,7 @@ test('three responsibility scopes share list and export filters and open the mat
   const scope = page.getByRole('combobox', { name: '负责范围' });
   await expect(page.locator('.el-table:visible')).toContainText('虚构新岗位 · 初筛');
   expect(queries.at(-1)?.get('responsibilityScope')).toBeNull();
+  await expandFilters(page);
   await scope.press('ArrowDown');
   await page.getByRole('option', { name: '我负责的人才', exact: true }).click();
   await expect.poll(() => queries.at(-1)?.get('responsibilityScope')).toBe('talent');
@@ -196,6 +204,7 @@ test('a matched application reassigned after list load requires explicit selecti
   await page.route('**/api/v1/talents?**', route => route.fulfill(envelope({ items: [{ ...candidate, latestApplication: old }], total: 1 })));
   await page.route('**/api/v1/talent-recruitment/candidates/*/applications', route => route.fulfill(envelope([latest, reassigned])));
   await page.goto('/talents');
+  await expandFilters(page);
   await page.getByRole('combobox', { name: '负责范围' }).press('ArrowDown');
   await page.getByRole('option', { name: '我负责的应聘', exact: true }).click();
   await expect(page.getByRole('columnheader', { name: '匹配应聘', exact: true })).toBeVisible();
@@ -206,11 +215,28 @@ test('a matched application reassigned after list load requires explicit selecti
 });
 
 async function openForm(page: Page) {
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   const drawer = page.locator('.talent-form-drawer');
   await expect(drawer.getByPlaceholder('候选人姓名')).toBeEnabled();
   return drawer;
 }
+
+for (const action of ['建立应聘', '首次跟进']) test('manual creation can continue to ' + action, async ({ page }) => {
+  const writes = await install(page);
+  await page.goto('/talents');
+  const form = await openForm(page);
+  await expect(form.getByLabel('邮箱', { exact: true })).toBeHidden();
+  await form.getByPlaceholder('候选人姓名').fill('虚构手工建档');
+  await form.getByPlaceholder('11 位手机号').fill('17000000001');
+  await form.getByTestId('talent-form-source').click();
+  await page.getByRole('option', { name: '其他', exact: true }).click();
+  await form.getByRole('button', { name: '存入人才库' }).click();
+  const created = page.getByRole('status').filter({ hasText: '虚构手工建档已入库' });
+  await created.getByRole('button', { name: action }).click();
+  if (action === '建立应聘') await expect(page.getByLabel('岗位名称', { exact: true })).toBeVisible();
+  else await expect(page.getByPlaceholder('本次沟通要点（必填）')).toBeVisible();
+  expect(writes).toHaveLength(1);
+});
 
 for (const close of ['Escape', 'header', 'mask', 'footer'] as const) {
   test(`a changed form prompts before closing via ${close}`, async ({ page }, info) => {
@@ -251,6 +277,7 @@ test('an unchanged loaded form closes, while a pending attachment alone requires
   await expect(page.locator('.el-message-box:visible')).toHaveCount(0);
   await page.locator('.el-table:visible').getByRole('button', { name: '编辑', exact: true }).click();
   const chooser = page.waitForEvent('filechooser');
+  await drawer.getByText('简历附件', { exact: true }).click();
   await drawer.getByText('添加文件', { exact: true }).click();
   await (await chooser).setFiles({ name: 'fictional-resume.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.4') });
   await expect(drawer.getByText('fictional-resume.pdf', { exact: true })).toBeVisible();
@@ -263,6 +290,7 @@ test('an unchanged loaded form closes, while a pending attachment alone requires
 
 async function enterRequiredFields(page: Page) {
   const drawer = await openForm(page);
+  await drawer.getByRole('button', { name: '补充资料' }).click();
   await drawer.getByPlaceholder('候选人姓名').fill('虚构邮箱测试人才');
   await drawer.getByPlaceholder('11 位手机号').fill('17000000000');
   await drawer.getByTestId('talent-form-source').click();
@@ -276,7 +304,7 @@ test('an API-accepted international domain email can be saved', async ({ page })
   const drawer = await enterRequiredFields(page);
   const email = drawer.getByLabel('邮箱', { exact: true });
   await email.fill(' hr@example.xn--fiqs8s ');
-  await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
   await expect(drawer).not.toBeVisible({ timeout: 2500 });
   expect(writes.map(write => write.body.email)).toEqual(['hr@example.xn--fiqs8s']);
 });
@@ -288,7 +316,7 @@ for (const rejectedEmail of ['invalid-email', 'hr@[127.0.0.1]']) {
     const drawer = await enterRequiredFields(page);
     const email = drawer.getByLabel('邮箱', { exact: true });
     await email.fill(rejectedEmail);
-    await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
     const field = drawer.locator('.el-form-item').filter({ has: page.getByLabel('邮箱', { exact: true }) });
     await expect(field.locator('.el-form-item__error')).toHaveText('邮箱格式不正确', { timeout: 2500 });
     await expect(page.getByText('邮箱格式不正确', { exact: true })).toHaveCount(1, { timeout: 1500 });
@@ -298,7 +326,7 @@ for (const rejectedEmail of ['invalid-email', 'hr@[127.0.0.1]']) {
     await page.screenshot({ path: info.outputPath('email-inline.png'), animations: 'disabled' });
     await email.fill('   ');
     await expect(page.getByText('邮箱格式不正确', { exact: true })).toHaveCount(0);
-    await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
     await expect(drawer).not.toBeVisible();
     expect(writes.map(write => write.body.email)).toEqual([rejectedEmail, null]);
     await expect(page.locator('.el-message-box:visible')).toHaveCount(0);
@@ -311,7 +339,7 @@ for (const emailError of ['邮箱不可用', ['邮箱不可用', '其他资料�
     await page.goto('/talents');
     const drawer = await enterRequiredFields(page), email = drawer.getByLabel('邮箱', { exact: true });
     await email.fill(' fixture@example.com ');
-    await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
     const error = drawer.locator('.el-form-item').filter({ has: page.getByLabel('邮箱', { exact: true }) }).locator('.el-form-item__error');
     await expect(error).toHaveText('邮箱不可用', { timeout: 2500 });
     expect(writes[0]?.body.email).toBe('fixture@example.com');
@@ -410,7 +438,7 @@ test('the talent form keeps a normal save failure visible on a phone', async ({ 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/talents');
   const drawer = await enterRequiredFields(page);
-  await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
   await expect(drawer.getByText('岗位资料服务暂时不可用，请重试', { exact: true })).toBeVisible();
   await expect(drawer).toBeVisible();
 });

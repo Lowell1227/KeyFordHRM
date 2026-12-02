@@ -71,7 +71,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
     const list = page.locator(width <= 768 ? '.mobile-result-list' : '.desktop-result-table');
     await expect(list).toContainText(demand.instanceId);
     await expect(list).toContainText('已核对，可供选用');
-    await list.getByRole('button', { name: width <= 768 ? '查看需求' : '查看', exact: true }).click();
+    await list.getByRole('button', { name: '查看', exact: true }).click();
     const drawer = page.getByRole('dialog', { name: '招聘需求详情' });
     await expect(drawer).toContainText('钉钉审批'); await expect(drawer).toContainText('部门、岗位和人数核对');
     await expect(drawer.getByRole('link', { name: '查看钉钉原单' })).toHaveAttribute('href', demand.sourceLink);
@@ -218,6 +218,6 @@ test('missing application department opens its real editor while keeping hiring 
   await panel.locator('.application-panel__command textarea').fill('保留意见，先补部门');
   await panel.getByRole('button', { name: '修改当前应聘（保留录用意见）', exact: true }).click();
   await expect(panel.locator('.application-panel__form')).toBeVisible();
-  await expect(panel.getByRole('button', { name: '保存应聘', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '保存修改', exact: true })).toBeVisible();
   expect(writes).toHaveLength(0);
 });

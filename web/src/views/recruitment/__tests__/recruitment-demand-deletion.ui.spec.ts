@@ -44,7 +44,7 @@ for (const width of [1440, 1024, 390]) {
     await expect(list.getByText(row.positionName,{exact:true})).toHaveCount(0);
     await page.getByRole('combobox',{name:'招聘需求记录范围',exact:true}).press('ArrowDown');
     await page.getByRole('option',{name:'已删除',exact:true}).click();
-    await list.getByRole('button',{name:width<768?'查看需求':'查看',exact:true}).click();
+    await list.getByRole('button',{name:'查看',exact:true}).click();
     const detail=page.getByRole('dialog',{name:'招聘需求详情',exact:true});
     await expect(detail.getByTestId('demand-deleted-notice')).toContainText('虚构测试已结束');
     await expect(detail.getByRole('button',{name:'删除',exact:true})).toHaveCount(0);
@@ -52,7 +52,7 @@ for (const width of [1440, 1024, 390]) {
     await expect(detail.getByText('需处理的异常',{exact:true})).toHaveCount(0);
     await expect(detail.locator('.el-tag--info').filter({hasText:'已删除'})).toBeVisible();
     await expect(detail.getByRole('region',{name:'外部职位与收件',exact:true})).toBeVisible();
-    await expect(detail.getByRole('button',{name:'登记外部职位',exact:true})).toBeDisabled();
+    await expect(detail.getByRole('button',{name:'登记发布',exact:true})).toBeDisabled();
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
   });
 }

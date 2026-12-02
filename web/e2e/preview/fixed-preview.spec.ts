@@ -58,13 +58,13 @@ test('HR can create through the page and read persisted real-backend data after 
   try {
     await login(page);
     await page.goto('/talents');
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     await page.getByPlaceholder('候选人姓名', { exact: true }).fill(name);
     await page.getByPlaceholder('11 位手机号', { exact: true }).fill(phone);
     await page.getByTestId('talent-form-source').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
     const responsePromise = page.waitForResponse((response) => response.url().endsWith('/api/v1/talents') && response.request().method() === 'POST');
-    await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await page.getByRole('button', { name: '存入人才库', exact: true }).click();
     const response = await responsePromise;
     expect(response.ok()).toBeTruthy();
     id = (await response.json()).data.id;

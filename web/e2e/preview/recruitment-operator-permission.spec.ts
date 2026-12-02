@@ -171,7 +171,7 @@ async function openTalent(page: Page, name: string, mobile: boolean) {
   const row = page.locator(mobile ? '.mobile-result-card' : '.el-table__row')
     .filter({ hasText: name }).filter({ visible: true });
   await expect(row).toHaveCount(1);
-  if (mobile) await row.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await row.locator('.talent-name-link:visible').click();
   else await row.getByText(name, { exact: true }).click();
   await expect(page.locator('.talent-detail-drawer')).toBeVisible();
 }
@@ -228,13 +228,14 @@ test('independent recruitment operator creates and submits through UI for separa
     expect([...me.hrCapabilities].sort()).toEqual(['recruitment_edit', 'recruitment_view']);
     await noManagementEntries(page);
 
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     const talentForm = page.locator('.talent-form');
     await talentForm.getByPlaceholder('候选人姓名').fill(name);
     await talentForm.getByPlaceholder('11 位手机号').fill(`170${randomInt(10000000, 100000000)}`);
     await talentForm.getByTestId('talent-form-source').locator('.el-select__wrapper').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
     const educationListed = response(page, 'GET', '/personnel-reference-data/education');
+    await talentForm.getByRole('button', { name: '补充资料' }).click();
     await field(page, talentForm, '学历').locator('.el-select__wrapper').click();
     const educationOptions = await json<Array<{ id: string; isActive: boolean }>>(await educationListed, 200);
     expect(educationOptions.every(item => item.isActive)).toBe(true);
@@ -243,7 +244,7 @@ test('independent recruitment operator creates and submits through UI for separa
     await expect(page.getByRole('link', { name: '管理学历', exact: true })).toHaveCount(0);
     await page.getByRole('option', { name: f.education.name, exact: true }).click();
     const created = response(page, 'POST', '/talents');
-    await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await page.getByRole('button', { name: '存入人才库', exact: true }).click();
     const createdResponse = await created;
     const candidate = await json<{ id: string; createdById: string; education: string; educationReferenceDataId: string }>(createdResponse, 201);
     expect(createdResponse.request().postDataJSON()).toMatchObject({ education: f.education.name, educationReferenceDataId: f.education.id });
@@ -265,7 +266,7 @@ test('independent recruitment operator creates and submits through UI for separa
     proof.education = { ...f.education, selectedInUi: true, persistedId: candidate.educationReferenceDataId, reopenedInUi: true };
     await openTalent(page, name, mobile);
 
-    await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     const applicationForm = panel.locator('.application-panel__form');
     await applicationForm.getByLabel('岗位名称', { exact: true }).fill(`虚构招聘岗位_${f.prefix}`);
     await applicationForm.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
@@ -279,7 +280,7 @@ test('independent recruitment operator creates and submits through UI for separa
     const ownerOption = page.getByRole('option').filter({ hasText: operator.name });
     await expect(ownerOption).toBeVisible(); await ownerOption.click();
     const applied = response(page, 'POST', `/talent-recruitment/candidates/${candidate.id}/applications`);
-    await applicationForm.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await applicationForm.getByRole('button', { name: '建立应聘', exact: true }).click();
     let application = await json<Application>(await applied, 201);
     expect(application).toMatchObject({ ownerId: operator.id, deptId: f.departmentId, stage: 'screening' });
     proof.applicationId = application.id;

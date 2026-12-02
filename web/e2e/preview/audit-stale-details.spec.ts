@@ -137,9 +137,9 @@ test.beforeAll(({}, info) => {
 
 async function openTalent(page: Page, row: Row) {
   if ((page.viewportSize()?.width ?? 1440) < 768) {
-    await page.locator('.mobile-result-card').filter({ hasText: row.name }).getByRole('button', { name: '打开详情', exact: true }).click();
+    await page.locator('.mobile-result-card').filter({ hasText: row.name }).locator('.talent-name-link:visible').click();
   } else {
-    await page.getByRole('row').filter({ hasText: row.name }).getByRole('button', { name: '打开', exact: true }).click();
+    await page.getByRole('row').filter({ hasText: row.name }).locator('.talent-name-link:visible').click();
   }
   const detail = page.getByRole('dialog', { name: row.name, exact: true });
   await expect(detail.getByRole('button', { name: '编辑', exact: true })).toBeVisible();

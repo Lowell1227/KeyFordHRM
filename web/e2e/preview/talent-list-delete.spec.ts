@@ -79,7 +79,7 @@ test('list single/bulk confirmation and detail deletion use real backend; review
     await expect(confirmation).toContainText(data.candidates[2].name);
     await confirmation.getByRole('button', { name: '删除', exact: true }).click();
     await expect(confirmation).not.toBeVisible();
-    await row(data.candidates[3].name).getByRole('button', { name: mobile ? '打开详情' : '打开', exact: true }).click();
+    await row(data.candidates[3].name).locator('.talent-name-link:visible').click();
     const detail = page.locator('.talent-detail-drawer');
     await detail.getByRole('button', { name: '删除', exact: true }).click();
     await page.getByRole('dialog', { name: '删除人才记录', exact: true }).getByRole('button', { name: '仍然删除', exact: true }).click();

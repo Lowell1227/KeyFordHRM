@@ -11,10 +11,12 @@ import {
 } from '@/types/talent.types';
 import { beijingFollowUpToday, formatFollowUpDate, isFollowUpDate } from '@/utils/talent-follow-up-date';
 import { formatInterviewTime as formatFollowUpTime } from '../interview-time';
+import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
 
 const props = defineProps<{
   candidateId: string;
   editable?: boolean;
+  startRecording?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -53,6 +55,14 @@ const form = reactive({
   summary: '',
   nextFollowUpAt: '',
 });
+let untouchedDraft = '';
+let startOnLoad = false;
+const leave = useRecruitmentLeaveGuard({
+  dirty: () => Boolean(formMode.value && (JSON.stringify(form) !== untouchedDraft || saveVerification.value || Object.keys(typedDates).length)),
+  busy: () => saving.value,
+  discard: () => { formMode.value = null; },
+});
+defineExpose({ prepareToLeave: leave.prepareToLeave, saving });
 type DateField = 'occurredAt' | 'nextFollowUpAt';
 const errors = reactive({ occurredAt: '', nextFollowUpAt: '', summary: '' });
 const typedDates = reactive<Partial<Record<DateField, string>>>({});
@@ -108,6 +118,7 @@ watch(() => props.candidateId, () => {
   saveVerification.value = null;
   actionError.value = '';
   saving.value = false;
+  startOnLoad = Boolean(props.startRecording);
   void load();
 }, { immediate: true });
 onMounted(() => {
@@ -136,7 +147,13 @@ async function load() {
   } catch {
     if (id === requestId && active(candidateId, token)) loadError.value = '跟进记录读取失败，请重试。';
   } finally {
-    if (id === requestId && active(candidateId, token)) loading.value = false;
+    if (id === requestId && active(candidateId, token)) {
+      loading.value = false;
+      if (startOnLoad && !loadError.value) {
+        startOnLoad = false;
+        startCreate('supplement');
+      }
+    }
   }
 }
 
@@ -153,6 +170,7 @@ function startCreate(mode: 'supplement' | 'complete') {
   if (!canChooseMode.value || (mode === 'complete' && !currentPlan.value)) return;
   if (!formMode.value) {
     Object.assign(form, { occurredAt: beijingFollowUpToday(), channel: 'phone', summary: '', nextFollowUpAt: '' });
+    untouchedDraft = JSON.stringify(form);
     Object.assign(errors, { occurredAt: '', nextFollowUpAt: '', summary: '' });
     delete typedDates.occurredAt;
     delete typedDates.nextFollowUpAt;
@@ -270,7 +288,7 @@ async function cancelArrangement() {
   <div class="talent-follow-ups">
     <div class="talent-follow-ups__header">
       <h4 class="talent-follow-ups__title">跟进记录（{{ list.length }}）</h4>
-      <el-button v-if="editable" size="small" :disabled="!canChooseMode" @click="startCreate('supplement')">补充记录</el-button>
+      <el-button v-if="editable && (!formMode || draftPlanChanged)" size="small" :disabled="!canChooseMode" @click="startCreate('supplement')">记录跟进</el-button>
     </div>
 
     <section v-if="currentPlan && !loadError" aria-label="当前跟进安排" class="talent-follow-ups__current">

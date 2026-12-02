@@ -27,7 +27,7 @@ test('real DeepSeek single parse survives close/reload and explicitly applies re
   await expect(page).toHaveURL('/dashboard');
   await page.goto('/talents');
   const statusResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/talent-resume/status');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   const status = await statusResponse;
   expect(status.status()).toBe(200);
   expect((await status.json()).data).toMatchObject({ enabled: true, configured: true, provider: 'deepseek' });
@@ -51,7 +51,7 @@ test('real DeepSeek single parse survives close/reload and explicitly applies re
     const body = await result.json();
     return body.data?.id === task.id && body.data.status === 'succeeded';
   }, { timeout: 155000 });
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   await drawer.getByPlaceholder('候选人姓名').fill('人工重新填写姓名');
   const recovered = (await (await recoveredResponse).json()).data;
   const result = recovered.result;
@@ -101,7 +101,7 @@ async function openMockedForm(page: import('@playwright/test').Page) {
   await page.getByTestId('preview-login').click();
   await expect(page).toHaveURL('/dashboard');
   await page.goto('/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   return page.locator('.talent-form-drawer');
 }
 
@@ -190,7 +190,7 @@ test('mocked task API: deadline ends busy, reads definitive timeout, and retries
   finishDeadlineRead();
   await expect(drawer.getByText('解析超时，原文件已保留，可重新解析。', { exact: true })).toBeVisible();
   await expect(drawer.getByTestId('resume-task')).not.toContainText('已用');
-  await expect(drawer.getByRole('button', { name: '加入人才库', exact: true })).toBeEnabled();
+  await expect(drawer.getByRole('button', { name: '存入人才库', exact: true })).toBeEnabled();
   expect(retries).toBe(0); expect(reads).toBeGreaterThanOrEqual(1);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });

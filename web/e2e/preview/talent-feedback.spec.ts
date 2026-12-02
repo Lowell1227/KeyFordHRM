@@ -126,7 +126,7 @@ async function openTalent(page: Page, name: string, mobile: boolean) {
   const found = response(page, 'GET', '/talents');
   await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').press('Enter');
   expect((await found).status()).toBe(200);
-  if (mobile) await page.locator('.mobile-result-card').filter({ hasText: name }).getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await page.locator('.mobile-result-card').filter({ hasText: name }).locator('.talent-name-link:visible').click();
   else await page.getByText(name, { exact: true }).first().click();
   const drawer = page.locator('.talent-detail-drawer');
   await expect(drawer).toBeVisible();
@@ -204,18 +204,19 @@ test('real talent feedback: exact salary, valid department, independent hiring a
     const page = editor.page; editorPage = page;
     await go(page, '/talents');
     phase = 'create exact yuan candidate with real image upload';
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     const form = page.locator('.talent-form-drawer');
     await form.getByPlaceholder('候选人姓名').fill(f.name);
     await form.getByPlaceholder('11 位手机号').fill(f.phone);
     await form.getByTestId('talent-form-source').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
+    await form.getByRole('button', { name: '补充资料' }).click();
     await form.getByPlaceholder('最低', { exact: true }).fill('5501');
     await form.getByPlaceholder('最高', { exact: true }).fill('6809');
     await form.locator('#talent-form-file-input').setInputFiles({ name: `fictional-${f.prefix}.png`, mimeType: 'image/png',
       buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aD1sAAAAASUVORK5CYII=', 'base64') });
     const created = response(page, 'POST', '/talents');
-    await form.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await form.getByRole('button', { name: '存入人才库', exact: true }).click();
     const createdResponse = await created;
     expect(createdResponse.status()).toBe(201);
     candidateId = (await createdResponse.json()).data.id;
@@ -228,7 +229,8 @@ test('real talent feedback: exact salary, valid department, independent hiring a
 
     phase = 'create application using active department and save dated follow-up';
     const detail = await openTalent(page, f.name, mobile), panel = detail.locator('.application-panel');
-    await detail.getByRole('button', { name: '补充记录', exact: true }).click();
+    await detail.getByRole('button', { name: '人才跟进与历史' }).click();
+    await detail.getByRole('button', { name: '记录跟进', exact: true }).click();
     await detail.getByPlaceholder('本次沟通要点（必填）').fill(`虚构私密跟进_${f.prefix}`);
     const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
     await detail.getByPlaceholder('不设置', { exact: true }).fill(today);
@@ -237,7 +239,7 @@ test('real talent feedback: exact salary, valid department, independent hiring a
     await detail.getByRole('button', { name: '保存跟进', exact: true }).click();
     expect((await followed).status()).toBe(201);
     await expect(detail.locator('.talent-follow-ups__timeline')).toContainText(`下次跟进 ${today}`);
-    await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     const positionName = `虚构应聘岗位_${f.prefix}`;
     await panel.getByLabel('岗位名称', { exact: true }).fill(positionName);
     await panel.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
@@ -245,7 +247,7 @@ test('real talent feedback: exact salary, valid department, independent hiring a
     await expect(page.getByRole('option', { name: f.inactive.name, exact: true })).toHaveCount(0);
     await page.getByRole('option', { name: f.active.name, exact: true }).click();
     const applicationCreated = response(page, 'POST', `/talent-recruitment/candidates/${candidateId}/applications`);
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     const appResponse = await applicationCreated;
     expect(appResponse.status()).toBe(201);
     const application = (await appResponse.json()).data;
@@ -346,12 +348,12 @@ test('real talent feedback: exact salary, valid department, independent hiring a
     if (!mobile) {
       phase = 'create and withdraw a second historical application through real UI';
       const historyDetail = await openTalent(page, f.name, false), historyPanel = historyDetail.locator('.application-panel');
-      await historyPanel.getByRole('button', { name: '新增应聘', exact: true }).click();
+      await historyPanel.getByRole('button', { name: '建立应聘', exact: true }).click();
       const historyPosition = `虚构历史岗位_${f.prefix}`;
       await historyPanel.getByLabel('岗位名称', { exact: true }).fill(historyPosition);
       await historyPanel.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
       const historyCreated = response(page, 'POST', `/talent-recruitment/candidates/${candidateId}/applications`);
-      await historyPanel.getByRole('button', { name: '保存应聘', exact: true }).click();
+      await historyPanel.getByRole('button', { name: '建立应聘', exact: true }).click();
       const historyResponse = await historyCreated;
       expect(historyResponse.status()).toBe(201);
       const history = (await historyResponse.json()).data;
@@ -367,6 +369,7 @@ test('real talent feedback: exact salary, valid department, independent hiring a
     await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').press('Enter');
     await page.getByTestId('talent-filter-application-position').click();
     await page.getByRole('option', { name: positionName, exact: true }).click();
+    await page.getByRole('button', { name: /^更多筛选/ }).click();
     await page.getByTestId('talent-filter-application-stage').click();
     const filtered = page.waitForResponse(r => {
       const url = new URL(r.url());
@@ -520,11 +523,11 @@ test('remaining feedback real preview: scheduled follow-ups, cumulative reserve 
     await expect(panel.locator('.application-panel__stage')).toHaveText('人才储备');
   };
   const newApplication = async (panel: Locator, position: string) => {
-    await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     await panel.getByLabel('岗位名称', { exact: true }).fill(position);
     await panel.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
     const created = page.waitForResponse(r => r.request().method() === 'POST' && /\/talent-recruitment\/candidates\/[^/]+\/applications$/.test(new URL(r.url()).pathname));
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     const result = await created; expect(result.status()).toBe(201);
     const application = (await result.json()).data; applicationIds.push(application.id); return application;
   };

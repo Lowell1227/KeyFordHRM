@@ -18,6 +18,9 @@ async function install(page: Page) {
     if (path.endsWith(`/applications/${app.id}`)) return route.fulfill(envelope(app));
     if (path.endsWith(`/applications/${second.id}`)) return route.fulfill(envelope(second));
     if (path.endsWith('/owners')) return route.fulfill(envelope({ items: [], total: 0 }));
+    if (path.endsWith('/recruitment-demands/options')) return route.fulfill(envelope({ items: [], total: 0, page: 1, pageSize: 20 }));
+    if (path.endsWith('/recruitment-demands/directories')) return route.fulfill(envelope({ departments: [], positions: [] }));
+    if (path.endsWith('/recruitment-demands/status')) return route.fulfill(envelope({ configured: false, missing: [] }));
     if (path.endsWith('/talent-interviews/participants')) return route.fulfill(envelope({ items: [{ id: 'person-one', name: '虚构面试官', employeeNo: 'MOCK', status: 'active', archivedAt: null }], total: 1 }));
     if (path.endsWith('/feedback')) return route.fulfill(envelope({ interviewVersion: 2, own: null, items: [], canEdit: true, canReturn: false }));
     if (path.endsWith('/talent-interviews') && req.method() === 'GET') return route.fulfill(envelope([interview, { ...interview, id: 'interview-two', applicationId: second.id, application: second }, { ...interview, id: 'legacy-one', applicationId: null, application: null }]));
@@ -136,7 +139,7 @@ for (const width of [1440, 1024, 390]) test(`application detail has no horizonta
   await page.setViewportSize({ width, height: 850 });
   await install(page);
   await page.goto('/talents');
-  if (width <= 768) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (width <= 768) await page.locator('.talent-name-link:visible').click();
   else await page.getByText(candidate.name, { exact: true }).first().click();
   const panel = page.locator('.interview-panel');
   await expect(page.locator('.application-panel__stage')).toHaveText('面试中');
@@ -237,7 +240,7 @@ test('queue nested interview save preserves open application edit inputs during 
   await refresh;
   await expect(interviews.getByLabel('会议邀请内容')).toHaveCount(0);
   await expect(application.getByLabel('岗位名称')).toHaveValue('尚未保存的虚构岗位调整');
-  await expect(application.getByRole('button', { name: '保存应聘', exact: true })).toBeEnabled();
+  await expect(application.getByRole('button', { name: '保存修改', exact: true })).toBeEnabled();
 });
 
 test('queue nested feedback save preserves open application action note during parent refresh', async ({ page }) => {
@@ -248,7 +251,7 @@ test('queue nested feedback save preserves open application action note during p
   await interviews.locator('.el-collapse-item__header').first().click();
   await interviews.getByLabel('面试意见', { exact: true }).fill('独立保存的虚构面试草稿');
   const refresh = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/talent-recruitment/applications'));
-  await interviews.getByRole('button', { name: '保存草稿', exact: true }).click();
+  await interviews.getByRole('button', { name: '存草稿', exact: true }).click();
   await refresh;
   await expect(application.getByLabel('原因 / 意见')).toHaveValue('尚未提交的虚构录用意见');
   await expect(application.locator('.application-panel__command')).toBeVisible();

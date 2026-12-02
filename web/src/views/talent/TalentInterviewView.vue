@@ -116,7 +116,7 @@ onBeforeUnmount(()=>{++generation;++peopleGeneration;});
     <TalentInterviewContent v-else-if="detail" ref="singleContent" :invitation="detail" />
   </section>
   <BusinessListPage v-else variant="workflow" :loading="loading">
-    <template #primary-action><el-button v-if="canEdit" type="primary" @click="pickerOpen=true;picked='';searchPeople()">新增应聘</el-button><el-button :icon="Refresh" @click="load">刷新</el-button></template>
+    <template #primary-action><el-button v-if="canEdit" type="primary" @click="pickerOpen=true;picked='';searchPeople()">建立应聘</el-button><el-button :icon="Refresh" @click="load">刷新</el-button></template>
     <template #filters>
       <QueryFilterPanel><el-input v-model="keyword" clearable placeholder="搜索候选人或应聘岗位" @keyup.enter="search()" />
         <el-select v-model="scope" aria-label="负责范围"><template v-if="mode==='applications'"><el-option label="全部授权应聘" value="all"/><el-option label="我负责的应聘" value="owned"/></template><template v-else><el-option v-if="canManage" label="全部授权面试" value="all"/><el-option v-if="canManage" label="我负责应聘的面试" value="responsible"/><el-option label="我参与的面试" value="mine"/><el-option v-if="canManage" label="我发起的面试" value="created"/></template></el-select>
@@ -146,7 +146,7 @@ onBeforeUnmount(()=>{++generation;++peopleGeneration;});
     <template #detail>
       <TalentDetailDrawer v-if="!formOpen" ref="drawer" :model-value="drawerOpen" :candidate-id="candidateId" :application-match="applicationMatch" :start-application="newApplication" @update:model-value="closeDrawer" @edit="openEdit" @changed="load"/>
       <TalentFormDrawer v-if="canEdit" ref="formDrawer" :model-value="formOpen" :candidate-id="editCandidateId" @update:model-value="closeForm" @saved="onCandidateSaved" @open-existing="openExistingCandidate"/>
-      <el-dialog v-if="canEdit" v-model="pickerOpen" title="选择人才，新增本次应聘" width="min(480px, 96vw)"><el-select v-model="picked" remote filterable :remote-method="searchPeople" :loading="picking" placeholder="搜索已有候选人" class="candidate-picker"><el-option v-for="person in people" :key="person.id" :value="person.id" :label="`${person.name} · ${person.appliedPosition||'岗位待填'}`"/></el-select><p>没有这位候选人时，请先在人才库新增资料。</p><el-alert v-if="pickerError" :title="pickerError" type="error" :closable="false"/><template #footer><el-button @click="pickerOpen=false">返回</el-button><el-button type="primary" :disabled="!picked" @click="addApplication">填写应聘</el-button></template></el-dialog>
+      <el-dialog v-if="canEdit" v-model="pickerOpen" title="选择人才" width="min(480px, 96vw)"><el-select v-model="picked" remote filterable :remote-method="searchPeople" :loading="picking" placeholder="搜索已有候选人" class="candidate-picker"><el-option v-for="person in people" :key="person.id" :value="person.id" :label="`${person.name} · ${person.appliedPosition||'岗位待填'}`"/></el-select><p>新人才可先到人才库建档。</p><el-alert v-if="pickerError" :title="pickerError" type="error" :closable="false"/><template #footer><el-button @click="pickerOpen=false">返回</el-button><el-button type="primary" :disabled="!picked" @click="addApplication">填写应聘</el-button></template></el-dialog>
     </template>
   </BusinessListPage>
 </template>

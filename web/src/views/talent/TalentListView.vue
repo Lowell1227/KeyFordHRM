@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue';
-import { onBeforeRouteUpdate, useRoute } from 'vue-router';
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { Delete } from '@element-plus/icons-vue';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import { usePagination } from '@/composables/usePagination';
@@ -15,7 +15,6 @@ import {
   TALENT_SOURCE_LABELS,
   TALENT_TAGS,
   TALENT_TAG_LABELS,
-  EDUCATION_LABELS,
   APPLICATION_STAGE_LABELS,
   type TalentCandidateListItem,
   type TalentSourceChannel,
@@ -25,12 +24,13 @@ import {
   type TalentApplicationStage,
   type TalentApplicationMatch,
 } from '@/types/talent.types';
-import { formatDate } from '@/utils/date';
 import { formatFollowUpDate } from '@/utils/talent-follow-up-date';
 import { formatTalentSalary } from '@/utils/talent-salary';
 import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
+import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
+import TalentFollowUpTimeline from './components/TalentFollowUpTimeline.vue';
 import TalentDetailDrawer from './components/TalentDetailDrawer.vue';
 import TalentFormDrawer from './components/TalentFormDrawer.vue';
 import TalentDeleteDialog from './components/TalentDeleteDialog.vue';
@@ -48,6 +48,11 @@ const exportError = ref(''), positionsError = ref(''), applicationPositions = re
 const { loading: exporting, download } = useExport();
 const detailVisible = ref(false);
 const formVisible = ref(false);
+const newCandidate = ref<{ id: string; name: string }>();
+const startApplication = ref(false);
+const followTarget = ref<{ id: string; name: string; record: boolean }>();
+const followTimeline = ref<InstanceType<typeof TalentFollowUpTimeline>>();
+const advanced = ref(false);
 const formDrawer = ref<InstanceType<typeof TalentFormDrawer>>();
 const activeCandidateId = ref<string | null>(null);
 const selectedIds = ref<string[]>([]);
@@ -70,6 +75,10 @@ const filters = reactive({
   staleOnly: false,
   responsibilityScope: 'all' as NonNullable<TalentQuery['responsibilityScope']>,
 });
+const advancedCount = computed(() => [
+  filters.applicationStage, filters.status, filters.source, filters.tag, filters.salaryMin != null,
+  filters.salaryMax != null, filters.staleOnly, filters.responsibilityScope !== 'all',
+].filter(Boolean).length);
 const { page, pageSize, total, pageSizeOptions, reset, withParams } = usePagination({ defaultPageSize: 20 });
 let requestId = 0;
 onBeforeUnmount(() => { ++requestId; });
@@ -118,8 +127,9 @@ async function loadList() {
     applicationFilters.value = { applicationPosition: query.applicationPosition, applicationStage: query.applicationStage, applicationOwnerId };
     list.value = res.items;
     total.value = res.total;
-    if (!res.items.length && page.value > 1) {
-      page.value = Math.max(1, Math.ceil(res.total / pageSize.value));
+    const lastPage = Math.max(1, Math.ceil(res.total / pageSize.value));
+    if (!res.items.length && page.value > lastPage) {
+      page.value = lastPage;
       void loadList();
     }
   } catch {
@@ -135,10 +145,12 @@ async function loadList() {
 function onSearch() { reset(); void loadList(); }
 function openCreate() {
   if (!canEdit.value) return;
+  newCandidate.value = undefined;
   activeCandidateId.value = null;
   formVisible.value = true;
 }
-function openDetail(id: string, applicationId?: string) {
+function openDetail(id: string, applicationId?: string, createApplication = false) {
+  startApplication.value = createApplication;
   activeCandidateId.value = id;
   activeApplicationMatch.value = applicationId && hasApplicationFilter.value ? { id: applicationId, ...applicationFilters.value } : undefined;
   detailVisible.value = true;
@@ -146,12 +158,15 @@ function openDetail(id: string, applicationId?: string) {
 function openRow(row: TalentCandidateListItem) {
   openDetail(row.id, row.latestApplication?.id);
 }
+onBeforeRouteLeave(async () => !formVisible.value || await formDrawer.value?.prepareToLeave() === true);
 onBeforeRouteUpdate(async (to, from) => {
   if ((to.query.candidateId !== from.query.candidateId || to.query.applicationId !== from.query.applicationId)
     && formVisible.value && !await formDrawer.value?.prepareToLeave()) return false;
 });
 watch([() => route.query.candidateId, () => route.query.applicationId], ([candidateId, applicationId]) => {
   formVisible.value = false;
+  startApplication.value = false;
+  followTarget.value = undefined;
   deepLinkError.value = '';
   if (candidateId === undefined && applicationId === undefined) { detailVisible.value = false; return; }
   if (typeof candidateId !== 'string' || !candidateId.trim()
@@ -170,8 +185,21 @@ function openEdit(id: string) {
   detailVisible.value = false;
   formVisible.value = true;
 }
-function onSaved() { void loadList(); }
-function onRemoved() { void loadList(); }
+function onSaved() {
+  newCandidate.value = undefined;
+  void loadList();
+}
+function openFollow(candidate: { id: string; name: string }, record: boolean) {
+  if (record && !canEdit.value) return;
+  followTarget.value = { id: candidate.id, name: candidate.name, record };
+}
+function followLabel(row: TalentCandidateListItem) {
+  if (row.nextFollowUpAt) return '查看安排';
+  return row.lastFollowUpAt ? '记录跟进' : '首次跟进';
+}
+async function closeFollow(done: () => void) {
+  if (!followTimeline.value || await followTimeline.value.prepareToLeave()) done();
+}
 function toggleSelected(id: string) {
   if (!canDelete.value || loading.value) return;
   selectedIds.value = selectedIds.value.includes(id) ? selectedIds.value.filter(value => value !== id) : [...selectedIds.value, id];
@@ -197,12 +225,13 @@ function formatSalary(row: TalentCandidateListItem): string {
   return formatTalentSalary(row, '—');
 }
 
-function formatExperience(years: number | null): string {
-  return years == null ? '—' : `${years}年`;
-}
-
 function asRow(row: unknown): TalentCandidateListItem {
   return row as TalentCandidateListItem;
+}
+
+function applicationLabel(row: TalentCandidateListItem): string {
+  if (row.latestApplication) return `${row.latestApplication.positionName} · ${APPLICATION_STAGE_LABELS[row.latestApplication.stage]}`;
+  return row.appliedPosition ? `意向：${row.appliedPosition}` : '暂无应聘';
 }
 
 function nextFollowUpLabel(row: TalentCandidateListItem) {
@@ -210,13 +239,14 @@ function nextFollowUpLabel(row: TalentCandidateListItem) {
   return row.lastFollowUpAt ? '暂无安排' : '未跟进';
 }
 
-const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质简历可以直接拍照上传。';
+const emptyText = computed(() => Object.values(currentFilters()).some(value => value !== undefined)
+  ? '没有匹配的人才' : '暂无人才');
 </script>
 
 <template>
   <BusinessListPage variant="record" :loading="loading" class="talent-list">
     <template #primary-action>
-      <el-button v-if="canEdit" type="primary" @click="openCreate">新增人才</el-button>
+      <el-button v-if="canEdit" type="primary" @click="openCreate">建档</el-button>
       <el-button v-if="canExport" :loading="exporting" :disabled="loading" @click="exportApplications">导出应聘记录</el-button>
     </template>
     <template #filters>
@@ -226,6 +256,15 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
         <el-select v-model="filters.applicationPosition" aria-label="应聘岗位（含历史）" data-testid="talent-filter-application-position" class="talent-filter-bar__select" clearable filterable placeholder="应聘岗位" @change="onSearch">
           <el-option v-for="position in applicationPositions" :key="position" :label="position" :value="position" />
         </el-select>
+        <div class="talent-filter-bar__switches">
+          <span class="talent-filter-toggle"><el-switch v-model="filters.dueOnly" aria-label="仅看待跟进" @change="onSearch" /> 仅看待跟进</span>
+        </div>
+        <el-button link type="primary" :aria-expanded="advanced" @click="advanced = !advanced">
+          {{ advanced ? '收起筛选' : '更多筛选' }}{{ advancedCount ? '（' + advancedCount + '）' : '' }}
+        </el-button>
+        <el-button link @click="onReset">重置</el-button>
+      </div>
+      <div v-if="advanced" class="talent-filter-bar talent-filter-bar--advanced">
         <el-select v-model="filters.applicationStage" aria-label="应聘阶段" data-testid="talent-filter-application-stage" class="talent-filter-bar__select" clearable placeholder="应聘阶段" @change="onSearch">
           <el-option v-for="(label, stage) in APPLICATION_STAGE_LABELS" :key="stage" :label="label" :value="stage" />
         </el-select>
@@ -252,14 +291,18 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
           <el-option label="我负责的应聘" value="application" />
         </el-select>
         <div class="talent-filter-bar__switches">
-          <span class="talent-filter-toggle"><el-switch v-model="filters.dueOnly" aria-label="仅看待跟进" @change="onSearch" /> 仅看待跟进</span>
           <span class="talent-filter-toggle"><el-switch v-model="filters.staleOnly" aria-label="超18个月未联系" @change="onSearch" /> 超18个月未联系</span>
         </div>
-        <el-button @click="onReset">重置</el-button>
       </div>
     </template>
 
     <template #feedback>
+      <div v-if="canEdit && newCandidate" class="talent-list__created" role="status">
+        <span>{{ newCandidate.name }}已入库</span>
+        <el-button link type="primary" @click="openDetail(newCandidate.id, undefined, true)">建立应聘</el-button>
+        <el-button link type="primary" @click="openFollow(newCandidate, true)">首次跟进</el-button>
+        <el-button link @click="newCandidate = undefined">关闭</el-button>
+      </div>
       <el-alert v-if="deepLinkError" :title="deepLinkError" type="error" :closable="false" />
       <el-alert v-if="exportError" :title="exportError" type="error" :closable="false" />
       <el-alert v-if="positionsError" :title="positionsError" type="error" :closable="false"><el-button link type="primary" @click="loadApplicationPositions">重试岗位选项</el-button></el-alert>
@@ -276,7 +319,7 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
     </template>
 
     <template #desktop-list>
-      <el-table v-loading="loading" class="app-table" :data="list" height="100%" :empty-text="EMPTY_TEXT"
+      <el-table v-loading="loading" class="app-table" :data="list" height="100%" :empty-text="emptyText"
         @row-click="(row: unknown) => openRow(asRow(row))">
         <el-table-column v-if="canDelete" width="44" fixed>
           <template #default="{ row }">
@@ -287,30 +330,19 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
         <el-table-column label="姓名" min-width="110" fixed>
           <template #default="{ row }">
             <div class="talent-name-cell">
-              <span>{{ row.name }}</span>
+              <el-button class="talent-name-link" link type="primary" @click.stop="openRow(asRow(row))">{{ row.name }}</el-button>
               <span v-if="asRow(row).fileCount > 0" class="talent-name-cell__files">简历×{{ asRow(row).fileCount }}</span>
             </div>
           </template>
         </el-table-column>
+        <el-table-column :label="hasApplicationFilter ? '匹配应聘' : '最新应聘'" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">{{ applicationLabel(asRow(row)) }}</template>
+        </el-table-column>
+        <el-table-column label="下次跟进" width="110">
+          <template #default="{ row }">{{ nextFollowUpLabel(asRow(row)) }}</template>
+        </el-table-column>
         <el-table-column prop="phone" label="手机" width="120" />
         <el-table-column prop="ownerName" label="人才负责人" min-width="110" show-overflow-tooltip><template #default="{ row }">{{ asRow(row).ownerName || '未指定' }}</template></el-table-column>
-        <el-table-column :label="hasApplicationFilter ? '匹配应聘' : '最新应聘'" min-width="180" show-overflow-tooltip><template #default="{ row }"><span v-if="asRow(row).latestApplication">{{ asRow(row).latestApplication?.positionName }} · {{ APPLICATION_STAGE_LABELS[asRow(row).latestApplication!.stage] }}</span><span v-else>暂无应聘</span></template></el-table-column>
-        <el-table-column prop="appliedPosition" label="意向岗位" min-width="120" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.appliedPosition || '—' }}</template>
-        </el-table-column>
-        <el-table-column label="当前公司 · 职位" min-width="180" show-overflow-tooltip>
-          <template #default="{ row }">
-            {{ [asRow(row).currentCompany, asRow(row).currentPosition].filter(Boolean).join(' · ') || '—' }}
-          </template>
-        </el-table-column>
-        <el-table-column label="年限" width="80">
-          <template #default="{ row }">{{ formatExperience(asRow(row).yearsOfExperience) }}</template>
-        </el-table-column>
-        <el-table-column label="学历" width="100">
-          <template #default="{ row }">
-            {{ row.education ? EDUCATION_LABELS[asRow(row).education as keyof typeof EDUCATION_LABELS] ?? row.education : '—' }}
-          </template>
-        </el-table-column>
         <el-table-column label="期望薪资" width="110">
           <template #default="{ row }">{{ formatSalary(asRow(row)) }}</template>
         </el-table-column>
@@ -327,15 +359,11 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="下次跟进" width="110">
-          <template #default="{ row }">{{ nextFollowUpLabel(asRow(row)) }}</template>
-        </el-table-column>
-        <el-table-column label="更新时间" width="110">
-          <template #default="{ row }">{{ formatDate(asRow(row).updatedAt) }}</template>
-        </el-table-column>
-        <el-table-column label="操作" :width="canDelete ? 164 : canEdit ? 120 : 70" fixed="right">
+        <el-table-column label="操作" :width="canDelete ? 178 : canEdit ? 136 : 90" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click.stop="openRow(asRow(row))">打开</el-button>
+            <el-button v-if="canEdit || row.nextFollowUpAt" link type="primary"
+              @click.stop="openFollow(asRow(row), !row.nextFollowUpAt)">{{ followLabel(asRow(row)) }}</el-button>
+            <el-button v-else link @click.stop="openRow(asRow(row))">查看档案</el-button>
             <el-button v-if="canEdit" link type="primary" @click.stop="openEdit(asRow(row).id)">编辑</el-button>
             <el-button v-if="canDelete" link type="danger" :disabled="loading" @click.stop="openDelete([asRow(row)])">删除</el-button>
           </template>
@@ -344,13 +372,13 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
     </template>
 
     <template #mobile-list>
-      <el-empty v-if="!loading && !list.length && !loadError" :description="EMPTY_TEXT" />
+      <el-empty v-if="!loading && !list.length && !loadError" :description="emptyText" />
       <MobileResultCard v-for="item in list" :key="item.id">
         <template #title>
           <div class="talent-list__mobile-name">
           <el-checkbox v-if="canDelete" :model-value="selectedIds.includes(item.id)" :aria-label="`选择${item.name}`"
               :disabled="loading" @change="toggleSelected(item.id)" />
-            <span>{{ item.name }}</span>
+            <el-button class="talent-name-link" link type="primary" @click="openRow(item)">{{ item.name }}</el-button>
           </div>
         </template>
         <template #status>
@@ -360,17 +388,17 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
           <el-tag v-if="item.employmentStatus" size="small" type="info">员工{{ TALENT_EMPLOYMENT_STATUS_LABELS[item.employmentStatus] }}</el-tag>
         </template>
         <div v-for="field in [
-          ['岗位', item.appliedPosition || item.currentPosition || '—'],
-          ['手机', item.phone],
-          ['人才负责人', item.ownerName || '未指定'],
-          [hasApplicationFilter ? '匹配应聘' : '最新应聘', item.latestApplication ? `${item.latestApplication.positionName} · ${APPLICATION_STAGE_LABELS[item.latestApplication.stage]}` : '暂无应聘'],
+          [hasApplicationFilter ? '匹配应聘' : '最新应聘', applicationLabel(item)],
           ['下次跟进', nextFollowUpLabel(item)],
+          ['人才负责人', item.ownerName || '未指定'],
         ]" :key="field[0]" class="mobile-result-field">
           <span class="mobile-result-field__label">{{ field[0] }}</span>
           <span class="mobile-result-field__value">{{ field[1] }}</span>
         </div>
         <template #actions>
-          <el-button link type="primary" @click="openRow(item)">打开详情</el-button>
+          <el-button v-if="canEdit || item.nextFollowUpAt" link type="primary"
+            @click="openFollow(item, !item.nextFollowUpAt)">{{ followLabel(item) }}</el-button>
+          <el-button v-else link @click="openRow(item)">查看档案</el-button>
           <el-button v-if="canDelete" link type="danger" :disabled="loading" @click="openDelete([item])">删除</el-button>
         </template>
       </MobileResultCard>
@@ -381,16 +409,26 @@ const EMPTY_TEXT = '还没有人才记录。点「新增人才」开始，纸质
     </template>
 
     <template #detail>
-      <TalentDetailDrawer v-model="detailVisible" :candidate-id="activeCandidateId" :application-match="activeApplicationMatch"
-        @edit="openEdit" @removed="onRemoved" @changed="loadList" />
+      <TalentDetailDrawer v-model="detailVisible" :candidate-id="activeCandidateId" :application-match="activeApplicationMatch" :start-application="startApplication"
+        @edit="openEdit" @removed="onSaved" @changed="onSaved" />
       <TalentFormDrawer ref="formDrawer" v-model="formVisible" :candidate-id="activeCandidateId"
-        @saved="onSaved" @open-existing="openDetail" />
-      <TalentDeleteDialog v-if="canDelete" v-model="deleteVisible" :targets="deleteTargets" @removed="onRemoved" />
+        @saved="onSaved" @created="newCandidate = $event" @open-existing="openDetail" />
+      <BusinessDetailDrawer v-if="followTarget" :model-value="true" :title="followTarget.name + ' · 跟进'"
+        :before-close="closeFollow" :saving="followTimeline?.saving" @update:model-value="followTarget = undefined">
+        <TalentFollowUpTimeline ref="followTimeline" :key="followTarget.id" :candidate-id="followTarget.id"
+          :editable="canEdit" :start-recording="followTarget.record" @changed="onSaved" />
+      </BusinessDetailDrawer>
+      <TalentDeleteDialog v-if="canDelete" v-model="deleteVisible" :targets="deleteTargets" @removed="onSaved" />
     </template>
   </BusinessListPage>
 </template>
 
 <style scoped>
+.talent-list__created { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 16px; }
+.talent-list__created span { overflow-wrap: anywhere; }
+.talent-list__created :deep(.el-button) { margin: 0; }
+.talent-name-link { justify-content: flex-start; white-space: normal; overflow-wrap: anywhere; text-align: left; }
+.talent-filter-bar--advanced { padding-top: 10px; }
 .talent-list__selection { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 10px 16px; font-size: 13px; }
 .talent-list__mobile-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .talent-list__mobile-name span { overflow-wrap: anywhere; }

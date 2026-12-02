@@ -98,7 +98,7 @@ async function returnFeedback(item: TalentInterviewFeedbackView) {
     <el-form v-if="canEdit" label-position="top" :disabled="busy || loading" class="interview-feedback__form">
       <el-form-item label="面试结论" :error="fieldErrors.outcome"><el-radio-group v-model="form.outcome" @change="dirty = true"><el-radio-button v-for="(label, value) in FEEDBACK_OUTCOME_LABELS" :key="value" :value="value">{{ label }}</el-radio-button></el-radio-group></el-form-item>
       <el-form-item label="面试意见" :error="fieldErrors.summary"><el-input v-model="form.summary" type="textarea" :rows="4" maxlength="4000" show-word-limit @input="dirty = true" /></el-form-item>
-      <div class="interview-feedback__actions"><el-button :loading="busy" :disabled="conflict || loadFailed || loading" @click="save(false)">保存草稿</el-button><el-button type="primary" :loading="busy" :disabled="conflict || loadFailed || loading" @click="save(true)">提交反馈</el-button></div>
+      <div class="interview-feedback__actions"><el-button :loading="busy" :disabled="conflict || loadFailed || loading" @click="save(false)">存草稿</el-button><el-button type="primary" :loading="busy" :disabled="conflict || loadFailed || loading" @click="save(true)">提交反馈</el-button></div>
     </el-form>
     <div v-else-if="data?.own" class="interview-feedback__record">
       <div>{{ data.own.status === 'submitted' ? '已提交' : '草稿（当前不可修改）' }} · {{ data.own.outcome ? FEEDBACK_OUTCOME_LABELS[data.own.outcome] : '未填写结论' }}<span v-if="data.own.submittedAt"> · {{ formatDate(data.own.submittedAt) }}</span></div>

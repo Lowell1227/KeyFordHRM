@@ -93,7 +93,8 @@ test('opening resume configuration help leaves the HR draft in place', async ({ 
     if (path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(path);
   });
   await page.goto('/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
+  await page.getByText('简历附件', { exact: true }).click();
   const name = page.getByPlaceholder('候选人姓名');
   await name.fill('虚构配置验收草稿');
   const [destination] = await Promise.all([

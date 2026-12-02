@@ -96,6 +96,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       await expect(row(followName)).toBeVisible();
       await expect(row(followName)).toContainText('未跟进');
       await expect(row(appName)).toContainText(newPosition);
+      await page.getByRole('button', { name: /^更多筛选/ }).click();
       const scope = page.locator('.talent-filter-bar__scope');
       const myApplications = { responsibilityScope: 'application' };
       expect(await choose(scope, '我负责的人才', { responsibilityScope: 'talent' })).toEqual([{ id: follow.id, latestId: undefined }]);
@@ -122,7 +123,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       expect(sheet.getRow(2).getCell(columns['姓名']).text).toBe(appName);
       expect(sheet.getRow(2).getCell(columns['应聘岗位']).text).toBe(oldPosition);
       expect(sheet.getRow(2).getCell(columns['应聘阶段']).text).toBe('人才储备');
-      await row(appName).getByRole('button', { name: mobile ? '打开详情' : '打开', exact: true }).click();
+      await row(appName).locator('.talent-name-link:visible').click();
       const drawer = page.locator('.talent-detail-drawer'), panel = drawer.locator('.application-panel');
       await expect(panel.locator('.el-select').first()).toContainText(oldPosition + ' · 人才储备');
       await expect(panel.getByText('应聘负责人', { exact: true })).toBeVisible();
@@ -137,7 +138,8 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       await dueSwitch.locator('..').click();
       expect((await dueResponse).status()).toBe(200);
       await expect(dueSwitch).toBeChecked();
-      await row(followName).getByRole('button', { name: mobile ? '打开详情' : '打开', exact: true }).click();
+      await row(followName).locator('.talent-name-link:visible').click();
+      await drawer.getByRole('button', { name: '人才跟进与历史' }).click();
       const timeline = drawer.locator('.talent-follow-ups'), current = timeline.getByLabel('当前跟进安排', { exact: true });
       const form = timeline.locator('form'), summary = form.getByPlaceholder('本次沟通要点（必填）');
       const next = form.getByPlaceholder('不设置', { exact: true });
@@ -145,7 +147,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       const history = () => api<Plan[]>('GET', followPath, 200);
       const enterNextDate = async (date: string) => { await next.fill(date); await next.press('Tab'); };
       const record = async (text: string, plannedDate?: string) => {
-        await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+        await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
         await summary.fill(text);
         if (plannedDate) await enterNextDate(plannedDate);
         else await expect(next).toHaveCount(0);
@@ -176,7 +178,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
         savedId = (await committed.json()).data.id;
         await route.abort('failed');
       });
-      await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+      await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
       await summary.fill(supplement);
       const supplementSave = form.getByRole('button', { name: '保存跟进', exact: true });
       await supplementSave.click();
@@ -353,11 +355,12 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       await keyword.fill(candidateName); await keyword.press('Enter');
       await page.getByTestId('talent-filter-application-position').click();
       await page.getByRole('option', { name: oldPosition, exact: true }).click();
+      await page.getByRole('button', { name: /^更多筛选/ }).click();
       await page.getByTestId('talent-filter-application-stage').click();
       await page.getByRole('option', { name: '人才储备', exact: true }).click();
       const row = page.locator(mobile ? '.mobile-result-card' : '.el-table:visible .el-table__row').filter({ hasText: candidateName });
       await expect(row).toContainText(`${oldPosition} · 人才储备`);
-      await row.getByRole('button', { name: mobile ? '打开详情' : '打开', exact: true }).click();
+      await row.locator('.talent-name-link:visible').click();
       const detail = page.locator('.talent-detail-drawer'), panel = detail.locator('.application-panel');
       await expect(panel.locator('.el-select').first()).toContainText(`${oldPosition} · 人才储备`);
       await expect(panel.getByText('本次应聘阶段', { exact: true })).toBeVisible();
@@ -375,7 +378,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       await page.screenshot({ path: info.outputPath(`application-context-${width}.png`), animations: 'disabled' });
       await detail.locator('.el-drawer__close-btn').click();
 
-      const create = page.getByRole('button', { name: '新增人才', exact: true }), drawer = page.locator('.talent-form-drawer');
+      const create = page.getByRole('button', { name: '建档', exact: true }), drawer = page.locator('.talent-form-drawer');
       const name = drawer.getByPlaceholder('候选人姓名');
       const closeEditedForm = async () => {
         if (mobile) await page.keyboard.press('Escape');
@@ -402,10 +405,11 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
       await drawer.getByPlaceholder('11 位手机号').fill(phone());
       await drawer.getByTestId('talent-form-source').click();
       await page.getByRole('option', { name: '其他', exact: true }).click();
+      await drawer.getByRole('button', { name: '补充资料' }).click();
       const email = drawer.getByLabel('邮箱', { exact: true });
       const rejectedEmail = width === 1024 ? 'invalid-email' : 'hr@[127.0.0.1]';
       await email.fill(rejectedEmail);
-      const submit = drawer.getByRole('button', { name: '加入人才库', exact: true });
+      const submit = drawer.getByRole('button', { name: '存入人才库', exact: true });
       const listenForSave = () => page.waitForResponse(response =>
         response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/talents', { timeout: 6000 });
       const [invalidResponse] = await Promise.all([listenForSave(), submit.click()]);
@@ -433,6 +437,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]] as const) {
         await drawer.getByPlaceholder('11 位手机号').fill(phone());
         await drawer.getByTestId('talent-form-source').click();
         await page.getByRole('option', { name: '其他', exact: true }).click();
+        await drawer.getByRole('button', { name: '补充资料' }).click();
         await email.fill('   ');
         const [blankResponse] = await Promise.all([listenForSave(), submit.click()]);
         expect(blankResponse.status()).toBe(201);

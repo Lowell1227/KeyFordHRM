@@ -24,8 +24,8 @@ export const recruitmentDemandsApi = {
   status(): Promise<RecruitmentDemandStatus> {
     return http.get(`${base}/status`, localError) as unknown as Promise<RecruitmentDemandStatus>;
   },
-  directories(): Promise<RecruitmentDemandDirectories> {
-    return http.get(`${base}/directories`, localError) as unknown as Promise<RecruitmentDemandDirectories>;
+  directories(params?: { includeReviewers: boolean }): Promise<RecruitmentDemandDirectories> {
+    return http.get(`${base}/directories`, { ...localError, params }) as unknown as Promise<RecruitmentDemandDirectories>;
   },
   options(query: { applicationId: string; keyword?: string; page?: number; pageSize?: number }): Promise<Paginated<RecruitmentDemandView>> {
     return http.get(`${base}/options`, { params: query, ...localError }) as unknown as Promise<Paginated<RecruitmentDemandView>>;

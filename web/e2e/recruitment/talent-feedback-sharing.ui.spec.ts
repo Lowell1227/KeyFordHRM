@@ -48,7 +48,7 @@ for (const width of [1440, 390]) {
     const { writes, errors } = await mock(page, true);
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/talents');
-    if (width <= 768) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+    if (width <= 768) await page.locator('.talent-name-link:visible').click();
     else await page.getByText(candidate.name, { exact: true }).first().click();
     await page.getByRole('button', { name: '转发', exact: true }).click();
     const drawer = page.locator('.talent-share-drawer');

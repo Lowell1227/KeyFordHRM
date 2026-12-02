@@ -17,6 +17,8 @@ const directoryInclude = {
 } satisfies Prisma.RecruitmentDemandInclude;
 type Demand = Prisma.RecruitmentDemandGetPayload<{ include: typeof directoryInclude }>;
 type ApplicationReference = { deptId: string | null; positionName: string };
+const activeReviewerWhere = { status: { in: ['active', 'probation'] }, archivedAt: null, deletedAt: null,
+  isAssessorOnly: false, hrCapabilities: { has: 'recruitment_demand_review' } } satisfies Prisma.UserWhereInput;
 const transactionOptions = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000, maxWait: 10000 };
 const maxSyncInstances = 10;
 const syncBudgetMs = 10000;
@@ -124,8 +126,7 @@ export class RecruitmentDemandsService {
     if (!rows.length) return [];
     const ids = [...new Set(rows.flatMap(row => [row.createdById, row.submittedById, row.approvedById, row.deletedById]).filter((id): id is string => !!id))];
     const [accounts, submissions] = await Promise.all([
-      tx.user.findMany({ where: { OR: [{ id: { in: ids } }, { status: { in: ['active', 'probation'] }, archivedAt: null, deletedAt: null,
-        isAssessorOnly: false, hrCapabilities: { has: 'recruitment_demand_review' } }] }, select: recruitmentActorSelect }),
+      tx.user.findMany({ where: { OR: [{ id: { in: ids } }, activeReviewerWhere] }, select: recruitmentActorSelect }),
       tx.recruitmentDemandEvent.findMany({ where: { demandId: { in: rows.map(row => row.id) }, action: { in: ['local_submit', 'local_submit_approve'] } },
         orderBy: { revision: 'desc' }, select: { demandId: true, createdAt: true } }),
     ]);
@@ -145,8 +146,7 @@ export class RecruitmentDemandsService {
 
   private async assertReviewAvailable(tx: Prisma.TransactionClient, creatorId: string | null, submitterId: string) {
     await tx.$queryRaw`SELECT id FROM users WHERE 'recruitment_demand_review' = ANY(hr_capabilities) ORDER BY id FOR SHARE`;
-    const accounts = await tx.user.findMany({ where: { status: { in: ['active', 'probation'] }, archivedAt: null,
-      deletedAt: null, isAssessorOnly: false, hrCapabilities: { has: 'recruitment_demand_review' } }, select: recruitmentActorSelect });
+    const accounts = await tx.user.findMany({ where: activeReviewerWhere, select: recruitmentActorSelect });
     if (!accounts.some(account => canReviewRecruitmentDemand(account) && (account.id !== submitterId || creatorId === account.id))) {
       throw new BadRequestException('请由创建人或其他经办提交，再交需求审核人审核');
     }
@@ -178,11 +178,14 @@ export class RecruitmentDemandsService {
     return { items: await attachRecruitmentDemandSeats(this.prisma, enriched), total, page: query.page, pageSize: query.pageSize };
   }
 
-  async directories(user: AuthUser) {
-    await assertRecruitmentDemandReader(this.prisma, user);
+  async directories(user: AuthUser, includeReviewers = false) {
+    const actor = await assertRecruitmentDemandReader(this.prisma, user);
     const departments = await this.prisma.department.findMany({ where: { isActive: true }, select: { id: true, name: true, fullPath: true }, orderBy: [{ fullPath: 'asc' }, { id: 'asc' }] });
     const positions = await this.prisma.position.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }] });
-    return { departments: departments.map(({ id, name, fullPath }) => ({ id, name, fullPath })), positions: positions.map(({ id, code, name }) => ({ id, code, name })) };
+    const catalog = { departments: departments.map(({ id, name, fullPath }) => ({ id, name, fullPath })), positions: positions.map(({ id, code, name }) => ({ id, code, name })) };
+    if (!includeReviewers || !canEditRecruitment(actor)) return catalog;
+    const accounts = await this.prisma.user.findMany({ where: activeReviewerWhere, select: recruitmentActorSelect, orderBy: [{ name: 'asc' }, { id: 'asc' }] });
+    return { ...catalog, reviewers: accounts.filter(canReviewRecruitmentDemand).map(({ id, name }) => ({ id, name })) };
   }
 
   async options(query: RecruitmentDemandOptionsQueryDto, user: AuthUser) {

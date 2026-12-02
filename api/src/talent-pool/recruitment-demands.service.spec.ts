@@ -450,6 +450,17 @@ describe('recruitment demand ledger', () => {
     expect(f.gateway.readInstance).not.toHaveBeenCalled();
   });
 
+  it('offers current reviewer names only to editors who request them', async () => {
+    const f = setup();
+    expect(await f.sut.directories(user, true)).toMatchObject({ reviewers: [{ id: f.reviewer.id, name: f.reviewer.name }] });
+    f.reviewer.status = 'resigned';
+    expect(await f.sut.directories(user, true)).toMatchObject({ reviewers: [] });
+    f.currentActor.hrCapabilities = ['recruitment_view'];
+    f.tx.user.findMany.mockClear();
+    expect(await f.sut.directories(user, true)).not.toHaveProperty('reviewers');
+    expect(f.tx.user.findMany).not.toHaveBeenCalled();
+  });
+
   it('serves minimal active directories and loads the actual application for paginated usable options', async () => {
     const f = setup(); await f.sync(); await f.map();
     expect(await f.sut.directories(user)).toEqual({ departments: [{ id: 'dept', name: f.department.name, fullPath: f.department.fullPath }],

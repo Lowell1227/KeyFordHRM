@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import ConfigurationLink from '@/components/common/ConfigurationLink.vue';
-import { ref, reactive, computed, watch, onBeforeUnmount } from 'vue';
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { Delete, Refresh } from '@element-plus/icons-vue';
 import { talentPoolApi } from '@/api/talent-pool.api';
@@ -48,7 +48,7 @@ const auth = useAuthStore();
 
 /**
  * 新增 / 编辑候选人抽屉（需求 §5.2）。
- * 手机号查重：blur 即查，命中给出「打开已有记录」并阻止提交；
+ * 手机号查重：blur 即查，命中给出「查看已有档案」并阻止提交；
  * 新建时简历文件先排队，候选人创建成功后再逐个绑定。
  */
 
@@ -61,6 +61,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:modelValue': [value: boolean];
   saved: [candidateId: string];
+  created: [candidate: { id: string; name: string }];
   'open-existing': [candidateId: string];
 }>();
 
@@ -79,6 +80,7 @@ interface PhoneConflict {
 }
 
 const formRef = ref<FormInstance>();
+const extraSections = ref<string[]>([]);
 const loading = ref(false);
 const saving = ref(false);
 const conflict = ref<PhoneConflict | null>(null);
@@ -167,7 +169,7 @@ const form = reactive({
   status: 'new' as TalentStatus,
 });
 let savedForm = '';
-let confirmingDiscard = false;
+let leavePrompt: Promise<boolean> | undefined;
 const salaryError = ref('');
 const salaryNeedsReview = ref(false);
 const loadedSalary = reactive({ min: undefined as number | undefined, max: undefined as number | undefined, negotiable: false });
@@ -189,7 +191,13 @@ const editableStatuses = TALENT_STATUSES.filter((status) => status !== 'hired');
 watch(() => [props.modelValue, props.candidateId, auth.user?.id], () => {
   void onOpen();
 }, { immediate: true, flush: 'sync' });
-onBeforeUnmount(invalidateLoad);
+onMounted(() => {
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', beforeUnload);
+});
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') window.removeEventListener('beforeunload', beforeUnload);
+  invalidateLoad();
+});
 
 watch(() => form.salaryNegotiable, (negotiable) => {
   if (negotiable) {
@@ -206,6 +214,10 @@ watch(() => [resumeTask.value, formReady.value && !parsePreparing.value] as cons
   if (!task || !ready) return;
   if (!resumeSourceFile.value && !recoveringResumeFile.value && !fileError.value) void recoverResumeFile();
   if (task.status === 'succeeded' && !resumeRecovered.value && appliedTaskId !== task.id) applyParsedResult();
+});
+
+watch([emailError, educationError, ownerFieldError, salaryError, birthError, reportedAgeError], (errors) => {
+  if (errors.some(Boolean)) extraSections.value = ['details'];
 });
 
 function invalidateLoad() {
@@ -235,6 +247,7 @@ async function onOpen() {
   const generation = loadGeneration;
   const candidateId = props.candidateId;
   resetForm();
+  extraSections.value = candidateId ? ['details'] : [];
   savedForm = JSON.stringify(form);
   conflict.value = null;
   pendingFiles.value = [];
@@ -350,7 +363,7 @@ async function removeSavedFile(file: TalentResumeFile) {
   finally { if (isCurrentLoad(generation, targetId)) removingFileId.value = ''; }
 }
 
-/** 手机号失焦查重（需求 §5.2：命中显示姓名+状态，可打开已有记录）。 */
+/** 手机号失焦查重（需求 §5.2：命中显示姓名+状态，可查看已有档案）。 */
 async function checkPhoneDuplicate() {
   conflict.value = null;
   const generation = loadGeneration;
@@ -373,27 +386,36 @@ async function checkPhoneDuplicate() {
   }
 }
 
-async function beforeClose(done: () => void) {
-  if (saving.value || pendingUploading.value || confirmingDiscard) return;
-  if (JSON.stringify(form) === savedForm && pendingFiles.value.length === 0) {
-    done();
-    return;
-  }
-  const generation = loadGeneration, candidateId = props.candidateId;
-  confirmingDiscard = true;
-  try {
-    await ElMessageBox.confirm('当前资料或待传文件尚未保存，是否放弃修改？', '放弃未保存修改？', {
-      confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning', closeOnClickModal: false,
-    });
-    if (isCurrentLoad(generation, candidateId)) done();
-  } catch { /* 继续编辑。 */ }
-  finally { confirmingDiscard = false; }
+function hasUnsavedInput() {
+  return JSON.stringify(form) !== savedForm || pendingFiles.value.length > 0;
 }
-
+function writeInProgress() {
+  return saving.value || pendingUploading.value || Boolean(removingFileId.value);
+}
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (props.modelValue && (writeInProgress() || hasUnsavedInput())) {
+    event.preventDefault();
+    event.returnValue = '';
+  }
+}
 async function prepareToLeave(): Promise<boolean> {
-  let allowed = false;
-  await beforeClose(() => { allowed = true; });
-  return allowed;
+  if (!props.modelValue) return true;
+  if (writeInProgress()) {
+    ElMessage.info('正在保存，请完成后再操作。');
+    return false;
+  }
+  if (!hasUnsavedInput()) return true;
+  if (leavePrompt) return leavePrompt;
+  const generation = loadGeneration, candidateId = props.candidateId;
+  leavePrompt = ElMessageBox.confirm('当前资料或待传文件尚未保存，是否放弃修改？', '放弃未保存修改？', {
+    confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning', closeOnClickModal: false,
+  }).then(() => isCurrentLoad(generation, candidateId) && !writeInProgress())
+    .catch(() => false)
+    .finally(() => { leavePrompt = undefined; });
+  return leavePrompt;
+}
+async function beforeClose(done: () => void) {
+  if (await prepareToLeave()) done();
 }
 defineExpose({ prepareToLeave });
 
@@ -566,6 +588,7 @@ function applyParsedResult() {
         ...(field === 'birthMonth' ? { requiredBirthYear: Number(result.fields.birthYear) } : {}) });
     }
   }
+  if (Object.keys(result.fields).some(field => field !== 'name' && field !== 'phone')) extraSections.value = ['details'];
   appliedTaskId = task.id;
   parseReview.value = result.reviewItems;
   parseSummary.value = applied ? `已填入 ${applied} 项，请核对后提交` : '解析完成，请核对资料';
@@ -689,7 +712,6 @@ async function submit() {
   saveError.value = '';
   educationError.value = ''; ownerFieldError.value = ''; emailError.value = '';
   let savedCandidateId = '';
-  const editing = isEdit.value;
   try {
     const body = {
       name: form.name.trim(),
@@ -761,9 +783,11 @@ async function submit() {
       return;
     }
     if (!isCurrentLoad(generation, targetId)) return;
-    ElMessage.success(editing ? '已保存修改' : '已加入人才库');
+    const candidateName = form.name.trim();
+    if (targetId) ElMessage.success('已保存修改');
     emit('saved', candidateId);
     visible.value = false;
+    if (!targetId) emit('created', { id: candidateId, name: candidateName });
   } catch (error) {
     if (isCurrentLoad(generation, targetId)) {
       const message = captureConflict(error);
@@ -783,7 +807,7 @@ async function submit() {
 </script>
 
 <template>
-  <BusinessDetailDrawer v-model="visible" :title="isEdit ? '编辑人才' : '新增人才'"
+  <BusinessDetailDrawer v-model="visible" :title="isEdit ? '编辑人才' : '人才建档'"
     :loading="loading" :saving="saving || pendingUploading" :before-close="beforeClose" variant="standard" class="talent-form-drawer">
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false" show-icon>
       <el-button link type="primary" @click="onOpen">重新加载</el-button>
@@ -794,70 +818,6 @@ async function submit() {
     <el-form v-if="formReady" ref="formRef" :model="form" :rules="rules" label-position="top" class="talent-form"
       :disabled="!formReady || saving || pendingUploading"
       @submit.prevent="submit">
-      <h4 class="talent-form__group-title">简历文件</h4>
-      <div v-for="file in editFiles" :key="file.id" class="talent-form__saved-file">
-        <TalentFileList v-if="effectiveCandidateId && formReady" :candidate-id="effectiveCandidateId" :files="[file]" />
-        <el-tooltip content="移除简历文件"><el-button :icon="Delete" :aria-label="`移除简历 ${file.fileName}`" :disabled="fileBusy" :loading="removingFileId === file.id" size="small" type="danger" plain @click="removeSavedFile(file)" /></el-tooltip>
-      </div>
-      <div v-if="fileError" role="alert" class="talent-form__error">{{ fileError }}</div>
-      <template v-if="editFiles.length + pendingFiles.length < TALENT_MAX_FILES || pendingFiles.length">
-        <div v-for="file in pendingFiles" :key="file.name + file.size" class="talent-form__pending">
-          <el-icon><component :is="isImageFile(file) ? 'Picture' : 'Document'" /></el-icon>
-          <span class="talent-form__pending-name">{{ file.name }}</span>
-          <span class="talent-form__pending-meta">{{ pendingFileKind(file) }} · {{ formatTalentFileSize(file.size) }}</span>
-          <el-button v-if="resumeEnabled" link type="primary" :disabled="parsing || fileBusy || resumeChecking" @click="parseResume(file)">解析</el-button>
-          <el-button link type="danger" :disabled="fileBusy || parsing || (Boolean(resumeTask) && file === resumeSourceFile)" @click="removePending(file)">移除</el-button>
-        </div>
-        <div class="talent-form__upload-row">
-          <input id="talent-form-file-input" type="file" class="talent-form__hidden-input" multiple :disabled="fileBusy"
-            accept=".pdf,.doc,.docx,image/*" @change="onPendingPick" />
-          <input id="talent-form-camera-input" type="file" class="talent-form__hidden-input" accept="image/*" :disabled="fileBusy"
-            capture="environment" @change="onPendingPick" />
-          <label for="talent-form-file-input" class="el-button el-button--default talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
-            <el-icon><Plus /></el-icon><span>添加文件</span>
-          </label>
-          <label for="talent-form-camera-input" class="el-button el-button--primary talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
-            <el-icon><Camera /></el-icon><span>拍照上传</span>
-          </label>
-          <span class="talent-form__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤10MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，由 DeepSeek 解析</template></span>
-        </div>
-      </template>
-      <div v-if="resumeTask" class="talent-form__resume-task" data-testid="resume-task">
-        <div role="status" class="talent-form__task-status">
-          <strong>{{ resumeStage }}</strong><span v-if="resumeTask.status === 'processing' || resumeActing">已用 {{ resumeElapsed }} 秒 / 最长 150 秒</span>
-        </div>
-        <div class="talent-form__task-file">{{ resumeTask.fileName }}</div>
-        <div class="talent-form__hint">临时文件及结果保留 30 分钟，至 {{ new Date(resumeTask.expiresAt).toLocaleTimeString() }}</div>
-        <div v-if="resumeTask.message" class="talent-form__hint">{{ resumeTask.message }}</div>
-        <div v-if="recoveringResumeFile" role="status" class="talent-form__hint">正在恢复原简历文件</div>
-        <div class="talent-form__task-actions">
-          <el-button v-if="resumeTask.status === 'succeeded' && resumeTask.result" size="small" type="primary"
-            :disabled="!formReady || saving || pendingUploading" @click="applyParsedResult">填入解析结果</el-button>
-          <el-button v-if="resumeTask.status === 'failed' || resumeTask.status === 'timed_out'" size="small" :icon="Refresh"
-            :disabled="!resumeEnabled || fileBusy || parsing || resumeChecking" @click="retryResumeTask">重新解析</el-button>
-          <el-button v-if="!resumeSourceFile" size="small" :loading="recoveringResumeFile" :disabled="!formReady || saving || pendingUploading"
-            @click="recoverResumeFile">重试恢复原文件</el-button>
-          <el-button size="small" :icon="Delete" :disabled="fileBusy || resumeActing" @click="clearResumeTask">清除解析任务</el-button>
-        </div>
-      </div>
-      <div v-if="parsePreparing || (resumeActing && !resumeTask)" role="status" class="talent-form__hint">正在提交简历解析任务</div>
-      <div v-if="resumeChecking && !resumeTask" role="status" class="talent-form__hint">正在读取已有解析任务</div>
-      <div v-if="resumeConfigurationMissing" role="status" class="talent-form__hint">简历解析未启用或凭据未就绪，可手工填写。<ConfigurationLink setting="ai-resume" /></div>
-      <div v-if="resumeConnectionError" role="alert" class="talent-form__error">
-        {{ resumeConnectionError }}
-        <el-button link type="primary" :icon="Refresh" :disabled="resumeChecking || resumeActing || !formReady"
-          @click="resumeSession.refresh">重新连接</el-button>
-      </div>
-      <div v-if="parseError" role="alert" class="talent-form__error">{{ parseError }}</div>
-      <div v-if="parseSummary" role="status" class="talent-form__hint">{{ parseSummary }}</div>
-      <div v-if="parseConflicts.length" class="talent-form__parse-conflicts">
-        <div v-for="item in parseConflicts" :key="item.field">
-          <el-checkbox v-model="item.selected">{{ item.label }}：{{ item.field === 'gender' ? TALENT_GENDER_LABELS[item.value as TalentGender] : item.value }}</el-checkbox>
-        </div>
-        <el-button size="small" :disabled="!parseConflicts.some(item => item.selected)" @click="applySelectedParsedFields">替换所选字段</el-button>
-      </div>
-      <div v-for="(item, index) in parseReview" :key="index" class="talent-form__hint">{{ resumeLabels[item.field as ResumeField] || item.field }}：{{ item.reason }}</div>
-
       <h4 class="talent-form__group-title">基本信息</h4>
       <el-form-item label="姓名" prop="name">
         <el-input v-model="form.name" placeholder="候选人姓名" maxlength="30" />
@@ -868,112 +828,183 @@ async function submit() {
           <span class="talent-form__conflict-text">
             该手机号已在库：{{ conflict.existingName }}<template v-if="conflict.statusLabel">（{{ conflict.statusLabel }}）</template>
           </span>
-          <el-button link type="primary" @click="openExisting">打开已有记录</el-button>
+          <el-button link type="primary" @click="openExisting">查看已有档案</el-button>
         </div>
-      </el-form-item>
-      <el-form-item label="邮箱" prop="email" :error="emailError">
-        <el-input v-model="form.email" placeholder="选填" maxlength="100" />
-      </el-form-item>
-      <el-form-item label="性别">
-        <el-radio-group v-model="form.gender">
-          <el-radio-button v-for="g in TALENT_GENDERS" :key="g" :value="g">{{ TALENT_GENDER_LABELS[g] }}</el-radio-button>
-        </el-radio-group>
-      </el-form-item>
-      <el-form-item label="出生年份" :error="birthError">
-        <el-input-number v-model="form.birthYear" :min="1900" :max="new Date().getFullYear()" :controls="false"
-          placeholder="选填" class="talent-form__year" />
-      </el-form-item>
-      <el-form-item label="出生月份">
-        <el-select v-model="form.birthMonth" clearable placeholder="未知" class="talent-form__year">
-          <el-option v-for="month in 12" :key="month" :label="`${month} 月`" :value="month" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="简历注明年龄" :error="reportedAgeError">
-        <el-input-number v-model="form.reportedAge" :min="0" :max="150" :controls="false"
-          placeholder="岁（选填）" class="talent-form__year" />
-        <span v-if="reportedAgeRecordedAt && form.reportedAge === recordedAge" class="talent-form__hint">
-          记录于 {{ new Date(reportedAgeRecordedAt).toLocaleDateString('zh-CN') }}，非当前实龄
-        </span>
-      </el-form-item>
-      <el-form-item label="当前公司">
-        <el-input v-model="form.currentCompany" placeholder="选填" maxlength="50" />
-      </el-form-item>
-      <el-form-item label="当前职位">
-        <el-input v-model="form.currentPosition" placeholder="选填" maxlength="50" />
-      </el-form-item>
-      <el-form-item label="工作年限">
-        <el-input-number v-model="form.yearsOfExperience" :min="0" :max="60" :controls="false" placeholder="年"
-          class="talent-form__year" />
-      </el-form-item>
-
-      <h4 class="talent-form__group-title">求职意向</h4>
-      <el-form-item label="意向岗位">
-        <el-input v-model="form.appliedPosition" placeholder="选填" maxlength="50" />
-      </el-form-item>
-      <el-form-item label="期望城市">
-        <el-input v-model="form.expectCity" placeholder="选填" maxlength="30" />
-      </el-form-item>
-      <el-form-item label="期望薪资（元/月）" :error="salaryError">
-        <div class="talent-form__salary">
-          <el-input-number v-model="form.expectSalaryMin" :controls="false" placeholder="最低"
-            :disabled="form.salaryNegotiable" @change="form.salaryNegotiable = false" />
-          <span class="talent-form__salary-sep">–</span>
-          <el-input-number v-model="form.expectSalaryMax" :controls="false" placeholder="最高"
-            :disabled="form.salaryNegotiable" @change="form.salaryNegotiable = false" />
-          <el-checkbox v-model="form.salaryNegotiable">面议</el-checkbox>
-        </div>
-        <span v-if="salaryNeedsReview && !salaryChanged" class="talent-form__salary-review">历史薪资待核对，原值保留；核实后重新填写。</span>
-      </el-form-item>
-      <el-form-item label="学历" :error="educationError">
-        <PersonnelReferenceSelect v-model="form.education" v-model:reference-id="form.educationReferenceDataId" kind="education" />
-      </el-form-item>
-      <el-form-item label="院校">
-        <el-input v-model="form.school" placeholder="选填" maxlength="50" />
-      </el-form-item>
-      <el-form-item label="专业">
-        <el-input v-model="form.major" placeholder="选填" maxlength="50" />
       </el-form-item>
       <el-form-item label="来源" prop="sourceChannel">
         <el-select v-model="form.sourceChannel" data-testid="talent-form-source" placeholder="请选择来源" class="talent-form__full">
           <el-option v-for="s in TALENT_SOURCE_CHANNELS" :key="s" :label="TALENT_SOURCE_LABELS[s]" :value="s" />
         </el-select>
       </el-form-item>
-      <el-form-item label="人才负责人" :error="ownerFieldError || ownerError">
-        <el-select v-model="form.ownerId" filterable remote :remote-method="loadOwners" :loading="ownersLoading" class="talent-form__full">
-          <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
-        </el-select>
-        <el-button v-if="ownerError" link @click="loadOwners()">重试</el-button>
-      </el-form-item>
-      <el-form-item label="标签（最多 5 个）">
-        <el-select v-model="form.tags" multiple :multiple-limit="5" collapse-tags clearable placeholder="选填"
-          class="talent-form__full">
-          <el-option v-for="t in TALENT_TAGS" :key="t" :label="TALENT_TAG_LABELS[t]" :value="t" />
-        </el-select>
-      </el-form-item>
-      <el-form-item v-if="isEdit && form.status !== 'hired'" label="人才库状态">
-        <el-select v-model="form.status" data-testid="talent-form-status" class="talent-form__full">
-          <el-option v-for="s in editableStatuses" :key="s" :label="TALENT_STATUS_LABELS[s]" :value="s" />
-        </el-select>
-      </el-form-item>
-      <el-form-item v-else-if="isEdit" label="人才库状态"><span>已入职</span></el-form-item>
+      <details class="talent-form__attachments" :open="editFiles.length > 0 || pendingFiles.length > 0 || !!resumeTask">
+        <summary>简历附件</summary>
+        <div v-for="file in editFiles" :key="file.id" class="talent-form__saved-file">
+          <TalentFileList v-if="effectiveCandidateId && formReady" :candidate-id="effectiveCandidateId" :files="[file]" />
+          <el-tooltip content="移除简历文件"><el-button :icon="Delete" :aria-label="`移除简历 ${file.fileName}`" :disabled="fileBusy" :loading="removingFileId === file.id" size="small" type="danger" plain @click="removeSavedFile(file)" /></el-tooltip>
+        </div>
+        <div v-if="fileError" role="alert" class="talent-form__error">{{ fileError }}</div>
+        <template v-if="editFiles.length + pendingFiles.length < TALENT_MAX_FILES || pendingFiles.length">
+          <div v-for="file in pendingFiles" :key="file.name + file.size" class="talent-form__pending">
+            <el-icon><component :is="isImageFile(file) ? 'Picture' : 'Document'" /></el-icon>
+            <span class="talent-form__pending-name">{{ file.name }}</span>
+            <span class="talent-form__pending-meta">{{ pendingFileKind(file) }} · {{ formatTalentFileSize(file.size) }}</span>
+            <el-button v-if="resumeEnabled" link type="primary" :disabled="parsing || fileBusy || resumeChecking" @click="parseResume(file)">解析</el-button>
+            <el-button link type="danger" :disabled="fileBusy || parsing || (Boolean(resumeTask) && file === resumeSourceFile)" @click="removePending(file)">移除</el-button>
+          </div>
+          <div class="talent-form__upload-row">
+            <input id="talent-form-file-input" type="file" class="talent-form__hidden-input" multiple :disabled="fileBusy"
+              accept=".pdf,.doc,.docx,image/*" @change="onPendingPick" />
+            <input id="talent-form-camera-input" type="file" class="talent-form__hidden-input" accept="image/*" :disabled="fileBusy"
+              capture="environment" @change="onPendingPick" />
+            <label for="talent-form-file-input" class="el-button el-button--default talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
+              <el-icon><Plus /></el-icon><span>添加文件</span>
+            </label>
+            <label for="talent-form-camera-input" class="el-button el-button--primary talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
+              <el-icon><Camera /></el-icon><span>拍照上传</span>
+            </label>
+            <span class="talent-form__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤10MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，由 DeepSeek 解析</template></span>
+          </div>
+        </template>
+        <div v-if="resumeTask" class="talent-form__resume-task" data-testid="resume-task">
+          <div role="status" class="talent-form__task-status">
+            <strong>{{ resumeStage }}</strong><span v-if="resumeTask.status === 'processing' || resumeActing">已用 {{ resumeElapsed }} 秒 / 最长 150 秒</span>
+          </div>
+          <div class="talent-form__task-file">{{ resumeTask.fileName }}</div>
+          <div class="talent-form__hint">临时文件及结果保留 30 分钟，至 {{ new Date(resumeTask.expiresAt).toLocaleTimeString() }}</div>
+          <div v-if="resumeTask.message" class="talent-form__hint">{{ resumeTask.message }}</div>
+          <div v-if="recoveringResumeFile" role="status" class="talent-form__hint">正在恢复原简历文件</div>
+          <div class="talent-form__task-actions">
+            <el-button v-if="resumeTask.status === 'succeeded' && resumeTask.result" size="small" type="primary"
+              :disabled="!formReady || saving || pendingUploading" @click="applyParsedResult">填入解析结果</el-button>
+            <el-button v-if="resumeTask.status === 'failed' || resumeTask.status === 'timed_out'" size="small" :icon="Refresh"
+              :disabled="!resumeEnabled || fileBusy || parsing || resumeChecking" @click="retryResumeTask">重新解析</el-button>
+            <el-button v-if="!resumeSourceFile" size="small" :loading="recoveringResumeFile" :disabled="!formReady || saving || pendingUploading"
+              @click="recoverResumeFile">重试恢复原文件</el-button>
+            <el-button size="small" :icon="Delete" :disabled="fileBusy || resumeActing" @click="clearResumeTask">清除解析任务</el-button>
+          </div>
+        </div>
+        <div v-if="parsePreparing || (resumeActing && !resumeTask)" role="status" class="talent-form__hint">正在提交简历解析任务</div>
+        <div v-if="resumeChecking && !resumeTask" role="status" class="talent-form__hint">正在读取已有解析任务</div>
+        <div v-if="resumeConfigurationMissing" role="status" class="talent-form__hint">简历解析未启用或凭据未就绪，可手工填写。<ConfigurationLink setting="ai-resume" /></div>
+        <div v-if="resumeConnectionError" role="alert" class="talent-form__error">
+          {{ resumeConnectionError }}
+          <el-button link type="primary" :icon="Refresh" :disabled="resumeChecking || resumeActing || !formReady"
+            @click="resumeSession.refresh">重新连接</el-button>
+        </div>
+        <div v-if="parseError" role="alert" class="talent-form__error">{{ parseError }}</div>
+        <div v-if="parseSummary" role="status" class="talent-form__hint">{{ parseSummary }}</div>
+        <div v-if="parseConflicts.length" class="talent-form__parse-conflicts">
+          <div v-for="item in parseConflicts" :key="item.field">
+            <el-checkbox v-model="item.selected">{{ item.label }}：{{ item.field === 'gender' ? TALENT_GENDER_LABELS[item.value as TalentGender] : item.value }}</el-checkbox>
+          </div>
+          <el-button size="small" :disabled="!parseConflicts.some(item => item.selected)" @click="applySelectedParsedFields">替换所选字段</el-button>
+        </div>
+        <div v-for="(item, index) in parseReview" :key="index" class="talent-form__hint">{{ resumeLabels[item.field as ResumeField] || item.field }}：{{ item.reason }}</div>
+      </details>
 
-      <h4 class="talent-form__group-title">备注</h4>
-      <el-form-item label="备注">
-        <el-input v-model="form.note" type="textarea" :rows="3" maxlength="500" show-word-limit
-          placeholder="选填，如沟通要点、淘汰原因建议写在这里" />
-      </el-form-item>
+      <el-collapse v-model="extraSections">
+        <el-collapse-item title="补充资料" name="details">
+          <el-form-item label="邮箱" prop="email" :error="emailError">
+            <el-input v-model="form.email" placeholder="选填" maxlength="100" />
+          </el-form-item>
+          <el-form-item label="性别">
+            <el-radio-group v-model="form.gender">
+              <el-radio-button v-for="g in TALENT_GENDERS" :key="g" :value="g">{{ TALENT_GENDER_LABELS[g] }}</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="出生年份" :error="birthError">
+            <el-input-number v-model="form.birthYear" :min="1900" :max="new Date().getFullYear()" :controls="false"
+              placeholder="选填" class="talent-form__year" />
+          </el-form-item>
+          <el-form-item label="出生月份">
+            <el-select v-model="form.birthMonth" clearable placeholder="未知" class="talent-form__year">
+              <el-option v-for="month in 12" :key="month" :label="`${month} 月`" :value="month" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="简历注明年龄" :error="reportedAgeError">
+            <el-input-number v-model="form.reportedAge" :min="0" :max="150" :controls="false"
+              placeholder="岁（选填）" class="talent-form__year" />
+            <span v-if="reportedAgeRecordedAt && form.reportedAge === recordedAge" class="talent-form__hint">
+              记录于 {{ new Date(reportedAgeRecordedAt).toLocaleDateString('zh-CN') }}，非当前实龄
+            </span>
+          </el-form-item>
+          <el-form-item label="当前公司">
+            <el-input v-model="form.currentCompany" placeholder="选填" maxlength="50" />
+          </el-form-item>
+          <el-form-item label="当前职位">
+            <el-input v-model="form.currentPosition" placeholder="选填" maxlength="50" />
+          </el-form-item>
+          <el-form-item label="工作年限">
+            <el-input-number v-model="form.yearsOfExperience" :min="0" :max="60" :controls="false" placeholder="年"
+              class="talent-form__year" />
+          </el-form-item>
+
+          <h4 class="talent-form__group-title">求职意向</h4>
+          <el-form-item label="意向岗位">
+            <el-input v-model="form.appliedPosition" placeholder="选填" maxlength="50" />
+          </el-form-item>
+          <el-form-item label="期望城市">
+            <el-input v-model="form.expectCity" placeholder="选填" maxlength="30" />
+          </el-form-item>
+          <el-form-item label="期望薪资（元/月）" :error="salaryError">
+            <div class="talent-form__salary">
+              <el-input-number v-model="form.expectSalaryMin" :controls="false" placeholder="最低"
+                :disabled="form.salaryNegotiable" @change="form.salaryNegotiable = false" />
+              <span class="talent-form__salary-sep">–</span>
+              <el-input-number v-model="form.expectSalaryMax" :controls="false" placeholder="最高"
+                :disabled="form.salaryNegotiable" @change="form.salaryNegotiable = false" />
+              <el-checkbox v-model="form.salaryNegotiable">面议</el-checkbox>
+            </div>
+            <span v-if="salaryNeedsReview && !salaryChanged" class="talent-form__salary-review">历史薪资待核对，原值保留；核实后重新填写。</span>
+          </el-form-item>
+          <el-form-item label="学历" :error="educationError">
+            <PersonnelReferenceSelect v-model="form.education" v-model:reference-id="form.educationReferenceDataId" kind="education" />
+          </el-form-item>
+          <el-form-item label="院校">
+            <el-input v-model="form.school" placeholder="选填" maxlength="50" />
+          </el-form-item>
+          <el-form-item label="专业">
+            <el-input v-model="form.major" placeholder="选填" maxlength="50" />
+          </el-form-item>
+          <el-form-item label="人才负责人" :error="ownerFieldError || ownerError">
+            <el-select v-model="form.ownerId" filterable remote :remote-method="loadOwners" :loading="ownersLoading" class="talent-form__full">
+              <el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="owner.name" />
+            </el-select>
+            <el-button v-if="ownerError" link @click="loadOwners()">重试</el-button>
+          </el-form-item>
+          <el-form-item label="标签（最多 5 个）">
+            <el-select v-model="form.tags" multiple :multiple-limit="5" collapse-tags clearable placeholder="选填"
+              class="talent-form__full">
+              <el-option v-for="t in TALENT_TAGS" :key="t" :label="TALENT_TAG_LABELS[t]" :value="t" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="isEdit && form.status !== 'hired'" label="人才库状态">
+            <el-select v-model="form.status" data-testid="talent-form-status" class="talent-form__full">
+              <el-option v-for="s in editableStatuses" :key="s" :label="TALENT_STATUS_LABELS[s]" :value="s" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-else-if="isEdit" label="人才库状态"><span>已入职</span></el-form-item>
+
+          <el-form-item label="备注">
+            <el-input v-model="form.note" type="textarea" :rows="3" maxlength="500" show-word-limit
+              placeholder="人才资料补充（选填）" />
+          </el-form-item>
+        </el-collapse-item>
+      </el-collapse>
     </el-form>
     <div v-if="saveError" role="alert" class="talent-form__error">{{ saveError }}</div>
     <template #footer>
       <el-button :disabled="saving || pendingUploading" @click="beforeClose(() => { visible = false; })">取消</el-button>
       <el-button type="primary" :loading="saving || pendingUploading" :disabled="saveDisabled" @click="submit">
-        {{ isEdit ? '保存修改' : '加入人才库' }}
+        {{ isEdit ? '保存修改' : '存入人才库' }}
       </el-button>
     </template>
   </BusinessDetailDrawer>
 </template>
 
 <style scoped>
+.talent-form__attachments { margin-bottom: 12px; }
+.talent-form__attachments summary { cursor: pointer; padding: 10px 0; font-size: 14px; }
 .talent-form__group-title {
   margin: 18px 0 4px;
   font-size: 14px;

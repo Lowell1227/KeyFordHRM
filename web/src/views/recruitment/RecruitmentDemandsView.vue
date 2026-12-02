@@ -21,7 +21,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { useTalentPermissions } from '../talent/useTalentPermissions';
 import { useRecruitmentLeaveGuard } from '../talent/useRecruitmentLeaveGuard';
 import type { RecruitmentDemandDirectories, RecruitmentDemandLocalAction, RecruitmentDemandLocalCreate, RecruitmentDemandSourceState, RecruitmentDemandStatus, RecruitmentDemandTrackingState, RecruitmentDemandView } from '@/types/recruitment-demand.types';
-import { DEMAND_SOURCE_LABELS, DEMAND_TRACKING_LABELS, LOCAL_DEMAND_ACTION_LABELS, demandDepartmentLabel, demandDetailIssues, demandErrorMessage, demandEventLabel, demandHeadcountLabel, demandNextStep, demandOriginLabel, demandPositionLabel, demandReference, demandStateLabel, demandTrackingLabel, isLocalDemand, safeDemandSourceLink } from './demand-presentation';
+import { DEMAND_SOURCE_LABELS, DEMAND_TRACKING_LABELS, LOCAL_DEMAND_ACTION_LABELS, demandDepartmentLabel, demandDetailIssues, demandErrorMessage, demandEventLabel, demandHeadcountLabel, demandNextStep, demandOriginLabel, demandPositionLabel, demandReference, demandReviewersLabel, demandStateLabel, demandTrackingLabel, isLocalDemand, safeDemandSourceLink } from './demand-presentation';
 import { formatDate } from '@/utils/date';
 
 const route = useRoute(), router = useRouter();
@@ -57,9 +57,33 @@ const mapping = reactive({ deptId: '', positionId: '', approvedHeadcount: undefi
 const mappingErrors = reactive({ deptId: '', positionId: '', approvedHeadcount: '', reason: '' });
 const localOpen = ref(false), localMode = ref<'create' | 'edit'>('create');
 const localForm = reactive({ deptId: '', positionId: '', headcount: undefined as number | undefined, reason: '' });
+const localBaseline = ref('');
+function localFormSnapshot() {
+  const { deptId, positionId, headcount, reason } = localForm;
+  return JSON.stringify({ deptId, positionId, headcount, reason });
+}
+function localDraftFields(row: RecruitmentDemandView) {
+  return { deptId: row.deptId || '', positionId: row.positionId || '', headcount: row.requestedHeadcount ?? undefined, reason: row.requestReason || '' };
+}
 const localErrors = reactive({ deptId: '', positionId: '', headcount: '', reason: '' });
 const localRevision = ref(0), localDemandId = ref(''), localRequest = ref<RecruitmentDemandLocalCreate | null>(null);
 const localConflict = ref(false), localUnknown = ref(false), localError = ref('');
+const reviewedEditRevision = ref<number | null>(null);
+const reviewedEdit = computed(() => localOpen.value && localMode.value === 'edit' && localConflict.value && current.value?.id === localDemandId.value && current.value.revision === reviewedEditRevision.value ? current.value : null);
+const formReviewers = computed(() => localMode.value === 'create' ? directories.value.reviewers : current.value?.reviewers);
+const formSubmitAction = computed<'submit' | 'submit_approve' | null>(() => {
+  if (localMode.value === 'edit') {
+    const actions = current.value?.allowedActions || [];
+    return actions.includes('submit_approve') ? 'submit_approve' : actions.includes('submit') ? 'submit' : null;
+  }
+  const reviewers = formReviewers.value;
+  if (reviewers?.some(reviewer => reviewer.id === auth.user?.id)) return 'submit_approve';
+  return reviewers?.length === 0 ? null : 'submit';
+});
+const formSubmitLabel = computed(() => {
+  if (formSubmitAction.value === 'submit_approve') return '提交并通过';
+  return formReviewers.value?.length ? `提交给${demandReviewersLabel({ reviewers: formReviewers.value })}审核` : '提交审核';
+});
 const localAction = ref<RecruitmentDemandLocalAction | null>(null), localActionReason = ref(''), localActionError = ref(''), localActionBlocked = ref(false);
 const localActionRevision = ref(0), localActionDemandId = ref('');
 const deleting = ref<RecruitmentDemandView | null>(null), deleteReason = ref(''), deleteReasonError = ref(''), deleteError = ref(''), deleteBlocked = ref(false);
@@ -89,7 +113,7 @@ const returnTarget = computed(() => {
     ? { path: '/talents', query: { candidateId, applicationId } } : null;
 });
 const leave = useRecruitmentLeaveGuard({
-  dirty: () => deleting.value !== null || localOpen.value || !!(localRequest.value && localUnknown.value) || localAction.value !== null || mappingOpen.value || (syncOpen.value && !syncIntent.value && !!syncDates.value),
+  dirty: () => deleting.value !== null || (localOpen.value && localFormSnapshot() !== localBaseline.value) || !!(localRequest.value && localUnknown.value) || (localAction.value !== null && !!localActionReason.value) || mappingOpen.value || (syncOpen.value && !syncIntent.value && !!syncDates.value),
   busy: () => saving.value,
   discard: () => { deleting.value = null; ++deletionSession; mappingOpen.value = false; syncOpen.value = false; localOpen.value = false; localAction.value = null; },
 });
@@ -202,8 +226,8 @@ async function reloadDetail() {
   detailLoading.value = true; detailError.value = '';
   try {
     const result = await recruitmentDemandsApi.detail(id);
-    if (token !== detailSession) return;
-    current.value = result; mappingConflict.value = false;
+    if (token !== detailSession || !canRead.value || selectedId.value !== id || result.id !== id) return;
+    current.value = result; mappingConflict.value = false; return result;
   } catch (cause) { if (token === detailSession) detailError.value = demandErrorMessage(cause); }
   finally { if (token === detailSession) detailLoading.value = false; }
 }
@@ -219,7 +243,7 @@ async function loadDirectories() {
   if (!canEdit.value) return;
   const token = detailSession;
   directoryLoading.value = true; directoryError.value = '';
-  try { const result = await recruitmentDemandsApi.directories(); if (token === detailSession) directories.value = result; }
+  try { const result = await recruitmentDemandsApi.directories(localOpen.value ? { includeReviewers: true } : undefined); if (token === detailSession) directories.value = result; }
   catch (cause) { if (token === detailSession) directoryError.value = demandErrorMessage(cause); }
   finally { if (token === detailSession) directoryLoading.value = false; }
 }
@@ -267,7 +291,7 @@ function canLocalAction(action: string) {
   return canRead.value && isLocalDemand(current.value) && !!current.value?.allowedActions?.includes(action);
 }
 function resetLocalForm() {
-  localConflict.value = false; localUnknown.value = false; localError.value = ''; localRequest.value = null;
+  localConflict.value = false; localUnknown.value = false; localError.value = ''; localRequest.value = null; reviewedEditRevision.value = null;
   for (const key of Object.keys(localErrors)) localErrors[key as keyof typeof localErrors] = '';
 }
 async function beginLocalCreate() {
@@ -280,6 +304,7 @@ async function beginLocalCreate() {
   if (!canEdit.value || !canRead.value || saving.value) return;
   ++localSession; localMode.value = 'create'; localDemandId.value = ''; resetLocalForm();
   Object.assign(localForm, { deptId: '', positionId: '', headcount: undefined, reason: '' });
+  localBaseline.value = localFormSnapshot();
   localOpen.value = true; await loadDirectories();
 }
 async function beginLocalEdit() {
@@ -288,11 +313,38 @@ async function beginLocalEdit() {
   if (!canEdit.value || !canLocalAction('edit') || saving.value) return;
   const row = current.value!;
   ++localSession; localMode.value = 'edit'; localDemandId.value = row.id; localRevision.value = row.revision; resetLocalForm();
-  Object.assign(localForm, { deptId: row.deptId || '', positionId: row.positionId || '', headcount: row.requestedHeadcount ?? undefined, reason: row.requestReason || '' });
+  Object.assign(localForm, localDraftFields(row));
+  localBaseline.value = localFormSnapshot();
   localOpen.value = true; await loadDirectories();
 }
 async function closeLocal(done?: () => void) {
   if (await leave.prepareToLeave()) { ++localSession; localOpen.value = false; localAction.value = null; done?.(); }
+}
+async function reviewLocalEdit() {
+  const id = localDemandId.value, session = localSession;
+  if (!id || id !== selectedId.value || !canRead.value || !localOpen.value || localMode.value !== 'edit' || !localConflict.value || saving.value || detailLoading.value) return;
+  reviewedEditRevision.value = null;
+  const latest = await reloadDetail();
+  if (session !== localSession || !localOpen.value || selectedId.value !== id || !canRead.value) return;
+  if (!latest) { localError.value = detailError.value || '暂时无法读取最新需求，请重试。'; return; }
+  reviewedEditRevision.value = latest.revision;
+  const saved = localDraftFields(latest);
+  if (saved.deptId === localForm.deptId && saved.positionId === localForm.positionId && saved.headcount === localForm.headcount && saved.reason === localForm.reason.trim()) {
+    localBaseline.value = localFormSnapshot(); localOpen.value = false; resetLocalForm();
+    resultMessage.value = '已核对，当前需求内容与本次输入一致。'; await loadList();
+  } else {
+    localError.value = latest.deletedAt || !canEdit.value || !canLocalAction('edit') ? '当前需求无法继续修改，可核对最新详情。' : '';
+  }
+}
+function continueLocalEdit() {
+  const row = reviewedEdit.value;
+  if (!row || row.deletedAt || saving.value || detailLoading.value || !canEdit.value || !canLocalAction('edit')) return;
+  const original = JSON.parse(localBaseline.value) as typeof localForm;
+  const latest = localDraftFields(row);
+  const edited = Object.entries(localForm).filter(([key, value]) => key in latest && value !== original[key as keyof typeof localForm]);
+  Object.assign(localForm, latest); localBaseline.value = localFormSnapshot();
+  Object.assign(localForm, Object.fromEntries(edited));
+  localRevision.value = row.revision; resetLocalForm();
 }
 async function applyLocalResult(result: RecruitmentDemandView, message: string, token: number) {
   if (token !== localSession) return;
@@ -303,11 +355,12 @@ async function applyLocalResult(result: RecruitmentDemandView, message: string, 
   } catch { if (token === localSession) detailError.value = '操作已保存，但详情时间线读取失败，请刷新详情。'; }
   if (token === localSession) await loadList();
 }
-async function saveLocal() {
+async function saveLocal(submitAction: 'submit' | 'submit_approve' | null = null) {
   if (!localOpen.value || !canEdit.value || !canRead.value || saving.value || directoryLoading.value || directoryError.value || localConflict.value) return;
+  if (submitAction && (submitAction !== formSubmitAction.value || localUnknown.value)) return;
   const editing = localMode.value === 'edit';
   if (editing && (!canLocalAction('edit') || current.value?.id !== localDemandId.value || current.value?.revision !== localRevision.value)) {
-    localConflict.value = true; localError.value = '需求版本已变化，输入已保留。请核对最新详情后重新打开修改。'; return;
+    localConflict.value = true; localError.value = '需求已变化，请核对最新版本。'; return;
   }
   localErrors.deptId = directories.value.departments.some(row => row.id === localForm.deptId) ? '' : '请选择有效的 HRM 部门';
   localErrors.positionId = directories.value.positions.some(row => row.id === localForm.positionId) ? '' : '请选择有效的 HRM 岗位';
@@ -319,20 +372,40 @@ async function saveLocal() {
   const token = localSession;
   saving.value = true; localError.value = ''; resultMessage.value = '';
   try {
-    const result = editing ? await recruitmentDemandsApi.updateLocal(localDemandId.value, { expectedRevision: localRevision.value, ...fields })
+    const draft = editing ? await recruitmentDemandsApi.updateLocal(localDemandId.value, { expectedRevision: localRevision.value, ...fields })
       : await recruitmentDemandsApi.createLocal({ ...localRequest.value! });
     if (token !== localSession) return;
     localOpen.value = false; localUnknown.value = false; localRequest.value = null;
-    await applyLocalResult(result, editing ? '需求草稿已保存，请核对后提交审核。' : '需求草稿已创建，请核对后提交审核。', token);
+    let result = draft, message = draft.sourceState === 'draft' || draft.sourceState === 'rejected' ? '草稿已保存。' : `需求已恢复 · ${demandStateLabel(draft)}`;
+    let submissionError = '';
+    if (submitAction && draft.allowedActions?.includes(submitAction)) {
+      try {
+        result = await recruitmentDemandsApi.localAction(draft.id, { expectedRevision: draft.revision, action: submitAction });
+        message = submitAction === 'submit_approve' ? '需求已提交并通过。' : '需求已提交审核。';
+      } catch (cause) { submissionError = demandErrorMessage(cause); }
+    } else if (submitAction) {
+      submissionError = '提交条件已变化，请核对当前需求。';
+    }
+    await applyLocalResult(result, submissionError ? '' : message, token);
+    if (token !== localSession || !submissionError) return;
+    if (!detailError.value && (current.value?.sourceState === 'approved' || current.value?.sourceState === 'pending')) {
+      resultMessage.value = `需求已提交 · ${demandStateLabel(current.value)}`;
+    } else {
+      detailError.value = detailError.value ? '草稿已保存，提交结果待核对，请刷新详情。' : `草稿已保存。${submissionError}`;
+    }
   } catch (cause) {
     if (token !== localSession) return;
     const status = (cause as { response?: { status?: number } }).response?.status;
     localConflict.value = status === 409;
     localUnknown.value = !status || status >= 500;
-    localError.value = localUnknown.value ? editing ? '暂不能确认保存结果，输入已保留。请刷新详情核对后再办理。' : '暂不能确认草稿保存结果。本次内容和请求编号已保留，请核对本次保存结果，不要另建重复需求。' : demandErrorMessage(cause);
-    if (editing && localUnknown.value) localConflict.value = true;
+    localError.value = localUnknown.value ? editing ? '保存结果待核对，本次输入已保留。' : '暂不能确认草稿保存结果。本次内容和请求编号已保留，请核对本次保存结果，不要另建重复需求。' : demandErrorMessage(cause);
+    if (editing && (localUnknown.value || status === 403 || status === 404)) localConflict.value = true;
     if (!editing && !localUnknown.value && status !== 409) localRequest.value = null;
   } finally { if (token === localSession) saving.value = false; }
+}
+function receiveResume(row: RecruitmentDemandView) {
+  if (canEdit.value && row.usable && !row.deletedAt)
+    void router.push({ path: '/recruitment/intakes', query: { demandId: row.id, action: 'receive' } });
 }
 async function beginLocalAction(action: RecruitmentDemandLocalAction) {
   if (localRequest.value && localUnknown.value) { await beginLocalCreate(); return; }
@@ -498,7 +571,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         <el-table-column label="审核状态" width="110"><template #default="{ row }"><el-tag :type="!row.deletedAt && row.sourceState === 'approved' ? 'success' : 'info'" size="small">{{ demandStateLabel(row as RecruitmentDemandView) }}</el-tag></template></el-table-column>
         <el-table-column label="招聘进度" width="110"><template #default="{ row }">{{ demandTrackingLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="下一步" min-width="170"><template #default="{ row }">{{ demandNextStep(row as RecruitmentDemandView) }}</template></el-table-column>
-        <el-table-column label="操作" width="140" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDetail(row as RecruitmentDemandView)">查看</el-button><el-button v-if="canDeleteDemand(row as RecruitmentDemandView)" link type="danger" :disabled="saving" @click="beginDelete(row as RecruitmentDemandView)">删除</el-button></template></el-table-column>
+        <el-table-column label="操作" width="164" fixed="right"><template #default="{ row }"><el-button v-if="canEdit && row.usable && !row.deletedAt" link type="primary" @click="receiveResume(row as RecruitmentDemandView)">收简历</el-button><el-button link :type="row.allowedActions?.includes('approve') ? 'primary' : 'default'" @click="openDetail(row as RecruitmentDemandView)">{{ row.allowedActions?.includes('approve') ? '审核' : '查看' }}</el-button><el-button v-if="canDeleteDemand(row as RecruitmentDemandView)" link type="danger" :disabled="saving" @click="beginDelete(row as RecruitmentDemandView)">删除</el-button></template></el-table-column>
       </el-table>
     </template>
     <template #mobile-list>
@@ -509,7 +582,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
           <template #status><el-tag :type="row.deletedAt ? 'info' : undefined" size="small">{{ demandStateLabel(row) }}</el-tag></template>
           <p class="muted">{{ demandOriginLabel(row) }}</p>
           <dl><dt>部门</dt><dd>{{ demandDepartmentLabel(row) }}</dd><dt>招聘人数</dt><dd>{{ demandHeadcountLabel(row) }}</dd><template v-if="row.sourceState === 'approved'"><dt>剩余名额</dt><dd>{{ describeDemandSeats(row).remaining }}</dd><dt>招聘进度</dt><dd>{{ demandTrackingLabel(row) }}</dd></template><dt>下一步</dt><dd>{{ demandNextStep(row) }}</dd></dl>
-          <template #actions><el-button link type="primary" @click="openDetail(row)">查看需求</el-button><el-button v-if="canDeleteDemand(row)" link type="danger" :disabled="saving" @click="beginDelete(row)">删除</el-button></template>
+          <template #actions><el-button v-if="canEdit && row.usable && !row.deletedAt" link type="primary" @click="receiveResume(row)">收简历</el-button><el-button link :type="row.allowedActions?.includes('approve') ? 'primary' : 'default'" @click="openDetail(row)">{{ row.allowedActions?.includes('approve') ? '审核' : '查看' }}</el-button><el-button v-if="canDeleteDemand(row)" link type="danger" :disabled="saving" @click="beginDelete(row)">删除</el-button></template>
         </MobileResultCard>
       </div>
     </template>
@@ -554,6 +627,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         <template #footer>
           <el-button :disabled="saving" @click="closeDetail()">关闭</el-button>
           <el-button v-if="current && canDeleteDemand(current)" type="danger" plain :disabled="saving || detailLoading" @click="beginDelete(current)">删除</el-button>
+          <el-button v-if="canEdit && current?.usable && !current.deletedAt && !mappingOpen" type="primary" :disabled="saving || detailLoading" @click="receiveResume(current)">收简历</el-button>
           <el-button v-if="canEdit && canLocalAction('edit')" :disabled="saving || detailLoading" @click="beginLocalEdit">修改需求</el-button>
           <template v-for="action in (['submit', 'submit_approve', 'approve', 'return', 'withdraw'] as const)" :key="action"><el-button v-if="canLocalAction(action)" :type="['approve', 'submit', 'submit_approve'].includes(action) ? 'primary' : 'default'" :disabled="saving || detailLoading" @click="beginLocalAction(action)">{{ LOCAL_DEMAND_ACTION_LABELS[action] }}</el-button></template>
           <el-button v-if="canEdit && current && !current.deletedAt && !isLocalDemand(current) && !mappingOpen" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button><el-button v-if="canEdit && mappingOpen && !current?.deletedAt" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
@@ -567,16 +641,33 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         <template #footer><el-button :disabled="saving" @click="closeDelete()">取消</el-button><el-button type="danger" :loading="saving" :disabled="deleteBlocked || !deleting || !canDeleteDemand(deleting)" @click="submitDelete">删除需求</el-button></template>
       </el-dialog>
       <el-dialog v-model="localOpen" class="local-demand-dialog" :title="localMode === 'create' ? '新建招聘需求' : '修改招聘需求'" width="min(520px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
-        <el-alert v-if="localError" :title="localError" type="error" :closable="false"><el-button v-if="localMode === 'edit'" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留输入</el-button></el-alert>
+        <el-alert v-if="localError" :title="localError" type="error" :closable="false" />
+        <section v-if="reviewedEdit" aria-label="最新需求详情" class="reviewed-demand">
+          <strong>最新需求详情 · {{ demandStateLabel(reviewedEdit) }}</strong>
+          <p>{{ reviewedEdit.departmentName || '部门未指定' }} · {{ reviewedEdit.positionName || '岗位未指定' }} · 申请 {{ reviewedEdit.requestedHeadcount ?? '—' }} 人</p>
+          <p class="event-reason">{{ reviewedEdit.requestReason || '未填写招聘原因' }}</p>
+        </section>
+        <strong v-if="reviewedEdit">本次输入</strong>
         <el-alert v-if="directoryError" :title="directoryError" type="error" :closable="false"><el-button link type="primary" @click="loadDirectories">重试目录</el-button></el-alert>
         <el-skeleton v-if="directoryLoading" :rows="4" animated />
-        <el-form v-else label-position="top" :disabled="saving || localConflict || localUnknown" @submit.prevent="saveLocal">
+        <el-form v-else label-position="top" :disabled="saving || localConflict || localUnknown" @submit.prevent>
           <el-form-item label="申请部门" required :error="localErrors.deptId"><el-select v-model="localForm.deptId" filterable fit-input-width aria-label="申请部门"><el-option v-for="dept in directories.departments" :key="dept.id" :value="dept.id" :label="dept.fullPath || dept.name" /></el-select></el-form-item>
           <el-form-item label="申请岗位" required :error="localErrors.positionId"><el-select v-model="localForm.positionId" filterable fit-input-width aria-label="申请岗位" placeholder="搜索岗位名称"><el-option v-for="job in directories.positions" :key="job.id" :value="job.id" :label="demandPositionLabel(job, directories.positions)" /></el-select></el-form-item>
           <el-form-item label="申请人数" required :error="localErrors.headcount"><el-input-number v-model="localForm.headcount" :min="1" :max="2147483647" :precision="0" aria-label="申请人数" /></el-form-item>
           <el-form-item label="招聘原因" required :error="localErrors.reason"><el-input v-model="localForm.reason" type="textarea" :rows="3" maxlength="1000" show-word-limit aria-label="招聘原因" /></el-form-item>
         </el-form>
-        <template #footer><el-button :disabled="saving" @click="closeLocal()">{{ localUnknown && localMode === 'create' ? '关闭，保留本次' : '取消' }}</el-button><el-button type="primary" :loading="saving" :disabled="!canEdit || localConflict || directoryLoading || !!directoryError" @click="saveLocal">{{ localUnknown && localMode === 'create' ? '核对本次保存结果' : '保存草稿' }}</el-button></template>
+        <p v-if="!directoryLoading && !directoryError && !formSubmitAction && !localUnknown && !localConflict" class="muted">{{ current?.id === localDemandId && current?.submissionIssue || '尚无可用审核人，可先存草稿。' }}</p>
+        <template #footer>
+          <el-button :disabled="saving" @click="closeLocal()">{{ localUnknown ? '关闭' : '取消' }}</el-button>
+          <template v-if="localMode === 'edit' && localConflict">
+            <el-button :type="reviewedEdit ? 'default' : 'primary'" :disabled="!canRead || saving" :loading="detailLoading" @click="reviewLocalEdit">核对最新版本</el-button>
+            <el-button v-if="reviewedEdit && !reviewedEdit.deletedAt && canEdit && canLocalAction('edit')" type="primary" :disabled="saving || detailLoading" @click="continueLocalEdit">继续修改</el-button>
+          </template>
+          <template v-else>
+            <el-button :type="localUnknown || !formSubmitAction ? 'primary' : 'default'" :loading="saving" :disabled="!canEdit || localConflict || directoryLoading || !!directoryError" @click="saveLocal()">{{ localUnknown ? '核对保存结果' : '存草稿' }}</el-button>
+            <el-button v-if="!localUnknown && formSubmitAction" type="primary" :loading="saving" :disabled="!canEdit || localConflict || directoryLoading || !!directoryError" @click="saveLocal(formSubmitAction)">{{ formSubmitLabel }}</el-button>
+          </template>
+        </template>
       </el-dialog>
       <el-dialog :model-value="localAction !== null" :title="localAction ? LOCAL_DEMAND_ACTION_LABELS[localAction] : ''" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
         <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ current.positionName }} · 申请 {{ current.requestedHeadcount }} 人 · 版本 {{ localActionRevision }}</p>
@@ -619,6 +710,8 @@ section { border-top: 1px solid var(--el-border-color-lighter); margin-top: 18px
 .demand-more-information section { border: 0; margin: 0; padding: 4px 0; }
 .demand-reference { user-select: all; overflow-wrap: anywhere; margin-right: 8px; }
 .local-demand-dialog :deep(.el-select) { width: 100%; min-width: 0; }
+.reviewed-demand { margin: 0 0 12px; padding: 10px 12px; border: 0; background: var(--el-fill-color-light); overflow-wrap: anywhere; }
+.reviewed-demand p { margin: 4px 0 0; }
 @media (max-width: 768px) {
   .recruitment-demands :deep(.el-form--inline .el-form-item) { display: flex; margin-right: 0; }
   .recruitment-demands :deep(.el-select), .recruitment-demands :deep(.el-date-editor) { width: 100%; min-width: 0; }

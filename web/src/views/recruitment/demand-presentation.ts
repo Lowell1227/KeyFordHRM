@@ -81,7 +81,7 @@ export function demandNextStep(value: RecruitmentDemandView): string {
   }
   if (value.sourceState !== 'approved') return '等待钉钉审批结果';
   if (!value.usable) return '核对异常信息';
-  return ({ recruiting: '推进应聘与面试', filled: '核对到岗与结案', paused: '等待恢复招聘', cancelled: '核对在办应聘' } as Record<string, string>)[value.trackingState || ''] || '查看招聘进度';
+  return ({ recruiting: '收简历或跟进应聘', filled: '核对到岗与结案', paused: '等待恢复招聘', cancelled: '核对在办应聘' } as Record<string, string>)[value.trackingState || ''] || '查看招聘进度';
 }
 export function demandEventLabel(action: string): string {
   return ({ map: '核对部门、岗位和人数', sync: '同步原单', sync_failed: '同步未完成', superseded: '被更正单替代',

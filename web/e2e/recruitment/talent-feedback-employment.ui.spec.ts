@@ -30,7 +30,7 @@ async function openDetail(page: Page, width: number, employeeLabel: string | nul
   const rows = width <= 768 ? page.locator('.mobile-result-card') : page.locator('.app-table');
   if (employeeLabel) await expect(rows.getByText(employeeLabel, { exact: true })).toBeVisible();
   else await expect(rows.getByText(/^员工(已离职|在职|关联待核对|试用|待入职)$/)).toHaveCount(0);
-  if (width <= 768) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (width <= 768) await page.locator('.talent-name-link:visible').click();
   else await page.getByText(original.name, { exact: true }).first().click();
   return page.locator('.talent-detail-drawer');
 }

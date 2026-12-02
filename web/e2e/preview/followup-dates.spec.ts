@@ -54,7 +54,8 @@ async function openFollowUp(page: Page, name: string) {
   await page.getByTestId('preview-login').click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await openTalent(page, name);
-  await page.getByRole('button', { name: '补充记录', exact: true }).click();
+  await page.getByRole('button', { name: '人才跟进与历史' }).click();
+  await page.locator('.talent-follow-ups').getByRole('button', { name: '记录跟进', exact: true }).click();
 }
 
 test('real current arrangement label follows Beijing midnight without reloading', async ({ page, request }, info) => {
@@ -117,7 +118,7 @@ for (const timezoneId of ['Asia/Shanghai', 'America/Los_Angeles']) {
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
         expect(errors).toEqual([]);
         await page.screenshot({ path: info.outputPath('followup-beijing-date.png'), fullPage: true });
-        await page.getByRole('button', { name: '补充记录', exact: true }).click();
+        await page.locator('.talent-follow-ups').getByRole('button', { name: '记录跟进', exact: true }).click();
         await expect(form.getByPlaceholder('跟进日期', { exact: true })).toHaveValue('2026-11-13');
       } finally { await candidate.clean(); }
     });

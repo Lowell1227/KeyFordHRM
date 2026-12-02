@@ -121,9 +121,7 @@ test('REC P2 real history back preserves B on cancel and opens only A on discard
     await page.locator('.app-sidebar').getByRole('button', { name: '人才库', exact: true }).click();
     await expect(page).toHaveURL(`${baseURL}/talents`);
     await search(page, prefix);
-    await row(page, info, b.name).getByRole('button', {
-      name: info.project.name === 'mobile' ? '打开详情' : '打开', exact: true,
-    }).click();
+    await row(page, info, b.name).locator('.talent-name-link:visible').click();
     await detail.getByRole('button', { name: '编辑', exact: true }).click();
     const edit = page.locator('.talent-form-drawer'), note = edit.getByLabel('备注', { exact: true });
     await expect(edit.getByPlaceholder('候选人姓名')).toHaveValue(b.name);

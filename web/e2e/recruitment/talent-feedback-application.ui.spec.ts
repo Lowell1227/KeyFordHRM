@@ -43,7 +43,7 @@ async function install(page: Page, options: { current?: Application; history?: A
 async function openPanel(page: Page, width = 1440) {
   await page.setViewportSize({ width, height: 900 });
   await page.goto('/talents');
-  if (width <= 768) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (width <= 768) await page.locator('.talent-name-link:visible').click();
   else await page.getByText(candidate.name, { exact: true }).first().click();
   const panel = page.locator('.application-panel');
   await expect(panel.getByRole('heading', { name: '应聘记录' })).toBeVisible();
@@ -62,13 +62,13 @@ for (const width of [1440, 390]) {
     await field.scrollIntoViewIfNeeded();
     await page.screenshot({ path: testInfo.outputPath('department-options.png'), fullPage: true, animations: 'disabled' });
     await page.getByRole('option', { name: '停用父部门 / 有效子部门', exact: true }).click();
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '保存修改', exact: true }).click();
     await expect.poll(() => writes.length).toBe(1);
     expect(writes[0]).toMatchObject({ deptId: 'active-child', expectedRevision: 3 });
     await panel.getByRole('button', { name: '修改应聘', exact: true }).click();
     await field.hover();
     await field.locator('.el-select__clear').click();
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '保存修改', exact: true }).click();
     await expect.poll(() => writes.length).toBe(2);
     expect(writes[1]).toMatchObject({ deptId: null, expectedRevision: 4 });
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
@@ -94,7 +94,7 @@ for (const deptId of ['inactive-dept', 'missing-dept']) {
     await expect(page.getByRole('option', { name: '历史虚构部门（已停用或不可用）', exact: true })).toBeDisabled();
     await field.getByRole('combobox').press('Escape');
     await panel.getByLabel('岗位名称').fill('保留修改中的虚构岗位');
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '保存修改', exact: true }).click();
     await expect(field.locator('.el-form-item__error')).toHaveText('请选择有效的应聘部门');
     expect(rejected[0]).toMatchObject({ deptId, positionName: '保留修改中的虚构岗位' });
     await expect(panel.getByLabel('岗位名称')).toHaveValue('保留修改中的虚构岗位');
@@ -110,7 +110,7 @@ test('a department invalidated after options load shows the server rejection bes
     : route.fallback());
   const panel = await openPanel(page);
   await panel.getByRole('button', { name: '修改应聘', exact: true }).click();
-  await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '保存修改', exact: true }).click();
   await expect(panel.locator('.el-form-item').filter({ hasText: '部门（选填）' }).locator('.el-form-item__error')).toHaveText('请选择有效的应聘部门');
 });
 

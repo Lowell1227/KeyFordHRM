@@ -22,7 +22,7 @@ describe('single follow-up plan and responsibility filters on disposable Postgre
   let sequence = 0;
   async function candidate(name: string, ownerId?: string) {
     return db.talentCandidate.create({ data: { name, phone: String(17000000000 + sequence++), ownerId,
-      sourceChannel: 'other', createdById: hr.id } });
+      sourceChannel: 'other', createdById: hr.id }, select: { id: true, name: true } });
   }
   const note = { channel: 'phone', summary: 'Synthetic note', occurredAt: '2030-05-10' };
 

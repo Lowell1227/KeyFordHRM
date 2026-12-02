@@ -134,34 +134,35 @@ async function openTalent(page: Page, name: string, mobile: boolean) {
   await search.fill(name); await search.press('Enter');
   const row = page.locator(mobile ? '.mobile-result-card' : '.el-table__row').filter({ hasText: name }).filter({ visible: true });
   await expect(row).toHaveCount(1);
-  if (mobile) await row.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await row.locator('.talent-name-link:visible').click();
   else await row.getByText(name, { exact: true }).click();
   await expect(page.locator('.talent-detail-drawer')).toBeVisible();
 }
 
 async function createCandidateAndApplication(page: Page, f: Fixture, mobile: boolean, operator = f.actors.operator, name = `虚构${f.prefix}_候选人`) {
   await as(page, operator, '/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   const talent = page.locator('.talent-form');
   await talent.getByPlaceholder('候选人姓名').fill(name);
   await talent.getByPlaceholder('11 位手机号').fill(`170${randomInt(10000000, 100000000)}`);
   await page.getByTestId('talent-form-source').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: '其他', exact: true }).click();
+  await talent.getByRole('button', { name: '补充资料' }).click();
   await field(page, talent, '学历').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.education.name, exact: true }).click();
   const created = response(page, 'POST', '/talents');
-  await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await page.getByRole('button', { name: '存入人才库', exact: true }).click();
   const candidate = await json<{ id: string }>(await created, 201);
   await openTalent(page, name, mobile);
   const panel = page.locator('.talent-detail-drawer .application-panel');
-  await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   const form = panel.locator('.application-panel__form');
   await form.getByLabel('岗位名称', { exact: true }).fill(f.position.name);
   await form.getByLabel('招聘批次', { exact: true }).fill(f.prefix);
   await field(page, form, '部门（选填）').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.department.name, exact: true }).click();
   const applied = response(page, 'POST', `/talent-recruitment/candidates/${candidate.id}/applications`);
-  await form.getByRole('button', { name: '保存应聘', exact: true }).click();
+  await form.getByRole('button', { name: '建立应聘', exact: true }).click();
   const application = await json<Application>(await applied, 201);
   expect(application.stage).toBe('screening');
   expect(application.recruitmentDemandId).toBeNull();
@@ -269,7 +270,7 @@ async function mapThroughPage(page: Page, f: Fixture, mobile: boolean, reason: s
   const list = page.locator(mobile ? '.mobile-result-list' : '.desktop-result-table');
   const row = list.locator(mobile ? '.mobile-result-card' : '.el-table__row').filter({ hasText: f.instanceId });
   await expect(row).toHaveCount(1);
-  await row.getByRole('button', { name: mobile ? '查看需求' : '查看', exact: true }).click();
+  await row.getByRole('button', { name: /^(查看|审核)$/, exact: true }).click();
   const detail = page.getByRole('dialog', { name: '招聘需求详情', exact: true });
   await expect(detail).toContainText(f.instanceId);
   await detail.getByRole('button', { name: '核对部门、岗位和人数', exact: true }).click();
@@ -368,7 +369,7 @@ async function openDemandProgress(page: Page, f: Fixture, mobile: boolean, actor
   const result = await json<{ items: Demand[] }>(await listed, 200);
   expect(result.items).toHaveLength(1); expect(result.items[0]?.instanceId).toBe(f.instanceId);
   const list = page.locator(mobile ? '.mobile-result-list' : '.desktop-result-table');
-  await list.getByRole('button', { name: mobile ? '查看需求' : '查看', exact: true }).click();
+  await list.getByRole('button', { name: /^(查看|审核)$/, exact: true }).click();
   const detail = page.getByRole('dialog', { name: '招聘需求详情', exact: true });
   await expect(detail).toContainText(f.instanceId);
   return detail.getByRole('region', { name: '需求应聘流程', exact: true });

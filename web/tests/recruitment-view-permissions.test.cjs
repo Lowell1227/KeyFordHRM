@@ -141,14 +141,14 @@ test('recruitment-only reader cannot see or invoke the list Excel export', async
 test('existing archive reviewer keeps list export without gaining editor actions', async t => {
   const view = talentList(t, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'], isAssessorOnly: false });
   assert.equal(view.buttons().includes('导出应聘记录'), true);
-  assert.equal(view.buttons().includes('新增人才'), false);
+  assert.equal(view.buttons().includes('建档'), false);
   await view.state.exportApplications();
   assert.equal(view.downloads(), 1);
 });
 
 test('new recruitment operator sees creation but cannot see or invoke whole-list export', async t => {
   const view = talentList(t, { sysRole: 'employee', hrCapabilities: ['recruitment_edit'], isAssessorOnly: false });
-  assert.equal(view.buttons().includes('新增人才'), true);
+  assert.equal(view.buttons().includes('建档'), true);
   assert.equal(view.buttons().includes('导出应聘记录'), false);
   await view.state.exportApplications();
   assert.equal(view.downloads(), 0);

@@ -15,9 +15,9 @@ async function demandPage(page: Page, id: string) {
 }
 async function saveIntake(page: Page, current?: Intake) {
   const saved = response(page, current ? 'PATCH' : 'POST', '/recruitment-intakes' + (current ? '/' + current.id : ''));
-  await page.getByRole('dialog').filter({ visible: true }).last().getByRole('button', { name: '保存核对草稿', exact: true }).click();
+  await page.getByRole('dialog').filter({ visible: true }).last().getByRole('button', { name: '存草稿', exact: true }).click();
   const row = await json<Intake>(await saved, current ? 200 : 201);
-  await expect(page.getByRole('dialog', { name: '简历收件详情', exact: true }).getByRole('button', { name: '保存核对草稿', exact: true })).toBeEnabled();
+  await expect(page.getByRole('dialog', { name: '简历收件详情', exact: true }).getByRole('button', { name: '存草稿', exact: true })).toBeEnabled();
   return row;
 }
 async function dashboardItem(page: Page, group: string, title: string) {
@@ -31,9 +31,9 @@ async function dashboardItem(page: Page, group: string, title: string) {
 }
 async function pickDemand(page: Page, select: Locator, demandId: string, keyword: string) {
   await expect(select).toBeEnabled(); await select.fill(keyword);
-  const option = page.getByRole('option').filter({ hasText: demandId });
+  const option = page.getByRole('option').filter({ hasText: demandId.slice(0, 8) });
   await expect(option).toBeVisible(); await option.click();
-  await expect(select.locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]')).toContainText(demandId);
+  await expect(select.locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]')).toContainText(demandId.slice(0, 8));
 }
 async function applicationAction(page: Page, id: string, action: string, label: string) {
   const panel = page.locator('.application-panel');
@@ -68,14 +68,17 @@ test('workbench intake assignment and review lead through original application a
   await as(page, f.actors.operator, '/recruitment/intakes');
 
   proof.stage = 'UI_register_unassigned_intake';
-  await page.getByRole('button', { name: '手工收件', exact: true }).click();
-  let drawer = page.getByRole('dialog', { name: '手工收件', exact: true });
+  await page.getByRole('button', { name: '收简历', exact: true }).click();
+  let drawer = page.getByRole('dialog', { name: '收简历', exact: true });
   await choose(page, drawer.getByRole('combobox', { name: '实际来源', exact: true }), '招聘网站');
   await drawer.getByRole('textbox', { name: '候选人姓名', exact: true }).fill(person.name);
   await drawer.getByRole('textbox', { name: '候选人手机号', exact: true }).fill(person.phone);
+  await drawer.getByRole('button', { name: '收件设置', exact: true }).click();
   await drawer.getByRole('textbox', { name: '收件意向岗位', exact: true }).fill(f.position.name);
+  await drawer.getByRole('button', { name: '更多候选人资料（选填）', exact: true }).click();
   await field(page, drawer, '学历').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.education.name, exact: true }).click();
+  await drawer.getByRole('button', { name: '关联需求与来源线索（选填）', exact: true }).click();
   await drawer.getByRole('textbox', { name: '来源线索', exact: true }).fill(`虚构${f.prefix}经许可用于验收的手工资料`);
   let intake = await saveIntake(page); expect(intake.demandId).toBeNull();
   drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
@@ -96,6 +99,9 @@ test('workbench intake assignment and review lead through original application a
   expect(new URL((await cleared).url()).searchParams.has('workQueue')).toBe(false);
   await page.goto(`/recruitment/intakes?intakeId=${intake.id}`);
   drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
+  await drawer.getByRole('button', { name: '收件设置', exact: true }).click();
+  await drawer.getByRole('button', { name: '关联需求与来源线索（选填）', exact: true }).click();
+  await drawer.getByText('同时建立应聘', { exact: true }).click();
   await pickDemand(page, drawer.getByRole('combobox', { name: '内部招聘需求', exact: true }), demand.id, f.prefix);
   await expect(field(page, drawer, '应聘岗位')).toContainText(f.position.name);
   intake = await saveIntake(page, intake);
@@ -115,19 +121,19 @@ test('workbench intake assignment and review lead through original application a
   await dashboardItem(page, '待核对简历', f.position.name);
   expect(new URL(page.url()).searchParams.get('workQueue')).toBe('review');
   drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
-  await drawer.getByRole('button', { name: '核对手机号已有档案', exact: true }).click();
-  await expect(drawer.getByText('该手机号已有档案，不会覆盖原资料或跟进。', { exact: true })).toBeVisible();
+  await drawer.getByRole('textbox', { name: '候选人手机号', exact: true }).press('Tab');
+  await expect(drawer.getByText('该手机号已有档案', { exact: true })).toBeVisible();
   const reuse = drawer.getByRole('checkbox', { name: '已核实为同一人，复用原档案', exact: true });
   await drawer.locator('.el-checkbox').filter({ has: page.getByRole('checkbox', { name: '已核实为同一人，复用原档案', exact: true }) }).click();
   await expect(reuse).toBeChecked();
   const confirmed = response(page, 'POST', `/recruitment-intakes/${intake.id}/confirm`);
-  await drawer.getByRole('button', { name: '入库并创建应聘', exact: true }).click();
+  await drawer.getByRole('button', { name: '入库并建立应聘', exact: true }).click();
   intake = await json<Intake>(await confirmed, 201);
   expect(intake).toMatchObject({ state: 'completed', candidateId: person.id }); expect(intake.applicationId).toBeTruthy();
   expect(intake.applicationId).not.toBe(prior.id);
   expect(await api(page, f.actors.operator, 'GET', '/talent-recruitment/applications/' + prior.id)).toEqual(priorBefore);
   await capture(page, info, proof, '02-deduplicated-person-new-application');
-  await drawer.getByRole('button', { name: '查看本次应聘', exact: true }).click();
+  await drawer.getByRole('button', { name: '查看应聘', exact: true }).click();
   await expect(page).toHaveURL(new RegExp('applicationId=' + intake.applicationId));
   let application = await api<Application>(page, f.actors.operator, 'GET', '/talent-recruitment/applications/' + intake.applicationId);
   expect(application).toMatchObject({ intentDemandId: demand.id, sourceChannel: 'job_site', recruitmentDemandId: null, recruitmentDemandSnapshot: null });
@@ -150,7 +156,7 @@ test('workbench intake assignment and review lead through original application a
   await panel.getByRole('textbox', { name: '意向需求变更原因', exact: true }).fill(`虚构${f.prefix}经办明确调整意向，不变更录用快照`);
   await choose(page, panel.getByRole('combobox', { name: '本次应聘来源', exact: true }), '内推');
   const changed = response(page, 'PATCH', `/talent-recruitment/applications/${application.id}`);
-  await panel.getByRole('button', { name: '保存应聘', exact: true }).click(); application = await json<Application>(await changed);
+  await panel.getByRole('button', { name: '保存修改', exact: true }).click(); application = await json<Application>(await changed);
   expect(application).toMatchObject({ intentDemandId: replacement.id, sourceChannel: 'referral', recruitmentDemandSnapshot: null });
   await expect(panel.getByLabel('当前意向归属')).toContainText('内推');
   await panel.getByRole('button', { name: '应聘时间线', exact: true }).click();
@@ -240,13 +246,13 @@ test('demand tracking retains people and seats; channel numbers drill down to un
 
   proof.stage = 'UI_record_external_position_manually_handled';
   const externalPosition = page.getByRole('region', { name: '外部职位与收件' }).locator('li').filter({ hasText: `虚构${f.prefix}需人工处理的外部职位` });
-  await externalPosition.getByRole('button', { name: '查看 / 修改归属', exact: true }).click();
+  await externalPosition.getByRole('button', { name: '查看归属', exact: true }).click();
   const postingDialog = page.getByRole('dialog', { name: '核对外部职位', exact: true });
   await expect(postingDialog.getByRole('switch')).toBeChecked();
   await postingDialog.locator('.el-switch').click(); await expect(postingDialog.getByRole('switch')).not.toBeChecked();
   await postingDialog.getByRole('textbox', { name: '更换归属原因', exact: true }).fill(`虚构${f.prefix}经办已在外部渠道手工停用，仅登记处理结果`);
   const postingSaved = response(page, 'PATCH', '/recruitment-postings/' + posting.id);
-  await postingDialog.getByRole('button', { name: '保存职位归属', exact: true }).click();
+  await postingDialog.getByRole('button', { name: '保存', exact: true }).click();
   expect(await json<{ active: boolean }>(await postingSaved)).toMatchObject({ active: false });
   await expect(postingDialog).toBeHidden(); await expect(externalPosition).toContainText('已停用');
   await capture(page, info, proof, '05b-external-position-handling-is-manually-recorded');
@@ -383,7 +389,7 @@ test('viewer and narrow roles retain original read, intake and analytics boundar
     await page.goto('/recruitment/intakes');
     await expect(page).toHaveURL(/\/dashboard(?:\?|$)/);
     await expect(page.getByRole('heading', { name: f.actors[role].name + '，你好', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: '手工收件', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '收简历', exact: true })).toHaveCount(0);
     await capture(page, info, proof, '10-narrow-' + role);
   }
   proof.cases.push('UI_viewer_no_lifecycle_mutation_narrow_confirmer_assessor_outsider_no_raw_intakes_or_global_analytics');
@@ -420,25 +426,28 @@ test('same-job revision zero is explicitly reused and first intent association p
   const person = await api<{ id: string; name: string; phone: string }>(page, f.actors.operator, 'GET', '/talents/' + application.candidateId);
   proof.stage = 'UI_same_job_revision_zero_explicit_reuse';
   await as(page, f.actors.operator, '/recruitment/intakes');
-  await page.getByRole('button', { name: '手工收件', exact: true }).click();
-  let drawer = page.getByRole('dialog', { name: '手工收件', exact: true });
+  await page.getByRole('button', { name: '收简历', exact: true }).click();
+  let drawer = page.getByRole('dialog', { name: '收简历', exact: true });
   await choose(page, drawer.getByRole('combobox', { name: '实际来源', exact: true }), '招聘网站');
   await drawer.getByRole('textbox', { name: '候选人姓名', exact: true }).fill(person.name);
   await drawer.getByRole('textbox', { name: '候选人手机号', exact: true }).fill(person.phone);
+  await drawer.getByRole('button', { name: '更多候选人资料（选填）', exact: true }).click();
   await field(page, drawer, '学历').locator('.el-select__wrapper').click();
   await page.getByRole('option', { name: f.education.name, exact: true }).click();
+  await drawer.getByRole('button', { name: '收件设置', exact: true }).click();
+  await drawer.getByRole('button', { name: '关联需求与来源线索（选填）', exact: true }).click();
+  await drawer.getByText('同时建立应聘', { exact: true }).click();
   await drawer.getByRole('textbox', { name: '来源线索', exact: true }).fill(`虚构${f.prefix}同岗来信，经办核对原应聘`);
   await pickDemand(page, drawer.getByRole('combobox', { name: '内部招聘需求', exact: true }), demand.id, f.prefix);
   let intake = await saveIntake(page); drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
-  await drawer.getByRole('button', { name: '核对手机号已有档案', exact: true }).click();
-  await expect(drawer.getByText('该手机号已有档案，不会覆盖原资料或跟进。', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('该手机号已有档案', { exact: true })).toBeVisible();
   await drawer.locator('.el-checkbox').filter({ has: page.getByRole('checkbox', { name: '已核实为同一人，复用原档案', exact: true }) }).click();
   await expect(drawer.getByRole('checkbox', { name: '已核实为同一人，复用原档案', exact: true })).toBeChecked();
   const reuse = drawer.getByRole('combobox', { name: '复用已有应聘', exact: true });
   await reuse.press('Enter');
-  const option = page.getByRole('option').filter({ hasText: application.id }); await expect(option).toBeVisible(); await option.click();
+  const option = page.getByRole('option').filter({ hasText: application.id.slice(0, 8) }); await expect(option).toBeVisible(); await option.click();
   await expect(drawer.getByLabel('本次应聘归属核对')).toContainText('待核对');
-  await drawer.getByRole('button', { name: '入库并创建应聘', exact: true }).click();
+  await drawer.getByRole('button', { name: '关联已有应聘', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: '确认首次关联意向需求', exact: true });
   await expect(confirmation).toBeVisible();
   const confirmed = response(page, 'POST', `/recruitment-intakes/${intake.id}/confirm`);
@@ -449,7 +458,7 @@ test('same-job revision zero is explicitly reused and first intent association p
   application = await api<Application>(page, f.actors.operator, 'GET', '/talent-recruitment/applications/' + application.id);
   expect(application).toMatchObject({ intentDemandId: demand.id, sourceChannel: null, recruitmentDemandId: null, recruitmentDemandSnapshot: null });
   expect((await api<Application[]>(page, f.actors.operator, 'GET', `/talent-recruitment/candidates/${person.id}/applications`)).map(row => row.id)).toEqual([application.id]);
-  await drawer.getByRole('button', { name: '查看本次应聘', exact: true }).click();
+  await drawer.getByRole('button', { name: '查看应聘', exact: true }).click();
   await expect(page).toHaveURL(new RegExp('applicationId=' + application.id));
   await expect(page.locator('.application-panel').getByLabel('当前意向归属')).toContainText('待核对');
   await demandPage(page, demand.id);
@@ -485,7 +494,7 @@ test('returned hiring changes intent then rejects or withdraws without moving te
     await pickDemand(page, panel.getByRole('combobox', { name: '意向招聘需求', exact: true }), next.id, f.prefix);
     await panel.getByRole('textbox', { name: '意向需求变更原因', exact: true }).fill(`虚构${f.prefix}退回后明确转到新意向`);
     const edited = response(page, 'PATCH', `/talent-recruitment/applications/${app.id}`);
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click(); app = await json<Application>(await edited);
+    await panel.getByRole('button', { name: '保存修改', exact: true }).click(); app = await json<Application>(await edited);
     expect(app).toMatchObject({ intentDemandId: next.id, recruitmentDemandId: original.id, recruitmentDemandSnapshot: frozen });
     await panel.getByRole('button', { name: label, exact: true }).click(); command = panel.locator('.application-panel__command');
     await command.locator('textarea').fill(`虚构${f.prefix}经办确认${label}，未接受不占名额`);

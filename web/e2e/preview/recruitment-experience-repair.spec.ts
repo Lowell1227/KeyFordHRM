@@ -99,8 +99,8 @@ test('first upload and intake arrangements transfer without fabricating communic
 
   async function manualReceipt(letter: string, time: string, reuse: boolean, replace = false) {
     await page.goto('/recruitment/intakes');
-    await page.getByRole('button', { name: '手工收件', exact: true }).click();
-    let drawer = page.getByRole('dialog', { name: '手工收件', exact: true });
+    await page.getByRole('button', { name: '收简历', exact: true }).click();
+    let drawer = page.getByRole('dialog', { name: '收简历', exact: true });
     await expect(drawer.getByLabel('上传简历', { exact: true })).toBeEnabled();
     const created = response(page, 'POST', '/recruitment-intakes');
     const uploaded = page.waitForResponse(result => result.request().method() === 'POST'
@@ -116,6 +116,7 @@ test('first upload and intake arrangements transfer without fabricating communic
     await drawer.getByRole('textbox', { name: '候选人手机号', exact: true }).press('Tab');
     await drawer.getByRole('combobox', { name: '实际来源', exact: true }).press('Enter');
     await page.getByRole('option', { name: '其他', exact: true }).click();
+    await drawer.getByRole('button', { name: '收件设置', exact: true }).click();
     const follow = drawer.getByRole('combobox', { name: '下次跟进时间', exact: true });
     await follow.fill(time); await follow.press('Tab');
     if (reuse) {
@@ -129,7 +130,7 @@ test('first upload and intake arrangements transfer without fabricating communic
       if (replace) await choices.getByText('改用本次收件安排', { exact: true }).click();
     }
     const confirmed = response(page, 'POST', `/recruitment-intakes/${receipt.id}/confirm`);
-    await drawer.getByRole('button', { name: '仅入库', exact: true }).click();
+    await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
     const result = await json<Intake>(await confirmed, 201);
     expect(result.state).toBe('completed'); expect(result.candidateId).toBeTruthy();
     await expect(page.getByTestId('intake-terminal-result')).toContainText('已完成入库');
@@ -164,7 +165,7 @@ test('first upload and intake arrangements transfer without fabricating communic
   expect(state.followUps.find(item => item.id === originalPlanId)?.planStatus).toBe('superseded');
   const active = state.followUps.filter(item => item.planStatus === 'pending');
   expect(active).toHaveLength(1); expect(active[0]).toMatchObject({ sourceIntakeId: third.id, sourceFollowUpAt: '2037-01-12T03:45:00.000Z' });
-  await page.getByTestId('intake-terminal-result').getByRole('button', { name: '查看人才档案', exact: true }).click();
+  await page.getByRole('dialog', { name: '简历收件详情' }).getByRole('button', { name: '查看人才', exact: true }).click();
   await expect(page).toHaveURL(new RegExp('candidateId=' + first.candidateId));
   await page.getByRole('button', { name: '人才跟进与历史', exact: true }).click();
   const arrangement = page.getByRole('region', { name: '当前跟进安排', exact: true });

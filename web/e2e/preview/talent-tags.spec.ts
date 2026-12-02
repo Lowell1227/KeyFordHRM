@@ -9,21 +9,23 @@ test('HR saves and filters the new project and ecommerce tags', async ({ page },
   try {
     await page.addInitScript(token => localStorage.setItem('token', token), fixture.token);
     await page.goto('/talents');
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     const drawer = page.locator('.talent-form-drawer');
     await drawer.getByPlaceholder('候选人姓名').fill(name);
     await drawer.getByPlaceholder('11 位手机号').fill('100' + String(randomInt(100000000)).padStart(8, '0'));
     await drawer.getByTestId('talent-form-source').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
+    await drawer.getByRole('button', { name: '补充资料' }).click();
     const tags = drawer.locator('.el-form-item').filter({ has: page.locator('label', { hasText: '标签（最多 5 个）' }) }).locator('.el-select');
     await tags.click();
     await page.getByRole('option', { name: '项目管理', exact: true }).click();
     await page.getByRole('option', { name: '电商运营', exact: true }).click();
     await page.keyboard.press('Escape');
     const created = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/talents' && r.request().method() === 'POST');
-    await drawer.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await drawer.getByRole('button', { name: '存入人才库', exact: true }).click();
     expect((await created).status()).toBe(201);
     await expect(drawer).not.toBeVisible();
+    await page.getByRole('button', { name: /^更多筛选/ }).click();
     for (const [key, label] of [['project_management', '项目管理'], ['ecommerce_operations', '电商运营']]) {
       const filter = page.getByTestId('talent-filter-tag'); await filter.click();
       const loaded = page.waitForResponse(r => new URL(r.url()).pathname === '/api/v1/talents' && new URL(r.url()).searchParams.get('tag') === key);

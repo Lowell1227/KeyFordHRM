@@ -171,9 +171,9 @@ async function openTalent(page: Page, f: Fixture) {
   await filter.fill(f.prefix); await filter.press('Enter');
   const response = responseFor(page, f.candidate.id);
   if ((page.viewportSize()?.width ?? 1440) < 768) {
-    await page.locator('.mobile-result-card').filter({ hasText: f.candidate.name }).getByRole('button', { name: '打开详情', exact: true }).click();
+    await page.locator('.mobile-result-card').filter({ hasText: f.candidate.name }).locator('.talent-name-link:visible').click();
   } else {
-    await page.getByRole('row').filter({ hasText: f.candidate.name }).getByRole('button', { name: '打开', exact: true }).click();
+    await page.getByRole('row').filter({ hasText: f.candidate.name }).locator('.talent-name-link:visible').click();
   }
   const loaded = await response;
   expect(loaded.status()).toBe(200);

@@ -6,7 +6,7 @@ const props = defineProps<{ modelValue: TalentCandidateInput; disabled?: boolean
 const emit = defineEmits<{ 'update:modelValue': [value: TalentCandidateInput]; 'check-phone': [] }>();
 const local = ref<TalentCandidateInput>({ ...props.modelValue });
 const detailsOpened = ref<string[]>([]);
-watch(() => props.errors, errors => { if (Object.keys(errors || {}).some(field => !['name', 'phone', 'sourceChannel'].includes(field))) detailsOpened.value = ['more']; }, { deep: true });
+watch(() => props.errors, errors => { if (Object.keys(errors || {}).some(field => field in props.modelValue && !['name', 'phone', 'sourceChannel'].includes(field))) detailsOpened.value = ['more']; }, { deep: true });
 watch(() => props.modelValue, value => { local.value = { ...value }; }, { deep: true, flush: 'sync' });
 function update(field: keyof TalentCandidateInput, value: unknown) {
   local.value = { ...local.value, ...(field === 'birthYear' && value !== local.value.birthYear ? { birthMonth: null } : {}), [field]: value };

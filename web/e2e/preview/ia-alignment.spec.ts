@@ -175,7 +175,7 @@ test('three-size navigation, collapse/reload, real queues, notification/share an
   await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').fill(fixture.candidateName);
   await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').press('Enter');
   const row = page.locator(info.project.name === 'mobile' ? '.mobile-result-card' : '.el-table__row').filter({ hasText: fixture.candidateName }).filter({ visible: true });
-  await row.getByRole('button', { name: info.project.name === 'mobile' ? '打开详情' : '打开', exact: true }).click();
+  await row.locator('.talent-name-link:visible').click();
   await page.locator('.application-panel').getByRole('button', { name: '办理入职', exact: true }).click();
   await expect(page).toHaveURL(/\/entry-exit\?/);
   await expect(page.getByRole('dialog', { name: '办理入职', exact: true })).toBeVisible();

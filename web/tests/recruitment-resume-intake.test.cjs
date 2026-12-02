@@ -83,7 +83,7 @@ function workflow(t, options = {}) {
     close: async () => intake({ state: 'closed' }), associate: async () => intake(), upload: async () => intake(), ...options.api };
   const module = load('views/recruitment/useRecruitmentIntake.ts', {
     '@/api/recruitment-intakes.api': { recruitmentIntakesApi: api },
-    '@/api/talent-pool.api': { talentPoolApi: { checkPhone: async () => options.phoneResult || { exists: false }, detail: async id => ({ id, name: 'Fictional existing profile', followUps: [], ...options.existingProfile }) } },
+    '@/api/talent-pool.api': { talentPoolApi: { checkPhone: options.checkPhone || (async () => options.phoneResult || { exists: false }), detail: async id => ({ id, name: 'Fictional existing profile', followUps: [], ...options.existingProfile }) } },
     '@/api/talent-recruitment.api': { talentRecruitmentApi: { applications: async () => options.existingApplications || [] } },
     '@/api/upload.api': { uploadApi: {} },
     '@/utils/image-compress': { isImageFile: file => /\.(png|jpe?g)$/i.test(file.name), compressImage: async file => file },
@@ -94,6 +94,33 @@ function workflow(t, options = {}) {
   const scope = vue.effectScope(); const state = scope.run(() => module.useRecruitmentIntake()); t.after(() => scope.stop());
   return { state, calls, canEdit, auth, confirmations };
 }
+
+test('a phone check error belongs only to the checked number; confirmation retries before writing', async t => {
+  const checked = [];
+  let rejectFirst;
+  const f = workflow(t, { checkPhone: async value => {
+    checked.push(value);
+    if (checked.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+    if (checked.length === 2) throw new Error('temporarily unavailable');
+    return { exists: false };
+  } });
+  await f.state.open('intake-a');
+  assert.equal(f.state.phoneCheckError.value, '');
+  const old = f.state.checkPhone();
+  f.state.draft.value.phone = '1';
+  rejectFirst(new Error('late failure')); await old; await f.state.checkPhone();
+  assert.equal(f.state.phoneCheckError.value, '');
+  assert.equal(checked.length, 1);
+  f.state.draft.value.phone = '13800000001';
+  await f.state.confirm('candidate_only');
+  assert.match(f.state.phoneCheckError.value, /核对失败/);
+  assert.equal(f.calls.length, 0);
+  await f.state.checkPhone();
+  assert.equal(f.state.phoneCheckError.value, '');
+  await f.state.confirm('candidate_only');
+  assert.deepEqual(checked, ['13800000000', '13800000001', '13800000001']);
+  assert.equal(f.calls.filter(([action]) => action === 'confirm').length, 1);
+});
 
 test('phone duplicates require explicit reuse and never send candidate overwrite fields', async t => {
   const f = workflow(t, { phoneResult: { exists: true, candidate: { id: 'existing-a', name: 'Fictional existing', statusLabel: '初步了解' } } });
@@ -209,6 +236,40 @@ test('one explicit confirm saves a changed checked draft first and confirms with
   assert.equal(f.calls[1][2].candidate.name, 'Fictional corrected applicant');
 });
 
+test('first receipt validates before creating and concurrent clicks create one receipt and one job application', async t => {
+  const f = workflow(t);
+  f.state.start('pending_review');
+  await f.state.confirm('candidate_application');
+  assert.equal(f.calls.length, 0);
+  assert.ok(f.state.fieldErrors.value.name && f.state.fieldErrors.value.phone && f.state.fieldErrors.value.sourceChannel);
+  Object.assign(f.state.draft.value, { name: 'Fictional applicant', phone: '13800000000' });
+  Object.assign(f.state.form, { sourceChannel: 'referral', demandId: 'demand-a' });
+  Object.assign(f.state.application, { deptId: 'dept-a', positionName: 'Fictional designer' });
+  await Promise.all([f.state.confirm('candidate_application'), f.state.confirm('candidate_application')]);
+  assert.deepEqual(f.calls.map(call => call[0]), ['create', 'confirm']);
+  assert.equal(f.calls[1][1], 'intake-a');
+  assert.equal(f.calls[1][2].application.intentDemandId, 'demand-a');
+});
+
+test('a repaired needs-material receipt can be filed directly and an interrupted confirmation reuses its request', async t => {
+  const requests = [];
+  const f = workflow(t, { api: { detail: async () => intake({ state: 'needs_material' }),
+    confirm: async (id, payload) => {
+      requests.push([id, structuredClone(payload)]);
+      if (requests.length === 1) throw new Error('lost response');
+      return intake({ state: 'completed', candidateId: 'candidate-a' });
+    } } });
+  await f.state.open('intake-a');
+  await f.state.confirm('candidate_only');
+  assert.equal(f.state.unknown.value, true);
+  assert.equal(f.calls[0][0], 'update');
+  assert.equal(f.calls[0][2].state, 'pending_review');
+  await f.state.confirm('candidate_only');
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests[1][1].application, undefined);
+  assert.equal(f.state.current.value.state, 'completed');
+});
+
 for (const status of [409, 503]) test(`confirm never proceeds after the preceding draft save returns ${status}`, async t => {
   let confirms = 0; const f = workflow(t, { api: { update: async () => { throw { response: { status } }; }, confirm: async () => { confirms++; return intake(); } } });
   await f.state.open('intake-a'); f.state.draft.value.name = 'Keep the corrected applicant'; await f.state.confirm('candidate_only');
@@ -263,6 +324,95 @@ test('409 preserves draft and revision until a separate explicit reconfirmation'
   await f.state.open('intake-a'); f.state.draft.value.name = 'Fictional manual correction';
   await f.state.save(); await f.state.refresh(); await f.state.save();
   assert.equal(writes, 1); assert.equal(f.state.draft.value.name, 'Fictional manual correction'); assert.equal(f.state.revision.value, 3);
+});
+
+test('a lost draft response is recovered from persisted fields despite reordered JSON, without a second update', async t => {
+  let persisted = intake(), writes = 0;
+  const f = workflow(t, { api: {
+    detail: async () => persisted,
+    update: async (_id, { expectedRevision, ...fields }) => {
+      writes++;
+      persisted = intake({ ...fields, revision: expectedRevision + 1,
+        candidateDraft: Object.fromEntries(Object.entries(fields.candidateDraft).reverse()) });
+      throw new Error('lost response');
+    },
+  } });
+  await f.state.open('intake-a'); f.state.draft.value.name = 'Corrected fictional applicant';
+  await f.state.save(); assert.equal(f.state.canReconfirmVersion.value, true);
+  await f.state.reconfirm();
+  assert.equal(f.confirmations.length, 0); assert.equal(f.state.unknown.value, false);
+  assert.equal(f.state.revision.value, 4); assert.equal(f.state.dirty.value, false);
+  assert.equal(f.state.error.value, ''); assert.equal(f.state.draft.value.name, 'Corrected fictional applicant');
+  await f.state.save(); await f.state.confirm('candidate_only');
+  assert.equal(writes, 1); assert.equal(f.calls[0][0], 'confirm'); assert.equal(f.calls[0][2].expectedRevision, 4);
+});
+
+for (const latestRevision of [3, 4]) test(`unacknowledged update at version ${latestRevision} retains local edits until explicit review`, async t => {
+  let reads = 0, writes = 0;
+  const f = workflow(t, { api: {
+    detail: async () => !reads++ ? intake() : intake({ revision: latestRevision, sourceNotes: latestRevision === 4 ? 'Changed by another HR' : 'Fictional permitted source' }),
+    update: async (_id, body) => {
+      if (++writes === 1) throw { response: { status: 503 } };
+      assert.equal(body.expectedRevision, latestRevision); assert.equal(body.candidateDraft.name, 'Retained typed name');
+      return intake({ ...body, revision: latestRevision + 1 });
+    },
+  } });
+  await f.state.open('intake-a'); f.state.draft.value.name = 'Retained typed name';
+  await f.state.save(); await f.state.refresh(); await f.state.save();
+  assert.equal(writes, 1); assert.equal(f.state.blocked.value, true); assert.equal(f.state.unknown.value, true);
+  await f.state.reconfirm();
+  assert.equal(f.confirmations.length, 1); assert.equal(f.state.blocked.value, false); assert.equal(f.state.revision.value, latestRevision);
+  await f.state.save(); assert.equal(writes, 2);
+});
+
+test('a failed authorization check after a lost draft response cannot unlock the old detail', async t => {
+  let reads = 0;
+  const f = workflow(t, { api: {
+    detail: async () => { if (reads++) throw { response: { status: 403 } }; return intake(); },
+    update: async () => { throw new Error('lost response'); },
+  } });
+  await f.state.open('intake-a'); f.state.draft.value.name = 'Keep the typed name';
+  await f.state.save(); await f.state.reconfirm();
+  assert.equal(f.confirmations.length, 0); assert.equal(f.state.unknown.value, true); assert.equal(f.state.blocked.value, true);
+  assert.equal(f.state.revision.value, 3); assert.equal(f.state.draft.value.name, 'Keep the typed name');
+});
+
+test('unknown upload requires a human to review the latest files, retains edits and proceeds without re-uploading', async t => {
+  let uploads = 0, updatedPayload;
+  const original = intake({ state: 'awaiting_resume' });
+  const refreshed = intake({ revision: 4, sourceNotes: 'Source updated by HR', files: [{ id: 'checked-file', fileName: 'Fictional resume.pdf' }] });
+  const f = workflow(t, { api: {
+    detail: async () => uploads ? refreshed : original,
+    upload: async () => { uploads++; throw new Error('lost upload response'); },
+    update: async (_id, payload) => { updatedPayload = payload; return { ...refreshed, ...payload, revision: 5 }; },
+  } });
+  await f.state.open(original.id);
+  await f.state.upload(new File(['%PDF-'], 'Fictional resume.pdf', { type: 'application/pdf' }));
+  f.state.draft.value.name = 'Retained local correction';
+  await f.state.refresh(); assert.equal(f.state.blocked.value, true); assert.equal(f.state.canReconfirmVersion.value, true);
+  await f.state.reconfirm(); assert.equal(f.state.unknown.value, false); assert.equal(f.state.form.state, 'pending_review');
+  assert.match(f.confirmations[0][0], /Fictional resume\.pdf/); assert.equal(f.state.draft.value.name, 'Retained local correction');
+  await f.state.confirm('candidate_only');
+  assert.equal(uploads, 1); assert.equal(f.calls.at(-1)[0], 'confirm'); assert.equal(updatedPayload.sourceNotes, refreshed.sourceNotes);
+});
+
+test('reviewing an interrupted parse resumes polling an existing job and keeps a forbidden read locked', async t => {
+  const timers = []; t.mock.method(globalThis, 'setTimeout', fn => { timers.push(fn); return 1; });
+  let starts = 0, deny = false, finished = false;
+  const f = workflow(t, { api: {
+    detail: async () => {
+      if (deny) throw { response: { status: 403 } };
+      return intake(starts ? { revision: finished ? 5 : 4, parseStatus: finished ? 'succeeded' : 'processing' } : {});
+    },
+    parse: async () => { starts++; throw new Error('lost parse response'); },
+  } });
+  await f.state.open('intake-a'); await f.state.parse();
+  deny = true; await f.state.reconfirm(); assert.equal(f.state.blocked.value, true); assert.equal(f.confirmations.length, 0);
+  deny = false; await f.state.refresh(); assert.equal(f.state.blocked.value, true); assert.equal(timers.length, 0);
+  await f.state.reconfirm(); assert.match(f.confirmations[0][0], /解析中/); assert.equal(f.state.unknown.value, false);
+  assert.equal(timers.length, 1); finished = true; await timers[0]();
+  assert.equal(f.state.current.value.parseStatus, 'succeeded'); await f.state.confirm('candidate_only');
+  assert.equal(starts, 1); assert.equal(f.calls.at(-1)[2].expectedRevision, 5);
 });
 
 test('a successful explicit conflict review unlocks the retained draft with the freshly read revision', async t => {
@@ -408,8 +558,30 @@ async function intakePage(t, demandDetail, postingDetail, options = {}) {
   const component = load('views/recruitment/RecruitmentIntakesView.vue', dependencies).default;
   const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
   let state; const app = renderer.createApp({ setup() { state = component.setup({}, { expose() {}, emit() {} }); return () => null; } });
-  app.mount({}); t.after(() => app.unmount()); await flush(); state.review.start('pending_review'); return state;
+  app.mount({}); t.after(() => app.unmount()); await flush();
+  if (!options.useRouteEntry) state.review.start('pending_review');
+  return state;
 }
+
+test('receipt shortcut opens once and an unverified posting remains a source clue', async t => {
+  const state = await intakePage(t, async () => ({ usable: true, sourceState: 'approved', deptId: 'dept-a', positionName: 'Other job' }),
+    async () => ({ id: 'posting-a', demandId: 'demand-a', active: true, verifiedIdentity: false, ownerId: 'other-owner' }),
+    { query: { demandId: 'demand-a', postingId: 'posting-a', action: 'receive' }, useRouteEntry: true });
+  assert.equal(state.opened.value, true);
+  assert.equal(state.form.postingId, 'posting-a'); assert.equal(state.form.demandId, '');
+  assert.equal(state.application.deptId, ''); assert.equal(state.form.ownerId, 'editor-a');
+  assert.equal(state.destination.value, 'candidate_only');
+  assert.equal(state.unverifiedPosting.value, true);
+  await state.closeDrawer(); await state.resetFilters(); await flush();
+  assert.equal(state.opened.value, false);
+});
+
+test('receipt shortcut does not open an unscoped intake when its approved demand becomes unavailable', async t => {
+  const state = await intakePage(t, async () => ({ id: 'expired', sourceState: 'approved', usable: false }), async () => ({}),
+    { query: { demandId: 'expired', action: 'receive' }, useRouteEntry: true });
+  assert.equal(state.opened.value, false);
+  assert.match(state.contextError.value, /需求当前不可收件/);
+});
 
 test('demand progress links filter the original intake list by exact demand and state', async t => {
   const calls = []; await intakePage(t, async () => ({}), async () => ({}), { query: { demandId: 'exact-demand', state: 'needs_material' }, onList: query => calls.push(query) });

@@ -53,5 +53,7 @@ test('administrator can maintain the explicit review grant without hardcoded ide
   const source = fs.readFileSync(path.resolve(__dirname, '../src/views/admin/UserManageView.vue'), 'utf8');
   assert.ok(/label: '招聘需求审核', value: 'recruitment_demand_review'/.test(source));
   assert.ok(/data-testid="recruitment-demand-review-capability"/.test(source));
-  assert.ok(/\['recruitment_view', 'recruitment_edit', 'recruitment_demand_review', 'talent_hiring_confirm'\]/.test(source));
+  const { maintainedHrCapabilities } = load('utils/business-permissions.ts');
+  assert.deepEqual(maintainedHrCapabilities('employee', ['recruitment_demand_review']), ['recruitment_demand_review']);
+  assert.deepEqual(maintainedHrCapabilities('employee', []), []);
 });

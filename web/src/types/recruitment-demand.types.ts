@@ -84,6 +84,7 @@ export interface RecruitmentDemandStatus { configured: boolean; missing: string[
 export interface RecruitmentDemandSyncInput { from: string; to: string; requestId?: string; cursor?: string }
 export interface RecruitmentDemandSyncResult { synced: number; failed: number; complete: boolean; remaining: number; limit: number; cursor: string | null }
 export interface RecruitmentDemandDirectories {
+  reviewers?: Array<{ id: string; name: string }>;
   departments: Array<{ id: string; name: string; fullPath?: string }>;
   positions: Array<{ id: string; code: string; name: string }>;
 }

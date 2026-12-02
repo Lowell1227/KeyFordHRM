@@ -11,7 +11,9 @@ export class RecruitmentDemandsController {
 
   @Get() list(@Query() query: RecruitmentDemandQueryDto, @CurrentUser() user: AuthUser) { return this.demands.list(query, user); }
   @Get('status') status(@CurrentUser() user: AuthUser) { return this.demands.status(user); }
-  @Get('directories') directories(@CurrentUser() user: AuthUser) { return this.demands.directories(user); }
+  @Get('directories') directories(@CurrentUser() user: AuthUser, @Query('includeReviewers') includeReviewers?: string) {
+    return this.demands.directories(user, includeReviewers === 'true');
+  }
   @Get('options') options(@Query() query: RecruitmentDemandOptionsQueryDto, @CurrentUser() user: AuthUser) { return this.demands.options(query, user); }
   @Get('intent-options') intentOptions(@Query() query: RecruitmentDemandIntentOptionsQueryDto, @CurrentUser() user: AuthUser) { return this.demands.intentOptions(query, user); }
   @Get(':id') detail(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthUser) { return this.demands.detail(id, user); }

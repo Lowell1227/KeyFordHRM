@@ -57,11 +57,49 @@ async function install(page: Page, initial = [history]) {
 }
 
 async function openDetail(page: Page, width: number, index = 0) {
-  if (width <= 768) await page.getByRole('button', { name: '打开详情', exact: true }).nth(index).click();
+  if (width <= 768) await page.locator('.talent-name-link:visible').nth(index).click();
   else await page.getByText(index ? second.name : candidate.name, { exact: true }).first().click();
+  await page.getByRole('button', { name: '人才跟进与历史' }).click();
   await expect(page.locator('.talent-follow-ups')).toBeVisible();
   return page.locator('.talent-follow-ups');
 }
+
+for (const width of [1440, 390]) test(`list follow-up actions preserve the arrangement at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 860 });
+  const state = await install(page);
+  await page.goto('/talents');
+  await expect(page.getByRole('combobox', { name: '负责范围' })).toHaveCount(0);
+  await page.getByRole('button', { name: '首次跟进', exact: true }).filter({ visible: true }).click();
+  const first = page.getByRole('dialog', { name: second.name + ' · 跟进' });
+  await expect(first.getByPlaceholder('本次沟通要点（必填）')).toBeVisible();
+  await first.getByRole('button', { name: '关闭此对话框' }).click();
+  await page.getByRole('button', { name: '查看安排', exact: true }).filter({ visible: true }).click();
+  const schedule = page.getByRole('dialog', { name: candidate.name + ' · 跟进' });
+  await expect(schedule.getByLabel('当前跟进安排')).toContainText('2026-12-01');
+  await schedule.getByRole('button', { name: '记录跟进' }).click();
+  await schedule.getByPlaceholder('本次沟通要点（必填）').fill('已沟通，按原约定回访');
+  await schedule.getByRole('button', { name: '保存跟进' }).click();
+  await expect(schedule.getByText('已沟通，按原约定回访')).toBeVisible();
+  expect(state.writes).toHaveLength(1);
+  expect(state.writes[0]).toMatchObject({ expectedPlanId: history.id, nextFollowUpAt: null });
+  expect(state.writes[0]).not.toHaveProperty('completePlanId');
+  await expect(schedule.getByLabel('当前跟进安排')).toContainText('2026-12-01');
+});
+
+test('a recruitment reader can see the arrangement without a write action', async ({ page }) => {
+  const state = await install(page);
+  await page.route('**/api/v1/auth/me', route => route.fulfill(envelope({
+    id: 'reader', sysRole: 'employee', hrCapabilities: ['recruitment_view'], businessCapabilities: {},
+  })));
+  await page.goto('/talents');
+  await expect(page.getByRole('button', { name: '建档', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '首次跟进', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '查看安排', exact: true }).filter({ visible: true }).click();
+  const panel = page.getByRole('dialog', { name: candidate.name + ' · 跟进' });
+  await expect(panel.getByLabel('当前跟进安排')).toContainText('2026-12-01');
+  await expect(panel.getByRole('button', { name: /记录跟进|完成并记录|取消安排/ })).toHaveCount(0);
+  expect(state.writes).toEqual([]);
+});
 
 for (const timezoneId of ['Asia/Shanghai', 'America/Los_Angeles']) {
   test.describe(timezoneId, () => {
@@ -111,7 +149,7 @@ for (const width of [1440, 390]) {
     const state = await install(page, [{ ...history, nextFollowUpAt: null, planStatus: 'none' }]); await page.goto('/talents');
     const timeline = await openDetail(page, width);
     await expect(timeline).toContainText('已经读取的历史沟通');
-    await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+    await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
     const form = timeline.locator('form');
     await form.getByPlaceholder('本次沟通要点（必填）').fill('保存成功但读取暂时失败的沟通');
     await form.getByPlaceholder('跟进日期', { exact: true }).fill('2026-11-20');
@@ -143,7 +181,7 @@ test('an uncertain write that did not commit requires a successful history check
   });
   await page.goto('/talents');
   const timeline = await openDetail(page, 1440);
-  await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+  await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
   const form = timeline.locator('form'), summary = form.getByPlaceholder('本次沟通要点（必填）');
   const save = form.getByRole('button', { name: '保存跟进', exact: true });
   await summary.fill('断网前的记录草稿');
@@ -241,7 +279,7 @@ test('closing a pending follow-up save cannot refresh or notify a different cand
   await mountSwitchableTimeline(page);
   const timeline = page.locator('.talent-follow-ups');
   await expect(timeline).toContainText('已经读取的历史沟通');
-  await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+  await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
   await timeline.getByPlaceholder('本次沟通要点（必填）').fill('尚未返回的保存');
   await timeline.getByRole('button', { name: '保存跟进', exact: true }).click(); await started;
   await page.getByRole('button', { name: '切换候选人', exact: true }).click();
@@ -307,7 +345,7 @@ test('supplementing history preserves the pending arrangement, and cancelling cr
   const timeline = await openDetail(page, 1440);
   const current = timeline.getByLabel('当前跟进安排', { exact: true });
   await expect(current).toContainText('逾期');
-  await timeline.getByRole('button', { name: '补充记录', exact: true }).click();
+  await timeline.getByRole('button', { name: '记录跟进', exact: true }).click();
   const form = timeline.locator('form');
   await expect(form.getByPlaceholder('不设置', { exact: true })).toHaveCount(0);
   await form.getByPlaceholder('本次沟通要点（必填）').fill('补录旧沟通');

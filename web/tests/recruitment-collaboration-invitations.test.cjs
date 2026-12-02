@@ -183,7 +183,7 @@ test('read-only application list offers viewing, not handling or a stale candida
   view.state.pickerOpen.value = true;
   const buttons = view.buttons(row);
   assert.ok(buttons.some(button => button.label === '查看'));
-  for (const label of ['办理', '新增应聘', '填写应聘']) assert.ok(!buttons.some(button => button.label === label), label);
+  for (const label of ['办理', '建立应聘', '填写应聘']) assert.ok(!buttons.some(button => button.label === label), label);
 });
 
 test('workbench all-invitations retains the personal feedback or upcoming intent', async t => {
@@ -354,7 +354,7 @@ test('operator list allows creation/edit but offers neither deletion checkboxes 
   const view = mount(t, 'views/talent/TalentListView.vue', { user: operator }); await flush();
   view.state.list.value = [talent];
   const labels = view.buttons(talent).map(button => button.label);
-  assert.ok(labels.includes('新增人才'));
+  assert.ok(labels.includes('建档'));
   assert.ok(labels.includes('编辑'));
   for (const label of ['删除', '批量删除', '导出应聘记录']) assert.ok(!labels.includes(label), label);
   assert.ok(!view.nodes(talent).some(node => node.type?.name === 'el-checkbox'));

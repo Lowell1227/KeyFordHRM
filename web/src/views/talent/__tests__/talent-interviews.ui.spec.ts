@@ -38,7 +38,7 @@ async function install(page: Page, role: 'hr' | 'hr_user' | 'employee', writes: 
 test('review-only talent detail has no write actions', async ({ page }) => {
   await install(page, 'hr_user');
   await page.goto('/talents');
-  await expect(page.getByRole('button', { name: '新增人才', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '建档', exact: true })).toHaveCount(0);
   await page.getByText(candidate.name, { exact: true }).first().click();
   for (const name of ['编辑', '删除', '办理入职', '转发', '记一条', '新增面试']) {
     await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
@@ -232,7 +232,7 @@ test(`pasted invitation extracts one official meeting link into an editable fiel
   await page.setViewportSize({ width, height: 900 });
   await install(page, 'hr', writes);
   await page.goto('/talents');
-  if (width === 390) await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (width === 390) await page.locator('.talent-name-link:visible').click();
   else await page.getByText(candidate.name, { exact: true }).first().click();
   await page.getByRole('button', { name: '新增面试', exact: true }).click();
   const form = page.locator('.interview-panel__editor');
@@ -334,7 +334,7 @@ for (const width of [1440, 1024, 390]) {
 test('mobile editor validates fields and submits multiple participants without rendering invitation HTML', async ({ page }) => {
   const writes: Array<Record<string, unknown>> = [];
   await page.setViewportSize({ width: 390, height: 844 }); await install(page, 'hr', writes);
-  await page.goto('/talents'); await page.getByRole('button', { name: '打开详情', exact: true }).click();
+  await page.goto('/talents'); await page.locator('.talent-name-link:visible').click();
   await page.getByRole('button', { name: '新增面试', exact: true }).click();
   await page.getByRole('button', { name: '保存邀约', exact: true }).click();
   await expect(page.getByText('请选择开始时间', { exact: true })).toBeVisible();

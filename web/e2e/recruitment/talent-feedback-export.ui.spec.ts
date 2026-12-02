@@ -31,6 +31,7 @@ for (const width of [1440, 390]) {
     await expect(page.getByRole('button', { name: '导出应聘记录', exact: true })).toBeVisible();
     await page.getByTestId('talent-filter-application-position').click();
     await page.getByRole('option', { name: '财务', exact: true }).click();
+    await page.getByRole('button', { name: '更多筛选' }).click();
     await page.getByTestId('talent-filter-application-stage').click();
     await page.getByRole('option', { name: '已淘汰', exact: true }).click();
     await page.getByPlaceholder('最低元/月', { exact: true }).fill('5501');
@@ -45,7 +46,7 @@ for (const width of [1440, 390]) {
     expect(queries.at(-1)?.get('applicationPosition')).toBe('财务');
     expect(queries.at(-1)?.get('applicationStage')).toBe('rejected');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    expect(await page.locator('.talent-filter-bar__switches').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    expect(await page.locator('.talent-filter-bar__switches').first().evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await page.screenshot({ path: testInfo.outputPath('application-export.png'), fullPage: true, animations: 'disabled' });
   });
 }

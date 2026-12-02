@@ -38,7 +38,7 @@ async function openTalent(page: Page, name: string, mobile: boolean) {
   await page.goto('/talents');
   await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').fill(name);
   await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').press('Enter');
-  if (mobile) await page.locator('.mobile-result-card').filter({ hasText: name }).getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await page.locator('.mobile-result-card').filter({ hasText: name }).locator('.talent-name-link:visible').click();
   else await page.getByText(name, { exact: true }).first().click();
   await expect(page.locator('.talent-detail-drawer')).toBeVisible();
 }
@@ -102,24 +102,25 @@ test('real recruitment pages: interviewer feedback, independent hiring, intake r
   const browserErrors: string[] = [];
   page.on('pageerror', e => browserErrors.push(e.message));
   await as(page, actors.editor!, '/talents');
-  await page.getByRole('button', { name: '新增人才', exact: true }).click();
+  await page.getByRole('button', { name: '建档', exact: true }).click();
   await page.getByPlaceholder('候选人姓名').fill(name);
   await page.getByPlaceholder('11 位手机号').fill(phone);
   await page.getByTestId('talent-form-source').click();
   await page.getByRole('option', { name: '其他', exact: true }).click();
   const created = response(page, 'POST', '/talents');
-  await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+  await page.getByRole('button', { name: '存入人才库', exact: true }).click();
   expect((await created).status()).toBe(201);
   await openTalent(page, name, mobile);
   const detail = page.locator('.talent-detail-drawer'), panel = detail.locator('.application-panel');
-  await detail.getByRole('button', { name: '补充记录', exact: true }).click();
+  await detail.getByRole('button', { name: '人才跟进与历史' }).click();
+  await detail.getByRole('button', { name: '记录跟进', exact: true }).click();
   await detail.getByPlaceholder('本次沟通要点（必填）').fill('虚构候选人沟通，准备安排面试');
   await detail.getByRole('button', { name: '保存跟进', exact: true }).click();
-  await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   await panel.getByLabel('岗位名称', { exact: true }).fill('虚构研发岗位');
   await panel.getByLabel('招聘批次', { exact: true }).fill(prefix);
   const applicationCreated = page.waitForResponse(r => r.url().includes('/talent-recruitment/candidates/') && r.request().method() === 'POST');
-  await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   const application = (await (await applicationCreated).json()).data;
   await expect(panel.locator('.application-panel__stage')).toHaveText('初筛');
   await command(panel, '进入面试');
@@ -234,10 +235,10 @@ for (const restoreEarlier of [false, true]) test(restoreEarlier
       await command(panel, '撤回应聘');
       await expect(panel.locator('.application-panel__stage')).toHaveText('已撤回');
     }
-    await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     await panel.getByLabel('岗位名称', { exact: true }).fill('虚构岗位 B');
     const created = response(page, 'POST', '/talent-recruitment/candidates/' + candidate.id + '/applications');
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
     const b = (await (await created).json()).data;
     await command(panel, '提交录用', '新的虚构岗位录用确认');
     await expect(panel.locator('.application-panel__stage')).toHaveText('待录用确认');

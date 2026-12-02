@@ -271,7 +271,7 @@ async function save() {
       const response = (cause as { response?: { status: number; data?: { message?: string | string[] } } }).response;
       conflict.value = !isCreate && response?.status === 409;
       if (isCreate && response?.status === 409) error.value = '此前已保存了不同的应聘内容。请取消编辑，刷新并核对应聘记录。';
-      else if (isCreate && (!response || response.status >= 500)) error.value = '暂时无法确认是否保存成功。保留当前内容，再点“保存应聘”可核对本次提交。';
+      else if (isCreate && (!response || response.status >= 500)) error.value = '暂未确认建立结果。保留当前内容，再点「建立应聘」核对本次提交。';
       const messages = response?.data?.message;
       if (response?.status === 400) departmentError.value = (Array.isArray(messages) ? messages : [messages]).filter(message => message && /部门|deptId/.test(message)).join('；');
     }
@@ -398,7 +398,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
   <section v-loading="loading" class="application-panel">
     <header><h4>应聘记录</h4><div class="application-panel__actions">
       <el-tooltip content="刷新应聘记录"><el-button :icon="Refresh" size="small" aria-label="刷新应聘记录" :disabled="busy || editing || !!command" @click="loadList" /></el-tooltip>
-      <el-button v-if="editable" size="small" :icon="Plus" :disabled="busy || loading" @click="openEditor(true)">新增应聘</el-button>
+      <el-button v-if="editable && !(editing && creating)" size="small" :icon="Plus" :disabled="busy || loading" @click="openEditor(true)">建立应聘</el-button>
     </div></header>
     <el-select v-if="rows.length" :model-value="selectionError ? '' : selectedId" aria-label="选择应聘记录" placeholder="选择应聘记录" fit-input-width :disabled="busy || loading" @change="(id: string) => select(id)">
       <el-option v-for="row in rows" :key="row.id" :value="row.id" :label="[row.positionName, row.recruitmentBatch, applicationStageLabel(row)].filter(Boolean).join(' · ')" />
@@ -419,7 +419,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
           <div v-if="intentTotal > 20" class="application-panel__actions"><el-button link :disabled="intentPage <= 1 || intentLoading" @click="intentPage--; loadIntentOptions()">上一页需求</el-button><span>{{ intentPage }} / {{ Math.ceil(intentTotal / 20) }}</span><el-button link :disabled="intentPage * 20 >= intentTotal || intentLoading" @click="intentPage++; loadIntentOptions()">下一页需求</el-button></div>
         </el-form-item>
         <el-form-item label="本次应聘来源（选填）"><el-select v-model="form.sourceChannel" clearable aria-label="本次应聘来源"><el-option v-for="source in TALENT_SOURCE_CHANNELS" :key="source" :value="source" :label="TALENT_SOURCE_LABELS[source]" /></el-select></el-form-item>
-        <el-form-item label="岗位名称" prop="positionName"><el-input v-model="form.positionName" maxlength="100" /></el-form-item>
+        <el-form-item label="岗位名称" prop="positionName"><el-input v-model="form.positionName" aria-label="岗位名称" maxlength="100" /></el-form-item>
         <el-form-item label="招聘批次" prop="recruitmentBatch"><el-input v-model="form.recruitmentBatch" maxlength="100" /></el-form-item>
         <el-form-item label="部门（选填）" prop="deptId" :error="departmentError"><el-select v-model="form.deptId" clearable filterable @change="departmentError = ''"><el-option v-for="dept in departmentOptions" :key="dept.id" :value="dept.id" :label="dept.name" :disabled="dept.disabled" /></el-select></el-form-item>
         <el-form-item label="应聘负责人"><el-select v-model="form.ownerId" clearable filterable remote :remote-method="searchOwners" :loading="searching" placeholder="默认当前经办" @focus="searchOwners()"><el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="[owner.name, owner.deptName].filter(Boolean).join(' · ')" /></el-select></el-form-item>
@@ -428,7 +428,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
       <el-form-item v-if="intentChanged" label="意向需求变更原因" required :error="intentError"><el-input v-model="form.intentChangeReason" aria-label="意向需求变更原因" type="textarea" :rows="2" maxlength="2000" show-word-limit /></el-form-item>
       <el-alert v-if="intentLoadError" :title="intentLoadError" type="error" :closable="false"><el-button link type="primary" @click="loadIntentOptions()">重试意向需求</el-button></el-alert>
       <el-alert v-if="optionsError" :title="optionsError" type="error" :closable="false"><el-button link type="primary" @click="loadOptions">重试选项</el-button></el-alert>
-      <div class="application-panel__actions"><el-button @click="cancelEditor">取消编辑</el-button><el-button type="primary" :loading="busy" :disabled="loading || conflict || (!creating && !canEditRecord)" @click="save">保存应聘</el-button></div>
+      <div class="application-panel__actions"><el-button @click="cancelEditor">取消编辑</el-button><el-button type="primary" :loading="busy" :disabled="loading || conflict || (!creating && !canEditRecord)" @click="save">{{ creating ? '建立应聘' : '保存修改' }}</el-button></div>
     </el-form>
     <template v-else-if="current">
       <dl><dt>本次应聘阶段</dt><dd class="application-panel__stage">{{ applicationStageLabel(current) }}</dd><dt>应聘负责人</dt><dd>{{ current.ownerName || '未指定' }}</dd><dt>部门</dt><dd>{{ current.departmentNameSnapshot || '未指定' }}</dd><dt>预计到岗</dt><dd>{{ current.expectedEntryDate ? formatDate(current.expectedEntryDate) : '未填写' }}</dd></dl>

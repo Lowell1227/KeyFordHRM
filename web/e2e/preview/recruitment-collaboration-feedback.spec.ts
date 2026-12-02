@@ -142,7 +142,7 @@ async function openTalent(page: Page, name: string, mobile: boolean) {
   await keyword.press('Enter');
   const row = page.locator(mobile ? '.mobile-result-card' : '.el-table__row').filter({ hasText: name }).filter({ visible: true });
   await expect(row).toHaveCount(1);
-  if (mobile) await row.getByRole('button', { name: '打开详情', exact: true }).click();
+  if (mobile) await row.locator('.talent-name-link:visible').click();
   else await row.getByText(name, { exact: true }).click();
   await expect(page.locator('.talent-detail-drawer')).toBeVisible();
 }
@@ -162,10 +162,11 @@ test('shared recruitment read boundaries, demographic editing and independent hi
   });
   try {
     await as(page, editor, '/talents');
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     const form = page.locator('.talent-form');
     await form.getByPlaceholder('候选人姓名').fill(name);
     await form.getByPlaceholder('11 位手机号').fill(`170${randomInt(10000000, 99999999)}`);
+    await form.getByRole('button', { name: '补充资料' }).click();
     await field(page, form, '性别').locator('.el-radio-button').filter({ hasText: /^女$/ }).click();
     await field(page, form, '出生年份').locator('input').fill('2000');
     await field(page, form, '出生月份').locator('.el-select__wrapper').click();
@@ -175,7 +176,7 @@ test('shared recruitment read boundaries, demographic editing and independent hi
     await form.getByTestId('talent-form-source').locator('.el-select__wrapper').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
     const created = response(page, 'POST', '/talents');
-    await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await page.getByRole('button', { name: '存入人才库', exact: true }).click();
     const createdResponse = await created;
     expect(createdResponse.status()).toBe(201);
     const candidate = (await createdResponse.json()).data;
@@ -223,7 +224,7 @@ test('shared recruitment read boundaries, demographic editing and independent hi
     await panel.getByRole('button', { name: '修改应聘', exact: true }).click();
     await panel.getByLabel('招聘批次', { exact: true }).fill(`${prefix}_已编辑`);
     const savedApplication = response(page, 'PATCH', `/talent-recruitment/applications/${application.id}`);
-    await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+    await panel.getByRole('button', { name: '保存修改', exact: true }).click();
     const applicationResponse = await savedApplication;
     expect(applicationResponse.status()).toBe(200);
     application = (await applicationResponse.json()).data;
@@ -257,7 +258,7 @@ test('shared recruitment read boundaries, demographic editing and independent hi
       expect(new URL(queue.url()).searchParams.get('scope')).toBe('all');
       expect((await queue.json()).data.items.map((row: { id: string }) => row.id)).toEqual([application.id]);
       await expect(page.getByRole('tab', { name: '应聘办理', exact: true })).toHaveAttribute('aria-selected', 'true');
-      await expect(page.getByRole('button', { name: '新增应聘', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '建立应聘', exact: true })).toHaveCount(0);
       const interviewQueueLoaded = response(page, 'GET', '/talent-interviews/queue');
       await page.getByRole('tab', { name: '面试安排', exact: true }).click();
       const interviewQueue = await interviewQueueLoaded;

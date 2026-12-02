@@ -56,10 +56,10 @@ async function command(panel: Locator, name: string, note = '') {
   await expect(panel.locator('.application-panel__command')).toHaveCount(0);
 }
 async function application(panel: Locator, page: Page, candidateId: string, position: string) {
-  await panel.getByRole('button', { name: '新增应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   await panel.getByLabel('岗位名称', { exact: true }).fill(position);
   const saved = response(page, 'POST', `/talent-recruitment/candidates/${candidateId}/applications`);
-  await panel.getByRole('button', { name: '保存应聘', exact: true }).click();
+  await panel.getByRole('button', { name: '建立应聘', exact: true }).click();
   const result = await saved; expect(result.status()).toBe(201); return (await result.json()).data;
 }
 async function submitIntake(page: Page, intake: Locator) {
@@ -89,25 +89,26 @@ for (const width of [1440, 1024, 390]) test(`REC actual page closure ${width}`, 
   try {
     actors = fixture(prefix);
     await as(page, actors.editor!, '/talents');
-    await page.getByRole('button', { name: '新增人才', exact: true }).click();
+    await page.getByRole('button', { name: '建档', exact: true }).click();
     await page.getByPlaceholder('候选人姓名').fill(name);
     await page.getByPlaceholder('11 位手机号').fill(`170${Date.now().toString().slice(-8)}`);
     await page.getByTestId('talent-form-source').click();
     await page.getByRole('option', { name: '其他', exact: true }).click();
     const created = response(page, 'POST', '/talents');
-    await page.getByRole('button', { name: '加入人才库', exact: true }).click();
+    await page.getByRole('button', { name: '存入人才库', exact: true }).click();
     const result = await created; expect(result.status()).toBe(201); const candidate = (await result.json()).data;
     await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').fill(name);
     await page.getByPlaceholder('姓名 / 手机 / 公司 / 职位').press('Enter');
-    if (width < 768) await page.locator('.mobile-result-card').filter({ hasText: name }).getByRole('button', { name: '打开详情', exact: true }).click();
+    if (width < 768) await page.locator('.mobile-result-card').filter({ hasText: name }).locator('.talent-name-link:visible').click();
     else await page.getByText(name, { exact: true }).first().click();
     const detail = page.locator('.talent-detail-drawer'), follow = detail.locator('.talent-follow-ups'), panel = detail.locator('.application-panel');
-    await follow.getByRole('button', { name: '补充记录', exact: true }).click();
+    await detail.getByRole('button', { name: '人才跟进与历史' }).click();
+    await follow.getByRole('button', { name: '记录跟进', exact: true }).click();
     await follow.getByPlaceholder('本次沟通要点（必填）').fill('虚构初次沟通并安排跟进');
     await value(follow.getByPlaceholder('不设置', { exact: true }), '2035-12-01');
     await follow.getByRole('button', { name: '保存跟进', exact: true }).click();
     await expect(follow.getByRole('region', { name: '当前跟进安排' })).toContainText('2035-12-01');
-    await follow.getByRole('button', { name: '补充记录', exact: true }).click();
+    await follow.getByRole('button', { name: '记录跟进', exact: true }).click();
     await follow.getByPlaceholder('本次沟通要点（必填）').fill('仅补充，不结束安排');
     await follow.getByRole('button', { name: '保存跟进', exact: true }).click();
     await expect(follow.getByRole('region', { name: '当前跟进安排' })).toContainText('2035-12-01');

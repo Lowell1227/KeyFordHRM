@@ -101,19 +101,22 @@ async function close(done?: () => void) {
   if (unknown.value) { opened.value = false; done?.(); return; }
   if (await leave.prepareToLeave()) { opened.value = false; done?.(); }
 }
-function intake(posting?: RecruitmentPosting) { if (canEdit.value) void router.push({ path: '/recruitment/intakes', query: { demandId: props.demand.id, ...(posting ? { postingId: posting.id } : {}) } }); }
+function intake(posting?: RecruitmentPosting) {
+  if (!canEdit.value || (posting && (!posting.active || !props.demand.usable || props.demand.deletedAt))) return;
+  void router.push({ path: '/recruitment/intakes', query: { demandId: props.demand.id, ...(posting ? { postingId: posting.id, action: 'receive' } : {}) } });
+}
 watch([() => props.demand.id, () => auth.user?.id, canEdit], () => { ++epoch; ++formEpoch; rows.value = []; total.value = 0; page.value = 1; opened.value = false; current.value = null; intent.value = null; unknown.value = false; saving.value = false; if (canEdit.value) void list(); }, { immediate: true });
 onBeforeUnmount(() => { ++epoch; ++formEpoch; });
 </script>
 
 <template>
-  <section v-if="canEdit" class="posting-panel" aria-label="外部职位与收件"><header><h3>外部职位与收件</h3><div class="actions"><el-button :icon="Plus" :disabled="!demand.usable || saving" @click="edit()">{{ unknown ? '恢复本次登记' : '登记外部职位' }}</el-button><el-button @click="intake()">查看对应简历收件</el-button><el-tooltip content="刷新外部职位"><el-button :icon="Refresh" aria-label="刷新外部职位" :loading="loading" @click="list" /></el-tooltip></div></header>
+  <section v-if="canEdit" class="posting-panel" aria-label="外部职位与收件"><header><h3>外部职位与收件</h3><div class="actions"><el-button :icon="Plus" :disabled="!demand.usable || saving" @click="edit()">{{ unknown ? '恢复本次登记' : '登记发布' }}</el-button><el-button @click="intake()">查看收件</el-button><el-tooltip content="刷新外部职位"><el-button :icon="Refresh" aria-label="刷新外部职位" :loading="loading" @click="list" /></el-tooltip></div></header>
     <p v-if="demand.deletedAt" class="muted">需求已删除，原职位可停用或更换归属，不能新增登记或关联新收件。</p>
     <el-alert v-if="error && !opened" :title="error" type="error" :closable="false" />
     <p v-if="!loading && !rows.length" class="muted">暂无关联外部职位</p>
-    <ul class="posting-list"><li v-for="row in rows" :key="row.id"><strong>{{ row.channel }} · {{ row.name }}</strong><span>{{ row.active ? '使用中' : '已停用' }} · {{ row.verifiedIdentity ? '身份已核实' : '身份待核实，仅作线索' }} · {{ row.ownerName || '经办待核对' }}</span><a v-if="safePostingUrl(row.url)" :href="safePostingUrl(row.url)" target="_blank" rel="noopener noreferrer">查看外部职位</a><div class="actions"><el-button link type="primary" @click="edit(row)">查看 / 修改归属</el-button><el-button link type="primary" :disabled="!!demand.deletedAt" @click="intake(row)">登记该职位收件</el-button></div></li></ul>
+    <ul class="posting-list"><li v-for="row in rows" :key="row.id"><strong>{{ row.channel }} · {{ row.name }}</strong><span>{{ row.active ? '使用中' : '已停用' }} · {{ row.verifiedIdentity ? '身份已核实' : '身份待核实，仅作线索' }} · {{ row.ownerName || '经办待核对' }}</span><a v-if="safePostingUrl(row.url)" :href="safePostingUrl(row.url)" target="_blank" rel="noopener noreferrer">查看外部职位</a><div class="actions"><el-button link type="primary" @click="edit(row)">查看归属</el-button><el-button link type="primary" :disabled="!row.active || !demand.usable || !!demand.deletedAt" @click="intake(row)">收简历</el-button></div></li></ul>
     <ListPagination v-if="total" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="list" />
-    <el-dialog v-model="opened" :title="current ? '核对外部职位' : '登记外部职位'" width="min(620px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="close" class="posting-dialog">
+    <el-dialog v-model="opened" :title="current ? '核对外部职位' : '登记发布'" width="min(620px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="close" class="posting-dialog">
       <el-alert v-if="error" :title="error" type="error" :closable="false" /><el-button v-if="conflict && current" link type="primary" :disabled="saving" @click="reconfirm">读取新版本并保留输入</el-button>
       <p v-if="current" class="muted">当前归属：{{ current.demandId }} · 版本 {{ current.revision }}</p>
       <el-form label-position="top" :disabled="saving || conflict || unknown" @submit.prevent="save">
@@ -125,7 +128,7 @@ onBeforeUnmount(() => { ++epoch; ++formEpoch; });
         <el-form-item><el-switch v-model="form.active" active-text="用于新收件" /></el-form-item><el-form-item v-if="current" label="修改 / 更换归属原因" required :error="errors.reason"><el-input v-model="reason" type="textarea" :rows="2" maxlength="2000" aria-label="更换归属原因" /></el-form-item>
       </el-form>
       <el-collapse v-if="current?.events?.length"><el-collapse-item title="职位归属历史" name="history"><el-timeline><el-timeline-item v-for="(event, index) in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }} · 版本 {{ event.revision }}<p>{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event, current.events[index - 1])" :key="mapping.label"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
-      <template #footer><el-button :disabled="saving" @click="close()">{{ unknown ? '关闭，保留本次' : '取消' }}</el-button><el-button type="primary" :loading="saving" :disabled="conflict || !canEdit" @click="save">{{ unknown && !current ? '核对本次登记结果' : '保存职位归属' }}</el-button></template>
+      <template #footer><el-button :disabled="saving" @click="close()">{{ unknown ? '关闭，保留本次' : '取消' }}</el-button><el-button type="primary" :loading="saving" :disabled="conflict || !canEdit" @click="save">{{ unknown && !current ? '核对本次登记结果' : '保存' }}</el-button></template>
     </el-dialog>
   </section>
 </template>
