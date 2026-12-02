@@ -32,7 +32,7 @@ const lifecyclePanel = ref<InstanceType<typeof RecruitmentDemandLifecycle>>();
 const loading = ref(false), detailLoading = ref(false), saving = ref(false);
 const loadError = ref(''), detailError = ref(''), statusError = ref(''), resultMessage = ref('');
 const connection = ref<RecruitmentDemandStatus | null>(null);
-const filters = reactive({ keyword: '', status: '' as RecruitmentDemandSourceState | '', trackingState: '' as RecruitmentDemandTrackingState | '' });
+const filters = reactive({ recordScope: 'current' as 'current' | 'deleted', keyword: '', status: '' as RecruitmentDemandSourceState | '', trackingState: '' as RecruitmentDemandTrackingState | '' });
 const { page, pageSize, total, pageSizeOptions, reset } = usePagination();
 const workQueue = computed(() => route.query.workQueue === 'review' || route.query.workQueue === 'returned' ? route.query.workQueue : undefined);
 function queryPage(value: unknown, fallback: number) {
@@ -41,13 +41,13 @@ function queryPage(value: unknown, fallback: number) {
 }
 function readListQuery() {
   const size = queryPage(route.query.pageSize, 20), status = route.query.status, trackingState = route.query.trackingState;
-  return { keyword: typeof route.query.keyword === 'string' ? route.query.keyword : '',
+  return { recordScope: route.query.recordScope === 'deleted' ? 'deleted' as const : 'current' as const, keyword: typeof route.query.keyword === 'string' ? route.query.keyword : '',
     status: typeof status === 'string' && Object.prototype.hasOwnProperty.call(DEMAND_SOURCE_LABELS, status) ? status as RecruitmentDemandSourceState : '',
     trackingState: typeof trackingState === 'string' && Object.prototype.hasOwnProperty.call(DEMAND_TRACKING_LABELS, trackingState) ? trackingState as RecruitmentDemandTrackingState : '',
     page: queryPage(route.query.page, 1), pageSize: pageSizeOptions.includes(size) ? size : 20 };
 }
 const initialListQuery = readListQuery();
-Object.assign(filters, { keyword: initialListQuery.keyword, status: initialListQuery.status, trackingState: initialListQuery.trackingState });
+Object.assign(filters, { recordScope: initialListQuery.recordScope, keyword: initialListQuery.keyword, status: initialListQuery.status, trackingState: initialListQuery.trackingState });
 page.value = initialListQuery.page; pageSize.value = initialListQuery.pageSize;
 const drawerOpen = ref(false), mappingOpen = ref(false), mappingConflict = ref(false);
 const selectedId = ref('');
@@ -62,6 +62,9 @@ const localRevision = ref(0), localDemandId = ref(''), localRequest = ref<Recrui
 const localConflict = ref(false), localUnknown = ref(false), localError = ref('');
 const localAction = ref<RecruitmentDemandLocalAction | null>(null), localActionReason = ref(''), localActionError = ref(''), localActionBlocked = ref(false);
 const localActionRevision = ref(0), localActionDemandId = ref('');
+const deleting = ref<RecruitmentDemandView | null>(null), deleteReason = ref(''), deleteReasonError = ref(''), deleteError = ref(''), deleteBlocked = ref(false);
+let deletionSession = 0;
+function canDeleteDemand(row: RecruitmentDemandView) { return canEdit.value && !row.deletedAt && !!row.allowedActions?.includes('delete'); }
 const syncOpen = ref(false), syncDates = ref<[string, string] | null>(null), syncError = ref('');
 interface SyncIntent { requestId: string; from: string; to: string; cursor: string | null }
 const syncIntent = ref<SyncIntent | null>(null), syncRecovering = ref(false), syncStorageError = ref(''), syncBusy = ref(false);
@@ -86,9 +89,9 @@ const returnTarget = computed(() => {
     ? { path: '/talents', query: { candidateId, applicationId } } : null;
 });
 const leave = useRecruitmentLeaveGuard({
-  dirty: () => localOpen.value || !!(localRequest.value && localUnknown.value) || localAction.value !== null || mappingOpen.value || (syncOpen.value && !syncIntent.value && !!syncDates.value),
+  dirty: () => deleting.value !== null || localOpen.value || !!(localRequest.value && localUnknown.value) || localAction.value !== null || mappingOpen.value || (syncOpen.value && !syncIntent.value && !!syncDates.value),
   busy: () => saving.value,
-  discard: () => { mappingOpen.value = false; syncOpen.value = false; localOpen.value = false; localAction.value = null; },
+  discard: () => { deleting.value = null; ++deletionSession; mappingOpen.value = false; syncOpen.value = false; localOpen.value = false; localAction.value = null; },
 });
 
 async function loadList() {
@@ -96,7 +99,7 @@ async function loadList() {
   const token = ++listSession;
   loading.value = true; loadError.value = '';
   try {
-    const result = await recruitmentDemandsApi.list({ keyword: filters.keyword.trim() || undefined,
+    const result = await recruitmentDemandsApi.list({ ...(filters.recordScope === 'deleted' ? { recordScope: 'deleted' as const } : {}), keyword: filters.keyword.trim() || undefined,
       status: filters.status || undefined, ...(filters.trackingState ? { trackingState: filters.trackingState } : {}), workQueue: workQueue.value, page: page.value, pageSize: pageSize.value });
     if (token !== listSession) return;
     rows.value = result.items; total.value = result.total;
@@ -110,15 +113,72 @@ async function loadConnection() {
   try { const result = await recruitmentDemandsApi.status(); if (token === connectionSession) connection.value = result; }
   catch (cause) { if (token === connectionSession) { connection.value = null; statusError.value = demandErrorMessage(cause); } }
 }
-async function changePage() {
-  await router.replace({ query: { ...route.query, keyword: filters.keyword.trim() || undefined, status: filters.status || undefined, trackingState: filters.trackingState || undefined,
+async function changePage(clearWorkQueue = false) {
+  await router.replace({ query: { ...route.query, ...(clearWorkQueue ? { workQueue: undefined } : {}), recordScope: filters.recordScope === 'deleted' ? 'deleted' : undefined, keyword: filters.keyword.trim() || undefined, status: filters.status || undefined, trackingState: filters.trackingState || undefined,
     page: String(page.value), pageSize: String(pageSize.value) } });
   await loadList();
 }
 async function search() { page.value = 1; await changePage(); }
-async function resetFilters() { filters.keyword = ''; filters.status = ''; filters.trackingState = ''; reset(); await changePage(); }
+async function resetFilters() { filters.recordScope = 'current'; filters.keyword = ''; filters.status = ''; filters.trackingState = ''; reset(); await changePage(); }
+async function changeRecordScope() {
+  page.value = 1; await changePage(true);
+}
+
+async function beginDelete(row: RecruitmentDemandView) {
+  if (!canDeleteDemand(row) || saving.value) return;
+  if (lifecyclePanel.value && !await lifecyclePanel.value.prepareToLeave()) return;
+  if (!await leave.prepareToLeave() || !canDeleteDemand(row)) return;
+  ++deletionSession; deleting.value = { ...row }; deleteReason.value = ''; deleteReasonError.value = ''; deleteError.value = ''; deleteBlocked.value = false;
+}
+async function closeDelete(done?: () => void) {
+  if (saving.value) return;
+  if (deleting.value?.deletedAt) { deleting.value = null; ++deletionSession; done?.(); return; }
+  if (await leave.prepareToLeave()) { deleting.value = null; ++deletionSession; done?.(); }
+}
+async function refreshDeletion() {
+  const row = deleting.value;
+  if (!row || saving.value || !canRead.value) return;
+  const token = deletionSession; saving.value = true;
+  try {
+    const fresh = await recruitmentDemandsApi.detail(row.id);
+    if (token !== deletionSession) return;
+    deleting.value = fresh; deleteBlocked.value = !canDeleteDemand(fresh);
+    deleteError.value = fresh.deletedAt ? '该需求已经删除，无需再次提交。' : deleteBlocked.value ? '当前无删除权限，已填写原因保留。' : '';
+    if (fresh.deletedAt) {
+      if (current.value?.id === fresh.id) current.value = fresh;
+      await loadList();
+    }
+  } catch (cause) { if (token === deletionSession) { deleteBlocked.value = true; deleteError.value = demandErrorMessage(cause); } }
+  finally { if (token === deletionSession) saving.value = false; }
+}
+async function submitDelete() {
+  const row = deleting.value;
+  if (!row || !canDeleteDemand(row) || saving.value || deleteBlocked.value) return;
+  const reason = deleteReason.value.trim();
+  deleteReasonError.value = !reason ? '请填写删除原因' : reason.length > 1000 ? '删除原因最多1000字' : '';
+  if (deleteReasonError.value) return;
+  const token = deletionSession; saving.value = true; deleteError.value = '';
+  try {
+    const result = await recruitmentDemandsApi.remove(row.id, { expectedRevision: row.revision, reason });
+    if (token !== deletionSession) return;
+    deleting.value = null; deleteReason.value = ''; resultMessage.value = '招聘需求已删除，原应聘、面试和入职记录保留。';
+    if (current.value?.id === row.id) {
+      current.value = { ...current.value, ...result, deletedByName: auth.user?.name || null, allowedActions: [], usable: false };
+      try { const fresh = await recruitmentDemandsApi.detail(row.id); if (token === deletionSession && current.value?.id === row.id) current.value = fresh; }
+      catch { if (token === deletionSession) detailError.value = '需求已删除，详情暂未刷新，请重新读取历史记录。'; }
+    }
+    await loadList();
+    if (token === deletionSession && page.value > 1 && !rows.value.length && total.value) { page.value = Math.ceil(total.value / pageSize.value); await changePage(); }
+  } catch (cause) {
+    if (token !== deletionSession) return;
+    const status = (cause as { response?: { status?: number } }).response?.status;
+    deleteBlocked.value = !status || status >= 500 || status === 409 || status === 403 || status === 404;
+    deleteError.value = !status || status >= 500 ? '暂不能确认删除结果，原因已保留。请先重新核对，不要重复发起。' : demandErrorMessage(cause);
+  } finally { if (token === deletionSession) saving.value = false; }
+}
 function changeWorkQueue(value: string) {
   void router.replace({ query: { ...route.query, workQueue: value === 'review' || value === 'returned' ? value : undefined,
+    recordScope: value === 'review' || value === 'returned' ? undefined : route.query.recordScope,
     keyword: filters.keyword.trim() || undefined, status: filters.status || undefined, trackingState: filters.trackingState || undefined, page: '1', pageSize: String(pageSize.value) } });
 }
 async function openDetail(row: Pick<RecruitmentDemandView, 'id'>) {
@@ -373,6 +433,7 @@ watch(() => [localForm.deptId, localForm.positionId, localForm.headcount, localF
   (['deptId', 'positionId', 'headcount', 'reason'] as const).forEach((key, index) => { if (values[index] !== previous[index]) localErrors[key] = ''; });
 });
 watch(() => auth.user?.id, actorId => {
+  ++deletionSession; deleting.value = null; deleteReason.value = '';
   ++localSession; ++detailSession; localOpen.value = false; localAction.value = null; localRequest.value = null; current.value = null; drawerOpen.value = false;
   saving.value = false; detailLoading.value = false; directoryLoading.value = false;
   ++syncSession;
@@ -384,16 +445,16 @@ watch(canRead, allowed => {
   if (allowed) { void loadList(); void loadConnection(); }
   else { ++listSession; ++detailSession; ++connectionSession; ++localSession; rows.value = []; total.value = 0; current.value = null; drawerOpen.value = false; mappingOpen.value = false; syncOpen.value = false; localOpen.value = false; localAction.value = null; localRequest.value = null; connection.value = null; }
 }, { immediate: true });
-watch(() => [route.query.workQueue, route.query.keyword, route.query.status, route.query.page, route.query.pageSize, route.query.trackingState], (values, previous) => {
+watch(() => [route.query.workQueue, route.query.keyword, route.query.status, route.query.page, route.query.pageSize, route.query.trackingState, route.query.recordScope], (values, previous) => {
   const next = readListQuery();
-  if (values[0] === previous[0] && filters.keyword === next.keyword && filters.status === next.status && filters.trackingState === next.trackingState && page.value === next.page && pageSize.value === next.pageSize) return;
-  Object.assign(filters, { keyword: next.keyword, status: next.status, trackingState: next.trackingState });
+  if (values[0] === previous[0] && filters.recordScope === next.recordScope && filters.keyword === next.keyword && filters.status === next.status && filters.trackingState === next.trackingState && page.value === next.page && pageSize.value === next.pageSize) return;
+  Object.assign(filters, { recordScope: next.recordScope, keyword: next.keyword, status: next.status, trackingState: next.trackingState });
   page.value = next.page; pageSize.value = next.pageSize; void loadList();
 });
 watch(() => [route.query.demandId, auth.user?.id, canRead.value] as const, ([id, , allowed]) => {
   if (allowed && typeof id === 'string' && id) void openDetail({ id });
 }, { immediate: true });
-onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++syncSession; ++localSession; });
+onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++connectionSession; ++syncSession; ++localSession; });
 </script>
 
 <template>
@@ -407,6 +468,7 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
     <template #filters>
       <QueryFilterPanel>
         <el-form :inline="true" @submit.prevent="search">
+          <el-form-item label="记录范围"><el-select v-model="filters.recordScope" aria-label="招聘需求记录范围" @change="changeRecordScope"><el-option label="当前记录" value="current" /><el-option label="已删除" value="deleted" /></el-select></el-form-item>
           <el-form-item label="办理范围"><el-select :model-value="workQueue || ''" aria-label="招聘需求办理范围" @change="changeWorkQueue"><el-option label="全部需求" value="" /><el-option v-if="canReviewDemand || workQueue === 'review'" label="待我审核" value="review" /><el-option v-if="canEdit || workQueue === 'returned'" label="退回待我修改" value="returned" /></el-select></el-form-item>
           <el-form-item label="关键字"><el-input v-model="filters.keyword" clearable placeholder="部门、岗位或单号" /></el-form-item>
           <el-form-item label="审核状态"><el-select v-model="filters.status" clearable placeholder="全部状态" aria-label="招聘需求状态"><el-option v-for="(label, key) in DEMAND_SOURCE_LABELS" :key="key" :value="key" :label="label" /></el-select></el-form-item>
@@ -433,10 +495,10 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
         <el-table-column label="部门" min-width="170"><template #default="{ row }">{{ demandDepartmentLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="招聘人数" min-width="110"><template #default="{ row }">{{ demandHeadcountLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="剩余名额" width="100"><template #default="{ row }">{{ row.sourceState === 'approved' ? describeDemandSeats(row).remaining : '—' }}</template></el-table-column>
-        <el-table-column label="审核状态" width="110"><template #default="{ row }"><el-tag :type="row.sourceState === 'approved' ? 'success' : 'info'" size="small">{{ demandStateLabel(row as RecruitmentDemandView) }}</el-tag></template></el-table-column>
+        <el-table-column label="审核状态" width="110"><template #default="{ row }"><el-tag :type="!row.deletedAt && row.sourceState === 'approved' ? 'success' : 'info'" size="small">{{ demandStateLabel(row as RecruitmentDemandView) }}</el-tag></template></el-table-column>
         <el-table-column label="招聘进度" width="110"><template #default="{ row }">{{ demandTrackingLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="下一步" min-width="170"><template #default="{ row }">{{ demandNextStep(row as RecruitmentDemandView) }}</template></el-table-column>
-        <el-table-column label="操作" width="90" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDetail(row as RecruitmentDemandView)">查看</el-button></template></el-table-column>
+        <el-table-column label="操作" width="140" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDetail(row as RecruitmentDemandView)">查看</el-button><el-button v-if="canDeleteDemand(row as RecruitmentDemandView)" link type="danger" :disabled="saving" @click="beginDelete(row as RecruitmentDemandView)">删除</el-button></template></el-table-column>
       </el-table>
     </template>
     <template #mobile-list>
@@ -444,20 +506,21 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
         <el-empty v-if="!loading && !rows.length && !loadError" description="暂无招聘需求" />
         <MobileResultCard v-for="row in rows" :key="row.id">
           <template #title>{{ row.positionName || row.rawPosition || '岗位待核对' }}</template>
-          <template #status><el-tag size="small">{{ demandStateLabel(row) }}</el-tag></template>
+          <template #status><el-tag :type="row.deletedAt ? 'info' : undefined" size="small">{{ demandStateLabel(row) }}</el-tag></template>
           <p class="muted">{{ demandOriginLabel(row) }}</p>
           <dl><dt>部门</dt><dd>{{ demandDepartmentLabel(row) }}</dd><dt>招聘人数</dt><dd>{{ demandHeadcountLabel(row) }}</dd><template v-if="row.sourceState === 'approved'"><dt>剩余名额</dt><dd>{{ describeDemandSeats(row).remaining }}</dd><dt>招聘进度</dt><dd>{{ demandTrackingLabel(row) }}</dd></template><dt>下一步</dt><dd>{{ demandNextStep(row) }}</dd></dl>
-          <template #actions><el-button link type="primary" @click="openDetail(row)">查看需求</el-button></template>
+          <template #actions><el-button link type="primary" @click="openDetail(row)">查看需求</el-button><el-button v-if="canDeleteDemand(row)" link type="danger" :disabled="saving" @click="beginDelete(row)">删除</el-button></template>
         </MobileResultCard>
       </div>
     </template>
-    <template #pagination><ListPagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="changePage" /></template>
+    <template #pagination><ListPagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="changePage()" /></template>
     <template #detail>
       <BusinessDetailDrawer v-model="drawerOpen" title="招聘需求详情" variant="standard" :loading="detailLoading" :saving="saving" :before-close="closeDetail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false"><el-button v-if="selectedId" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留核对输入</el-button></el-alert>
         <template v-if="current">
+          <el-alert v-if="current.deletedAt" data-testid="demand-deleted-notice" title="招聘需求已删除，以下为历史记录" type="info" :closable="false"><p>{{ current.deletedByName || '—' }} · {{ formatDate(current.deletedAt) }}</p><p class="event-reason">{{ current.deletionReason }}</p></el-alert>
           <section class="demand-summary" aria-label="招聘需求概要" data-testid="demand-summary">
-            <header><h2>{{ current.positionName || current.rawPosition || '岗位待核对' }}</h2><el-tag :type="isApproved ? 'success' : 'info'">{{ demandStateLabel(current) }}</el-tag></header>
+            <header><h2>{{ current.positionName || current.rawPosition || '岗位待核对' }}</h2><el-tag :type="!current.deletedAt && isApproved ? 'success' : 'info'">{{ demandStateLabel(current) }}</el-tag></header>
             <dl><dt>申请部门</dt><dd>{{ demandDepartmentLabel(current) }}</dd><dt>招聘人数</dt><dd>{{ demandHeadcountLabel(current) }}</dd><dt>下一步</dt><dd>{{ demandNextStep(current) }}</dd>
               <template v-if="isLocalDemand(current) && current.sourceState === 'pending'"><dt>提交人</dt><dd>{{ current.submittedByName || '—' }}<span v-if="current.submittedAt"> · {{ formatDate(current.submittedAt) }}</span></dd><dt>{{ (current.reviewers?.length || 0) > 1 ? '可审核人员' : '审核人' }}</dt><dd>{{ current.reviewers?.map(reviewer => reviewer.name).join('、') || '未设置审核人' }}</dd></template>
               <template v-if="isApproved"><dt>招聘进度</dt><dd>{{ demandTrackingLabel(current) }}</dd></template>
@@ -465,8 +528,8 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
             </dl>
             <p v-if="returnReason" class="return-reason"><strong>退回意见：</strong>{{ returnReason }}</p>
           </section>
-          <el-alert v-if="detailIssues.length" title="需处理的异常" type="warning" :closable="false"><ul class="issues"><li v-for="issue in detailIssues" :key="issue">{{ issue }}</li></ul></el-alert>
-          <section v-if="!isLocalDemand(current)" class="mapping-section" aria-label="部门、岗位和人数核对">
+          <el-alert v-if="detailIssues.length && !current.deletedAt" title="需处理的异常" type="warning" :closable="false"><ul class="issues"><li v-for="issue in detailIssues" :key="issue">{{ issue }}</li></ul></el-alert>
+          <section v-if="!current.deletedAt && !isLocalDemand(current)" class="mapping-section" aria-label="部门、岗位和人数核对">
             <h3>部门、岗位和人数核对</h3>
             <dl><dt>来源部门</dt><dd>{{ current.rawDepartment || '—' }}</dd><dt>来源岗位</dt><dd>{{ current.rawPosition || '—' }}</dd><dt>来源人数</dt><dd>{{ current.rawHeadcount || '—' }}</dd></dl>
             <el-button v-if="canEdit && !mappingOpen" :disabled="saving || detailLoading" @click="beginMapping">核对部门、岗位和人数</el-button>
@@ -480,7 +543,7 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
             </el-form>
           </section>
           <RecruitmentDemandSeats v-if="hasRecruitingHistory" :value="current" />
-          <RecruitmentPostingsPanel v-if="canEdit && current.sourceState === 'approved'" :demand="current" />
+          <RecruitmentPostingsPanel v-if="canEdit && (current.deletedAt || current.sourceState === 'approved')" :demand="current" />
           <RecruitmentDemandApplications v-if="canReadTalent && hasRecruitingHistory" :demand-id="current.id" :revision="current.revision" />
           <el-collapse v-if="canReadTalent && hasRecruitingHistory" class="demand-detail-sections">
             <el-collapse-item title="招聘结案与外部职位处理" name="lifecycle"><RecruitmentDemandLifecycle ref="lifecyclePanel" :demand-id="current.id" :revision="current.revision" @updated="reloadLifecycle" /></el-collapse-item>
@@ -490,11 +553,19 @@ onBeforeUnmount(() => { ++listSession; ++detailSession; ++connectionSession; ++s
         </template>
         <template #footer>
           <el-button :disabled="saving" @click="closeDetail()">关闭</el-button>
+          <el-button v-if="current && canDeleteDemand(current)" type="danger" plain :disabled="saving || detailLoading" @click="beginDelete(current)">删除</el-button>
           <el-button v-if="canEdit && canLocalAction('edit')" :disabled="saving || detailLoading" @click="beginLocalEdit">修改需求</el-button>
           <template v-for="action in (['submit', 'submit_approve', 'approve', 'return', 'withdraw'] as const)" :key="action"><el-button v-if="canLocalAction(action)" :type="['approve', 'submit', 'submit_approve'].includes(action) ? 'primary' : 'default'" :disabled="saving || detailLoading" @click="beginLocalAction(action)">{{ LOCAL_DEMAND_ACTION_LABELS[action] }}</el-button></template>
-          <el-button v-if="canEdit && current && !isLocalDemand(current) && !mappingOpen" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button><el-button v-if="canEdit && mappingOpen" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
+          <el-button v-if="canEdit && current && !current.deletedAt && !isLocalDemand(current) && !mappingOpen" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button><el-button v-if="canEdit && mappingOpen && !current?.deletedAt" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
         </template>
       </BusinessDetailDrawer>
+      <el-dialog :model-value="deleting !== null" title="删除招聘需求" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeDelete">
+        <p v-if="deleting" class="event-reason">{{ deleting.departmentName || deleting.rawDepartment }} / {{ deleting.positionName || deleting.rawPosition }} · 版本 {{ deleting.revision }}</p>
+        <el-alert title="删除后不再供新流程选用；原应聘、面试、入职和审批历史保留，不会一并终止。" type="warning" :closable="false" />
+        <el-alert v-if="deleteError" :title="deleteError" type="error" :closable="false"><el-button v-if="deleteBlocked && canRead" link type="primary" :disabled="saving" @click="refreshDeletion">重新核对</el-button></el-alert>
+        <el-form label-position="top" :disabled="saving" @submit.prevent="submitDelete"><el-form-item label="删除原因" required :error="deleteReasonError"><el-input v-model="deleteReason" aria-label="删除原因" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>
+        <template #footer><el-button :disabled="saving" @click="closeDelete()">取消</el-button><el-button type="danger" :loading="saving" :disabled="deleteBlocked || !deleting || !canDeleteDemand(deleting)" @click="submitDelete">删除需求</el-button></template>
+      </el-dialog>
       <el-dialog v-model="localOpen" class="local-demand-dialog" :title="localMode === 'create' ? '新建招聘需求' : '修改招聘需求'" width="min(520px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
         <el-alert v-if="localError" :title="localError" type="error" :closable="false"><el-button v-if="localMode === 'edit'" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留输入</el-button></el-alert>
         <el-alert v-if="directoryError" :title="directoryError" type="error" :closable="false"><el-button link type="primary" @click="loadDirectories">重试目录</el-button></el-alert>

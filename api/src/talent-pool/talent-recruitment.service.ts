@@ -306,7 +306,8 @@ export class TalentRecruitmentService {
       const reason = this.text(input.intentChangeReason, '改归属原因', 2000, changedIntent);
       const fields = await this.editableFields(tx, input);
       const intentDemandId = input.intentDemandId === undefined ? row.intentDemandId : input.intentDemandId;
-      if (intentDemandId && (changedIntent || input.positionName !== undefined || input.deptId !== undefined)) {
+      if (intentDemandId && (changedIntent || input.positionName !== undefined && input.positionName.trim() !== row.positionName
+        || input.deptId !== undefined && input.deptId !== row.deptId)) {
         await this.intent(tx, intentDemandId, { deptId: input.deptId === undefined ? row.deptId : input.deptId,
           positionName: input.positionName ?? row.positionName }, user);
       }

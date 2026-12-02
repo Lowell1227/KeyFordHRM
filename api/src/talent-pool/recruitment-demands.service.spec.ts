@@ -47,7 +47,8 @@ function setup() {
       findMany: jest.fn(async ({ where, skip = 0, take } = {}) => demands.filter(row => matches(row, where)).slice(skip, take === undefined ? undefined : skip + take).map(hydrated)),
       count: jest.fn(async ({ where }) => demands.filter(row => matches(row, where)).length),
       create: jest.fn(async ({ data }) => { const row = { id: `demand-${demands.length + 1}`, revision: 1, deptId: null, positionId: null,
-        mappedFingerprint: null, approvedHeadcount: null, supersedesInstanceId: null, supersededByInstanceId: null, syncIssue: null, ...data }; demands.push(row); return hydrated(row); }),
+        mappedFingerprint: null, approvedHeadcount: null, supersedesInstanceId: null, supersededByInstanceId: null, syncIssue: null,
+        deletedAt: null, deletedById: null, deletionReason: null, ...data }; demands.push(row); return hydrated(row); }),
       update: jest.fn(async ({ where, data }) => { const row = demands.find(row => matches(row, where)); Object.assign(row, data); return hydrated(row); }),
     },
     recruitmentDemandEvent: { create: jest.fn(async ({ data }) => { events.push({ id: `event-${events.length + 1}`, createdAt: new Date(), ...data }); return data; }),
@@ -89,7 +90,7 @@ describe('local demand explicit self-created approval', () => {
   it('keeps saving a draft inert and approves it only through the explicit combined action', async () => {
     const f = setup(); f.currentActor.hrCapabilities = ['recruitment_edit', 'recruitment_demand_review'];
     const draft = await f.sut.createLocal(fields, user);
-    expect(draft).toMatchObject({ sourceState: 'draft', usable: false, allowedActions: ['edit', 'submit_approve', 'withdraw'] });
+    expect(draft).toMatchObject({ sourceState: 'draft', usable: false, allowedActions: ['edit', 'submit_approve', 'withdraw', 'delete'] });
     const approved = await f.sut.actLocal(draft.id, { expectedRevision: draft.revision, action: 'submit_approve' } as never, user);
     expect(approved).toMatchObject({ sourceState: 'approved', usable: true, submittedById: actor.id, approvedById: actor.id, approvalMode: 'self_created' });
     expect(f.events.at(-1)).toMatchObject({ action: 'local_submit_approve', snapshot: expect.objectContaining({ approvalMode: 'self_created' }) });

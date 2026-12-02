@@ -11,6 +11,7 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { TalentsService } from './talents.service';
 import { TalentRecruitmentService } from './talent-recruitment.service';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
+import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 import { RecruitmentIntakesService } from './recruitment-intakes.service';
 import { RecruitmentPostingsService } from './recruitment-postings.service';
 import { RecruitmentIntakesController } from './recruitment-intakes.controller';
@@ -78,6 +79,30 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
       await get(actor,'/recruitment-intakes').expect(403);await get(actor,`/recruitment-intakes/${row.id}`).expect(403);
       await get(actor,'/recruitment-postings').expect(403);await get(actor,'/recruitment-intakes/mailbox/status').expect(403);
     }
+  });
+
+  it('keeps mail from a deleted-demand posting unassigned without dropping the message or reviving demand eligibility',async()=>{
+    const draft=await demands.createLocal({requestId:randomUUID(),deptId,positionId,headcount:1,reason:'Synthetic retired mailbox demand'},editor);
+    const pending=await demands.actLocal(draft.id,{expectedRevision:draft.revision,action:'submit'},editor);
+    const approved=await demands.actLocal(draft.id,{expectedRevision:pending.revision,action:'approve'},reviewer);
+    const externalId='synthetic-retired-'+randomUUID();
+    const posting=await postings.create(postingBody({demandId:approved.id,externalId}),editor);
+    const existing=await manual({postingId:posting!.id,demandId:approved.id,candidateDraft:candidate()});
+    await new RecruitmentLifecycleService(db,demands).remove(approved.id,{expectedRevision:approved.revision,reason:'Synthetic recruitment is no longer needed'},editor);
+    await expect(intakes.create({requestId:randomUUID(),postingId:posting!.id,demandId:null},editor)).rejects.toMatchObject({status:400});
+    await expect(db.recruitmentIntake.create({data:{requestId:randomUUID(),createdById:editor.id,ownerId:editor.id,postingId:posting!.id,demandId:null,
+      transport:'manual',state:'awaiting_resume'}})).rejects.toThrow('RECRUITMENT_DEMAND_DELETED');
+    const edited=await intakes.update(existing.id,{expectedRevision:existing.revision,postingId:posting!.id,demandId:approved.id,sourceNotes:'Synthetic historical intake correction'},editor);
+    expect(edited).toMatchObject({demandId:approved.id,sourceNotes:'Synthetic historical intake correction'});
+    expect(await intakes.confirm(existing.id,{requestId:randomUUID(),expectedRevision:edited.revision,mode:'candidate_only',candidate:existing.candidateDraft!} as never,editor)).toMatchObject({state:'completed'});
+    const page=mailPage('Synthetic-retired-mail-'+randomUUID());
+    mailbox.status.mockReturnValue({configured:true});
+    mailbox.readPage.mockResolvedValue({...page,messages:[{...page.messages[0],postingChannel:'fictional-channel',externalPostingId:externalId}]});
+    expect(await intakes.syncMailbox({limit:10},editor)).toMatchObject({synced:1,failed:0,complete:true});
+    const intake=await db.recruitmentIntake.findFirstOrThrow({where:{messageId:page.messages[0].id}});
+    expect(intake).toMatchObject({postingId:null,demandId:null,issues:expect.arrayContaining(['posting_unverified'])});
+    await expect(intakes.create({requestId:randomUUID(),demandId:approved.id},editor)).rejects.toMatchObject({status:400});
+    await expect(postings.update(posting!.id,{expectedRevision:posting!.revision,active:false,reason:'Synthetic external posting manually closed'},editor)).resolves.toMatchObject({active:false});
   });
   it('rejects string verification booleans over real HTTP',async()=>{
     await post(editor,'/recruitment-postings',postingBody({verifiedIdentity:'false'})).expect(400);
@@ -233,6 +258,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     await expect(intakes.update(row.id,{expectedRevision:row.revision,sourceNotes:'stale'},editor)).rejects.toMatchObject({status:409});
   });
   it('returns 503 without a configured mailbox and writes no intake',async()=>{
+    mailbox.readPage.mockClear();
     mailbox.status.mockReturnValue({configured:false});const count=await db.recruitmentIntake.count();
     await post(editor,'/recruitment-intakes/mailbox/sync',{}).expect(503);expect(await db.recruitmentIntake.count()).toBe(count);expect(mailbox.readPage).not.toHaveBeenCalled();
   });

@@ -9,6 +9,11 @@ export class ChangeRecruitmentLifecycleDto {
   @IsString() @Matches(/\S/) @MaxLength(2000) reason: string;
 }
 
+export class DeleteRecruitmentDemandDto {
+  @IsInt() @Min(1) @Max(2147483646) expectedRevision: number;
+  @IsString() @Matches(/\S/) @MaxLength(1000) reason: string;
+}
+
 export class RecruitmentAnalyticsQueryDto extends PaginationDto {
   @IsOptional() @IsUUID() demandId?: string;
   @IsOptional() @IsString() @Matches(/\S/) @MaxLength(80) sourceChannel?: string;

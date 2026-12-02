@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma, type RecruitmentDemand } from '@prisma/client';
 import type { AuthUser } from '@/common/types/auth.types';
 import { PrismaService } from '@/prisma/prisma.service';
-import type { ChangeRecruitmentLifecycleDto } from './recruitment-lifecycle.dto';
+import type { ChangeRecruitmentLifecycleDto, DeleteRecruitmentDemandDto } from './recruitment-lifecycle.dto';
 import { RECRUITMENT_TRACKING_STATES, type RecruitmentLifecycleSummary, type RecruitmentLifecycleView, type RecruitmentTrackingState } from './recruitment-lifecycle.types';
 import { assertRecruitmentReader, canEditRecruitment, type RecruitmentActor } from './talent-recruitment-policy';
 import { lockRecruitmentSources, recruitmentSourceTx } from './recruitment-postings.service';
@@ -33,8 +33,8 @@ export class RecruitmentLifecycleService {
   }
 
   private async view(tx: Prisma.TransactionClient, row: RecruitmentDemand, actor: RecruitmentActor, summary: RecruitmentLifecycleSummary): Promise<RecruitmentLifecycleView> {
-    const canEdit = canEditRecruitment(actor);
-    const postings = canEdit ? await tx.recruitmentPosting.findMany({ where: { demandId: row.id },
+    const editor = canEditRecruitment(actor), canEdit = editor && !row.deletedAt;
+    const postings = editor ? await tx.recruitmentPosting.findMany({ where: { demandId: row.id },
       select: { id: true, channel: true, name: true, url: true, active: true, ownerId: true }, orderBy: [{ active: 'desc' }, { updatedAt: 'desc' }, { id: 'asc' }] }) : [];
     const events = await tx.recruitmentDemandEvent.findMany({ where: { demandId: row.id, action: 'tracking_change' }, orderBy: { revision: 'asc' } });
     const actorIds = [...new Set([row.trackingChangedById, ...postings.map(p => p.ownerId), ...events.map(e => e.actorId)].filter((id): id is string => !!id))];
@@ -63,6 +63,7 @@ export class RecruitmentLifecycleService {
     return this.prisma.$transaction(async tx => {
       const actor = await lockRecruitmentSources(tx, user);
       const old = await this.get(tx, id);
+      if (old.deletedAt) throw new ConflictException('招聘需求已删除，历史记录不可修改');
       const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
       if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 || input.expectedRevision > 2147483646 || !RECRUITMENT_TRACKING_STATES.includes(input.trackingState)
         || !reason || reason.length > 2000) throw new BadRequestException('请选择招聘进度并填写变更原因');
@@ -76,6 +77,27 @@ export class RecruitmentLifecycleService {
       await tx.auditLog.create({ data: { userId: actor.id, action: 'recruitment_tracking_change', entityType: 'recruitment_demand', entityId: id,
         oldValue: { revision: old.revision, trackingState: old.trackingState }, newValue: { revision: row.revision, ...snapshot } } });
       return this.view(tx, row, actor, summary);
+    }, recruitmentSourceTx);
+  }
+
+  async remove(id: string, input: DeleteRecruitmentDemandDto, user: AuthUser) {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+    if (!reason || reason.length > 1000 || !Number.isSafeInteger(input.expectedRevision)
+      || input.expectedRevision < 1 || input.expectedRevision > 2147483646) throw new BadRequestException('请填写删除原因并重新核对招聘需求');
+    return this.prisma.$transaction(async tx => {
+      const actor = await lockRecruitmentSources(tx, user);
+      const old = await this.get(tx, id);
+      if (old.deletedAt) return { id, revision: old.revision, deletedAt: old.deletedAt.toISOString(), deletedById: old.deletedById, deletionReason: old.deletionReason };
+      if (old.revision !== input.expectedRevision) throw new ConflictException('招聘需求已更新，删除原因已保留，请重新核对后再删除');
+      const now = new Date();
+      const row = await tx.recruitmentDemand.update({ where: { id }, data: {
+        deletedAt: now, deletedById: actor.id, deletionReason: reason, revision: old.revision + 1, updatedAt: now,
+      } });
+      const snapshot = { deletedAt: now.toISOString(), deletedById: actor.id, deletionReason: reason, sourceState: old.sourceState };
+      await tx.recruitmentDemandEvent.create({ data: { demandId: id, revision: row.revision, actorId: actor.id, action: 'logical_delete', reason, snapshot } });
+      await tx.auditLog.create({ data: { userId: actor.id, action: 'recruitment_demand_logical_delete', entityType: 'recruitment_demand', entityId: id,
+        oldValue: { revision: old.revision }, newValue: { revision: row.revision, ...snapshot } } });
+      return { id, revision: row.revision, ...snapshot };
     }, recruitmentSourceTx);
   }
 }

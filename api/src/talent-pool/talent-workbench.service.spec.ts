@@ -78,7 +78,7 @@ describe('recruitment workbench read projection', () => {
     expect(groups.find(group => group.key as string === 'demand_review')).toMatchObject({ total: 7,
       items: [{ id: 'demand', demandId: 'demand', title: 'Synthetic position', subtitle: 'Synthetic department', date: now.toISOString() }] });
     expect(tx.recruitmentDemand.count).toHaveBeenCalledWith({ where: {
-      sourceKind: 'local', sourceState: 'pending', submittedById: { not: null }, OR: [{ submittedById: { not: user.id } }, { createdById: user.id }],
+      deletedAt: null, sourceKind: 'local', sourceState: 'pending', submittedById: { not: null }, OR: [{ submittedById: { not: user.id } }, { createdById: user.id }],
     } });
     expect(tx.talentCandidate.findMany).not.toHaveBeenCalled();
     expect(tx.talentApplication.findMany).not.toHaveBeenCalled();
@@ -96,7 +96,7 @@ describe('recruitment workbench read projection', () => {
     expect(groups.find(group => group.key as string === 'demand_returned')?.total).toBe(2);
     expect(groups.some(group => group.key as string === 'demand_review')).toBe(false);
     expect(tx.recruitmentDemand.count).toHaveBeenCalledWith({ where: {
-      sourceKind: 'local', sourceState: 'rejected', submittedById: user.id,
+      deletedAt: null, sourceKind: 'local', sourceState: 'rejected', submittedById: user.id,
     } });
     expect((tx.recruitmentDemand.findMany.mock.calls as any[])[0][0].where)
       .toEqual((tx.recruitmentDemand.count.mock.calls as any[])[0][0].where);

@@ -96,7 +96,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
       expect(narrow.recruitmentDemandCurrent).not.toHaveProperty(field);
     }
     expect(full.recruitmentDemandCurrent).toMatchObject({ requestReason: 'Synthetic local business justification', requestedHeadcount: 2,
-      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw'] });
+      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw', 'delete'] });
     expect(narrow.recruitmentDemandSnapshot).toEqual(submitted.recruitmentDemandSnapshot);
     await api(hiringConfirmer).get('').expect(403);
     await request(app.getHttpServer()).get(path).set('x-test-user', reviewer.id).expect(403);
@@ -107,7 +107,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     const first = await api(editor).create(body).expect(201);
     expect(first.body).toMatchObject({ sourceKind: 'local', sourceState: 'draft', instanceId: null, lastSyncedAt: null,
       requestedHeadcount: 2, requestReason: body.reason, createdById: editor.id, submittedById: null, approvedById: null,
-      approvedHeadcount: null, usable: false, allowedActions: ['edit', 'submit', 'withdraw'] });
+      approvedHeadcount: null, usable: false, allowedActions: ['edit', 'submit', 'withdraw', 'delete'] });
     expect(first.body.issues).not.toContain('请核对批准人数');
     expect(first.body.issues.join('')).toContain('先提交');
     expect((await api(editor).create(body).expect(201)).body.id).toBe(first.body.id);
@@ -121,7 +121,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
   it('uses independent review, immutable pending/approved fields, return-edit-resubmit and source-specific actions', async () => {
     const draft = (await api(editor).create(payload()).expect(201)).body;
     const submitted = (await api(editor).act(draft.id, { expectedRevision: draft.revision, action: 'submit' }).expect(201)).body;
-    expect(submitted).toMatchObject({ sourceState: 'pending', submittedById: editor.id, allowedActions: ['withdraw'] });
+    expect(submitted).toMatchObject({ sourceState: 'pending', submittedById: editor.id, allowedActions: ['withdraw', 'delete'] });
     expect(submitted.issues).not.toContain('请核对批准人数');
     expect(submitted.issues.join('')).toContain('待审核');
     await api(editor).update(draft.id, { expectedRevision: submitted.revision, headcount: 3 }).expect(400);

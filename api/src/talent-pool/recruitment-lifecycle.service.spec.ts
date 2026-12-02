@@ -8,7 +8,8 @@ const user = { id: actor.id } as AuthUser;
 function fixture() {
   const order: string[] = [];
   const row = { id: 'demand', revision: 4, trackingState: 'recruiting', trackingChangedAt: null,
-    trackingChangedById: null, trackingReason: null, sourceState: 'approved', sourceFingerprint: 'source', mappedFingerprint: 'source', approvedHeadcount: 2 };
+    trackingChangedById: null, trackingReason: null, sourceState: 'approved', sourceFingerprint: 'source', mappedFingerprint: 'source', approvedHeadcount: 2,
+    deletedAt: null as Date | null, deletedById: null as string | null, deletionReason: null as string | null };
   const tx = {
     $queryRaw: jest.fn(async (sql: { strings: string[] } | TemplateStringsArray) => {
       const query = ('strings' in sql ? sql.strings : sql).join('');
@@ -30,6 +31,49 @@ function fixture() {
 }
 
 describe('recruitment lifecycle mutations', () => {
+  it('logically deletes under the current actor lock and appends an event without changing approval or downstream records', async () => {
+    const { service, tx, row, order } = fixture();
+    const result = await (service as any).remove('demand', { expectedRevision: 4, reason: '  Synthetic cleanup  ' }, user);
+    expect(order.slice(0, 4)).toEqual(['ledger', 'actor-lock', 'actor', 'demand']);
+    expect(result).toMatchObject({ id: 'demand', revision: 5, deletionReason: 'Synthetic cleanup' });
+    expect(row).toMatchObject({ sourceState: 'approved', approvedHeadcount: 2, deletedAt: expect.any(Date), deletedById: actor.id });
+    expect(Object.keys(tx.recruitmentDemand.update.mock.calls[0][0].data).sort()).toEqual(['deletedAt','deletedById','deletionReason','revision','updatedAt'].sort());
+    expect(tx.recruitmentDemandEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'logical_delete', revision: 5, reason: 'Synthetic cleanup' }) });
+    expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not duplicate a completed deletion on a request retry', async () => {
+    const { service, tx, row } = fixture(); row.deletedAt = new Date(); row.deletedById = actor.id; row.deletionReason = 'Synthetic first deletion';
+    await (service as any).remove('demand', { expectedRevision: 3, reason: 'Synthetic retry' }, user);
+    expect(tx.recruitmentDemand.update).not.toHaveBeenCalled(); expect(tx.recruitmentDemandEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects deletion with an old revision or blank reason before writing', async () => {
+    for (const input of [{ expectedRevision: 3, reason: 'Synthetic stale deletion' }, { expectedRevision: 4, reason: ' ' }]) {
+      const { service, tx } = fixture();
+      await expect((service as any).remove('demand', input, user)).rejects.toThrow();
+      expect(tx.recruitmentDemand.update).not.toHaveBeenCalled(); expect(tx.auditLog.create).not.toHaveBeenCalled();
+    }
+  });
+
+  it('denies a reviewer without recruitment edit even when the stale client claims HR', async () => {
+    const { service, tx } = fixture(); tx.user.findUnique.mockResolvedValue({ ...actor, hrCapabilities: ['recruitment_demand_review'] });
+    await expect((service as any).remove('demand', { expectedRevision: 4, reason: 'Synthetic denied deletion' }, { ...user, sysRole: 'hr' })).rejects.toThrow(ForbiddenException);
+    expect(tx.recruitmentDemand.update).not.toHaveBeenCalled();
+  });
+
+  it('makes deleted history read-only for tracking changes', async () => {
+    const { service, tx, row } = fixture(); row.deletedAt = new Date();
+    await expect(service.change('demand', { expectedRevision: 4, trackingState: 'paused', reason: 'Synthetic' }, user)).rejects.toThrow(ConflictException);
+    expect(tx.recruitmentDemand.update).not.toHaveBeenCalled();
+  });
+
+  it('keeps existing external posting maintenance discoverable to editors after deleting its demand', async () => {
+    const { service, tx, row } = fixture(); row.deletedAt = new Date();
+    await expect(service.detail('demand', user)).resolves.toMatchObject({ canEdit: false });
+    expect(tx.recruitmentPosting.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { demandId: row.id } }));
+  });
+
   it('locks the ledger and actor before rechecking qualification and changes only tracking fields with the shared revision', async () => {
     const { service, tx, db, order } = fixture();
     const result = await service.change('demand', { expectedRevision: 4, trackingState: 'paused', reason: '  Synthetic pause  ' }, user);

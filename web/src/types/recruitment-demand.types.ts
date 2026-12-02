@@ -51,6 +51,10 @@ export interface RecruitmentDemandView {
   issues: string[];
   approvedAt: string | null;
   createdAt?: string | null;
+  deletedAt?: string | null;
+  deletedById?: string | null;
+  deletedByName?: string | null;
+  deletionReason?: string | null;
   sourceLink: string | null;
   lastSyncedAt: string | null;
   events?: RecruitmentDemandEvent[];
@@ -83,7 +87,8 @@ export interface RecruitmentDemandDirectories {
   departments: Array<{ id: string; name: string; fullPath?: string }>;
   positions: Array<{ id: string; code: string; name: string }>;
 }
-export interface RecruitmentDemandQuery { keyword?: string; status?: RecruitmentDemandSourceState; trackingState?: RecruitmentDemandTrackingState; page?: number; pageSize?: number }
+export interface RecruitmentDemandQuery { recordScope?: 'current' | 'deleted'; keyword?: string; status?: RecruitmentDemandSourceState; trackingState?: RecruitmentDemandTrackingState; page?: number; pageSize?: number }
+export interface RecruitmentDemandDeletion { id: string; revision: number; deletedAt: string; deletedById: string; deletionReason: string }
 export interface RecruitmentDemandMapping { expectedRevision: number; deptId: string; positionId: string; approvedHeadcount: number; reason: string }
 export type RecruitmentDemandApplicationCategory = 'screening' | 'interviewing' | 'hiring_review' | 'awaiting_reply' | 'accepted' | 'terminated' | 'hired';
 export interface RecruitmentDemandIntentQuery { keyword?: string; page?: number; pageSize?: number; deptId?: string; positionName?: string }

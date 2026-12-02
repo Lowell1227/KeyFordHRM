@@ -8,6 +8,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import type { AuthUser } from '@/common/types/auth.types';
 import { PrismaService } from '@/prisma/prisma.service';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
+import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 import { TalentRecruitmentService } from './talent-recruitment.service';
 
 describe('local recruitment demands: two-connection PostgreSQL ordering and origin constraints', () => {
@@ -98,6 +99,42 @@ describe('local recruitment demands: two-connection PostgreSQL ordering and orig
       audits: await db.auditLog.findMany({ where: { entityType: 'recruitment_demand', entityId: id }, orderBy: { id: 'asc' } }),
     };
   }
+
+  it('rechecks editor revocation committed ahead of a queued deletion and preserves all demand facts', async () => {
+    const f = await fixture(), before = await history(f.demand.id);
+    let queued: Promise<unknown> | undefined;
+    try {
+      await other.$transaction(async tx => {
+        await tx.user.update({ where: { id: f.editor.id }, data: { hrCapabilities: [] } });
+        queued = new RecruitmentLifecycleService(db, demands).remove(f.demand.id,
+          { expectedRevision: f.demand.revision, reason: 'Synthetic stale editor deletion' }, f.editor).then(() => null, error => error);
+        await waitForBlockedWorker(tx, 'FOR SHARE');
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 });
+      expect(await queued).toBeInstanceOf(ForbiddenException);
+    } finally { if (queued) await queued; }
+    expect(await history(f.demand.id)).toEqual(before);
+  }, 30000);
+
+  it('rejects a queued real hiring submission after demand deletion commits on the other connection', async () => {
+    const f = await fixture();
+    const candidate = await db.talentCandidate.create({ data: { name: 'Synthetic deletion ordering candidate', phone: 'test-' + randomUUID().slice(0, 12), sourceChannel: 'referral', createdById: f.editor.id } });
+    const application = await recruitment.create(candidate.id, { deptId: f.department.id, positionName: f.position.name }, f.editor);
+    const before = await db.talentApplication.findUniqueOrThrow({ where: { id: application.id } });
+    const events = await db.talentApplicationEvent.findMany({ where: { applicationId: application.id } });
+    let queued: Promise<unknown> | undefined;
+    try {
+      await other.$transaction(async tx => {
+        const heldClient = { $transaction: <T>(callback: (transaction: Prisma.TransactionClient) => Promise<T>) => callback(tx) } as unknown as PrismaService;
+        await new RecruitmentLifecycleService(heldClient, demands).remove(f.demand.id, { expectedRevision: f.demand.revision, reason: 'Synthetic deletion commits first' }, f.editor);
+        queued = recruitment.act(application.id, { expectedRevision: application.revision, action: 'submit_hiring',
+          note: 'Synthetic queued hiring', recruitmentDemandId: f.demand.id, expectedDemandRevision: f.demand.revision }, f.editor).then(() => null, error => error);
+        await waitForBlockedWorker(tx, 'pg_advisory_xact_lock');
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 15000 });
+      expect(await queued).toBeInstanceOf(ConflictException);
+    } finally { if (queued) await queued; }
+    expect(await db.talentApplication.findUniqueOrThrow({ where: { id: application.id } })).toEqual(before);
+    expect(await db.talentApplicationEvent.findMany({ where: { applicationId: application.id } })).toEqual(events);
+  }, 30000);
 
   it('rejects queued hiring after actual local withdrawal commits, keeping the application and hiring history unchanged', async () => {
     const f = await fixture();

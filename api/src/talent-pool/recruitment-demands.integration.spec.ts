@@ -7,6 +7,7 @@ import { PostgreSqlContainer, type StartedPostgreSqlContainer } from '@testconta
 import { PrismaService } from '@/prisma/prisma.service';
 import type { AuthUser } from '@/common/types/auth.types';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
+import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 import { TalentRecruitmentService } from './talent-recruitment.service';
 import { RecruitmentDemandOptionsQueryDto, RecruitmentDemandQueryDto } from './recruitment-demands.dto';
 import type { RecruitmentDemandGateway, RecruitmentDemandSource } from './recruitment-demands.types';
@@ -95,6 +96,50 @@ describe('recruitment demands: disposable PostgreSQL', () => {
     const options = await demands.options(Object.assign(new RecruitmentDemandOptionsQueryDto(), { applicationId: f.application.id }), editor);
     expect(options).toMatchObject({ total: 1, items: [{ id: f.demand.id, usable: true }] });
     expect((await recruitment.detail(f.application.id, editor)).stage).toBe('screening');
+  });
+
+  it('logically deletes with audit, hides all current choices and retains read-only history across source replay', async () => {
+    const f = await fixture(), lifecycle = new RecruitmentLifecycleService(db, demands);
+    const before = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: f.demand.id } });
+    const events = await db.recruitmentDemandEvent.count({ where: { demandId: f.demand.id } });
+    await expect(lifecycle.remove(f.demand.id, { expectedRevision: before.revision, reason: 'Synthetic unauthorized deletion' }, confirmer)).rejects.toThrow(ForbiddenException);
+    const result = await lifecycle.remove(f.demand.id, { expectedRevision: before.revision, reason: 'Synthetic completed trial' }, editor);
+    expect(result).toMatchObject({ revision: before.revision + 1, deletionReason: 'Synthetic completed trial' });
+    const deleted = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: f.demand.id } });
+    const { deletedAt, deletedById, deletionReason, revision, updatedAt, ...facts } = deleted;
+    const { deletedAt: _a, deletedById: _b, deletionReason: _c, revision: _d, updatedAt: _e, ...oldFacts } = before;
+    expect(facts).toEqual(oldFacts); expect(deletedAt).toBeInstanceOf(Date); expect(deletedById).toBe(editor.id);
+    expect((await demands.list(Object.assign(new RecruitmentDemandQueryDto(), { keyword: f.instanceId }), editor)).total).toBe(0);
+    expect((await demands.list(Object.assign(new RecruitmentDemandQueryDto(), { keyword: f.instanceId, recordScope: 'deleted' }), editor)).items).toMatchObject([{ id: f.demand.id, usable: false, allowedActions: [] }]);
+    expect((await demands.options(Object.assign(new RecruitmentDemandOptionsQueryDto(), { applicationId: f.application.id }), editor)).items).toEqual([]);
+    expect((await demands.intentOptions({ deptId: f.department.id, positionName: f.position.name, skip: 0, take: 20, page: 1, pageSize: 20 } as never, editor)).items).toEqual([]);
+    await expect(demands.prepareSubmission(f.demand.id, f.demand.revision, editor)).rejects.toThrow(ConflictException);
+    await expect(demands.refresh(f.demand.id, editor)).rejects.toThrow(ConflictException);
+    await expect(lifecycle.change(f.demand.id, { expectedRevision: revision, trackingState: 'paused', reason: 'Synthetic forbidden edit' }, editor)).rejects.toThrow(ConflictException);
+    readInstance.mockClear();
+    await demands.sync({ from: '2026-11-01', to: '2026-11-30' }, editor);
+    expect(readInstance).not.toHaveBeenCalledWith(f.instanceId);
+    expect(await db.recruitmentDemand.findUniqueOrThrow({ where: { id: f.demand.id } })).toEqual(deleted);
+    await lifecycle.remove(f.demand.id, { expectedRevision: before.revision, reason: 'Synthetic repeated request' }, editor);
+    expect(await db.recruitmentDemandEvent.count({ where: { demandId: f.demand.id } })).toBe(events + 1);
+    await expect(db.$executeRaw`UPDATE recruitment_demands SET deleted_at=NULL,deleted_by_id=NULL,deletion_reason=NULL WHERE id=${f.demand.id}::uuid`).rejects.toThrow('RECRUITMENT_DEMAND_DELETED');
+    await expect(db.$executeRaw`DELETE FROM recruitment_demand_events WHERE demand_id=${f.demand.id}::uuid`).rejects.toThrow('append-only');
+    await expect(db.talentApplication.update({ where: { id: f.application.id }, data: { intentDemandId: f.demand.id } })).rejects.toThrow('RECRUITMENT_DEMAND_DELETED');
+    await expect(db.talentApplication.update({ where: { id: f.application.id }, data: { recruitmentDemandId: f.demand.id, stage: 'hiring_review' } })).rejects.toThrow('RECRUITMENT_DEMAND_DELETED');
+  });
+
+  it('preserves a submitted snapshot, independent confirmation and acceptance after its demand is deleted', async () => {
+    const f = await fixture(), lifecycle = new RecruitmentLifecycleService(db, demands);
+    const submitted = await recruitment.act(f.application.id, f.input, editor);
+    const snapshot = submitted.recruitmentDemandSnapshot;
+    await lifecycle.remove(f.demand.id, { expectedRevision: f.demand.revision, reason: 'Synthetic future recruitment ends' }, editor);
+    const detail = await recruitment.detail(f.application.id, confirmer);
+    expect(detail).toMatchObject({ recruitmentDemandSnapshot: snapshot, recruitmentDemandCurrent: { usable: false } });
+    const offered = await recruitment.act(f.application.id, { expectedRevision: submitted.revision, action: 'approve_hiring' }, confirmer);
+    const accepted = await recruitment.act(f.application.id, { expectedRevision: offered.revision, action: 'accept_offer' }, editor);
+    expect(accepted).toMatchObject({ stage: 'accepted', recruitmentDemandSnapshot: snapshot });
+    expect((await demands.detail(f.demand.id, editor)).occupiedCount).toBe(1);
+    expect(await db.employmentRecord.count({ where: { userId: editor.id } })).toBe(0);
   });
 
   it('freezes only safe submission evidence, shows current changes to the narrow confirmer, and preserves later flow', async () => {

@@ -5,6 +5,7 @@ import { PartialType } from '@nestjs/mapped-types';
 import { RECRUITMENT_TRACKING_STATES, type RecruitmentTrackingState } from './recruitment-lifecycle.types';
 
 export class RecruitmentDemandQueryDto extends PaginationDto {
+  @IsOptional() @IsIn(['current', 'deleted']) recordScope?: 'current' | 'deleted';
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MaxLength(100) keyword?: string;
   @IsOptional() @IsIn(['draft', 'pending', 'approved', 'rejected', 'withdrawn', 'unknown']) status?: string;

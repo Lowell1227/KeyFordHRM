@@ -1,11 +1,14 @@
 import http from './http';
 import type { Paginated } from '@/types/api.types';
-import type { RecruitmentDemandIntentQuery, RecruitmentDemandProgress } from '@/types/recruitment-demand.types';
+import type { RecruitmentDemandDeletion, RecruitmentDemandIntentQuery, RecruitmentDemandProgress } from '@/types/recruitment-demand.types';
 import type { RecruitmentDemandApplication, RecruitmentDemandApplicationQuery, RecruitmentDemandDirectories, RecruitmentDemandLocalCreate, RecruitmentDemandLocalUpdate, RecruitmentDemandLocalCommand, RecruitmentDemandMapping, RecruitmentDemandQuery, RecruitmentDemandStatus, RecruitmentDemandSyncInput, RecruitmentDemandSyncResult, RecruitmentDemandView } from '@/types/recruitment-demand.types';
 
 const base = '/recruitment-demands';
 const localError = { skipErrorMessage: true };
 export const recruitmentDemandsApi = {
+  remove(id: string, body: { expectedRevision: number; reason: string }): Promise<RecruitmentDemandDeletion> {
+    return http.post(`${base}/${encodeURIComponent(id)}/delete`, body, localError) as unknown as Promise<RecruitmentDemandDeletion>;
+  },
   createLocal(body: RecruitmentDemandLocalCreate): Promise<RecruitmentDemandView> {
     return http.post(`${base}/local`, body, localError) as unknown as Promise<RecruitmentDemandView>;
   },

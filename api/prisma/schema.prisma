@@ -2626,6 +2626,9 @@ model RecruitmentDemand {
   submittedById         String?   @map("submitted_by_id") @db.Uuid
   approvedById          String?   @map("approved_by_id") @db.Uuid
   approvalMode          String?   @map("approval_mode") @db.VarChar(20)
+  deletedAt             DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById           String?   @map("deleted_by_id") @db.Uuid
+  deletionReason        String?   @map("deletion_reason") @db.VarChar(1000)
   createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -2639,6 +2642,7 @@ model RecruitmentDemand {
   @@index([sourceState, updatedAt(sort: Desc)])
   @@index([organizationKey, supersedesInstanceId])
   @@index([sourceKind, sourceState, updatedAt(sort: Desc)])
+  @@index([deletedAt, updatedAt(sort: Desc)])
   @@map("recruitment_demands")
 }
 

@@ -93,13 +93,18 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     if (input.nextFollowUpAt !== undefined) data.nextFollowUpAt=recruitmentFollowUpDate(input.nextFollowUpAt);
     if (input.candidateDraft !== undefined) data.candidateDraft=input.candidateDraft == null ? Prisma.DbNull : json(input.candidateDraft);
     if (input.applicationDraft !== undefined) data.applicationDraft=input.applicationDraft == null ? Prisma.DbNull : json(input.applicationDraft);
-    if (input.postingId !== undefined || input.demandId !== undefined) {
+    const mappingChanged = !old || (input.postingId !== undefined && input.postingId !== old.postingId)
+      || (input.demandId !== undefined && input.demandId !== old.demandId);
+    if ((input.postingId !== undefined || input.demandId !== undefined) && mappingChanged) {
       const postingId=input.postingId !== undefined ? input.postingId : old?.postingId ?? null;
       const posting=postingId ? await tx.recruitmentPosting.findUnique({where:{id:postingId}}) : null;
       if (postingId && !posting?.active) throw new BadRequestException('请选择当前有效的外部职位登记');
       const demandId=input.demandId !== undefined ? input.demandId : posting?.verifiedIdentity ? posting.demandId : old?.demandId ?? null;
       if (posting?.verifiedIdentity && demandId && posting.demandId!==demandId) throw new ConflictException('所选需求与已核对职位的当前归属不一致');
-      if (demandId && !await tx.recruitmentDemand.findUnique({where:{id:demandId},select:{id:true}})) throw new BadRequestException('需求不存在');
+      for (const associatedDemandId of new Set([demandId,posting?.demandId].filter((id):id is string=>!!id))) {
+        const demand=await tx.recruitmentDemand.findUnique({where:{id:associatedDemandId},select:{id:true,deletedAt:true}});
+        if (!demand || demand.deletedAt) throw new BadRequestException('需求不存在或已删除，请选择当前招聘需求');
+      }
       data.postingId=postingId; data.demandId=demandId;
       data.postingSnapshot=posting ? json({postingId:posting.id,revision:posting.revision,demandId:posting.verifiedIdentity ? posting.demandId : null,
         verifiedIdentity:posting.verifiedIdentity,channel:posting.channel,name:posting.name,url:posting.url,externalId:posting.externalId}) : Prisma.DbNull;
@@ -452,7 +457,11 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
             if(prior)return 'skipped';
             const matches=message.postingChannel&&(message.externalPostingId||message.externalPostingUrl) ? await tx.recruitmentPosting.findMany({where:{channel:message.postingChannel.trim().toLowerCase(),active:true,verifiedIdentity:true,
               OR:[...(message.externalPostingId?[{externalId:message.externalPostingId}]:[]),...(message.externalPostingUrl?[{url:message.externalPostingUrl}]:[])]},take:2}) : [];
-            const posting=matches.length===1?matches[0]:null;
+            let posting=matches.length===1?matches[0]:null;
+            if (posting) {
+              const activeDemand=await tx.$queryRaw<Array<{id:string}>>`SELECT id FROM recruitment_demands WHERE id=${posting.demandId}::uuid AND deleted_at IS NULL FOR SHARE`;
+              if (!activeDemand.length) posting=null;
+            }
             // An email hint never verifies a platform identity or guesses by a job name.
             const issues=[...message.issues,...(issue?[issue]:[]),...(!posting?['posting_unverified']:[]),...(!message.sourceChannel?['source_unverified']:[])];
             const row=await tx.recruitmentIntake.create({data:{transport:'email',state:issue?'needs_material':unit.state,createdById:user.id,ownerId:user.id,

@@ -32,7 +32,7 @@ export function recruitmentDemandWorkbenchWhere(key: 'review' | 'returned', acto
   if (key === 'review' ? !canReviewRecruitmentDemand(actor) : !canEditRecruitment(actor)) {
     throw new ForbiddenException('无权限办理该招聘需求队列');
   }
-  return { sourceKind: 'local', sourceState: key === 'review' ? 'pending' : 'rejected',
+  return { deletedAt: null, sourceKind: 'local', sourceState: key === 'review' ? 'pending' : 'rejected',
     ...(key === 'review' ? { submittedById: { not: null }, OR: [{ submittedById: { not: actor.id } }, { createdById: actor.id }] } : { submittedById: actor.id }) };
 }
 

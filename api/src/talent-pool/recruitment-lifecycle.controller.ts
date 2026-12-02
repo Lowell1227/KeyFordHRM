@@ -1,9 +1,9 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Query } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Query } from '@nestjs/common';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import type { AuthUser } from '@/common/types/auth.types';
 import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 import { RecruitmentAnalyticsService } from './recruitment-analytics.service';
-import { ChangeRecruitmentLifecycleDto, RecruitmentAnalyticsQueryDto } from './recruitment-lifecycle.dto';
+import { ChangeRecruitmentLifecycleDto, DeleteRecruitmentDemandDto, RecruitmentAnalyticsQueryDto } from './recruitment-lifecycle.dto';
 
 @Controller('recruitment-demands')
 export class RecruitmentLifecycleController {
@@ -13,6 +13,9 @@ export class RecruitmentLifecycleController {
   }
   @Patch(':id/lifecycle') change(@Param('id', new ParseUUIDPipe()) id: string, @Body() body: ChangeRecruitmentLifecycleDto, @CurrentUser() user: AuthUser) {
     return this.lifecycle.change(id, body, user);
+  }
+  @Post(':id/delete') remove(@Param('id', new ParseUUIDPipe()) id: string, @Body() body: DeleteRecruitmentDemandDto, @CurrentUser() user: AuthUser) {
+    return this.lifecycle.remove(id, body, user);
   }
 }
 
