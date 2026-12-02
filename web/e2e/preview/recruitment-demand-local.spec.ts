@@ -209,9 +209,10 @@ test('system demand UI: independent return/approval, hiring confirmation and acc
     await expect(editor.getByRole('spinbutton', { name: '申请人数', exact: true })).toHaveValue('3');
     await expect(field(page, editor, '申请部门')).toContainText(f.department.name);
     await expect(field(page, editor, '申请岗位')).toContainText(f.position.name);
-    await expect(editor.getByRole('button', { name: '存草稿', exact: true })).toBeDisabled();
+    await expect(editor.getByRole('button', { name: '存草稿', exact: true })).toHaveCount(0);
     await capture(page, info, '02-real-stale-version-input-retained');
-    await editor.getByRole('button', { name: '刷新详情，保留输入', exact: true }).click();
+    await editor.getByRole('button', { name: '核对最新版本', exact: true }).click();
+    await expect(editor.getByRole('region', { name: '最新需求详情' })).toContainText('另一窗口已保存的依据');
     await expect(editor.getByRole('textbox', { name: '招聘原因', exact: true })).toHaveValue(preserved);
     await abandon(page, editor); await other.close(); other = undefined;
     pass('second_UI_editor_generates_actual_409_and_preserves_all_local_input');
