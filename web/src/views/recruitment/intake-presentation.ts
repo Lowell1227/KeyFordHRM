@@ -140,7 +140,8 @@ export function intakeMappingHistory(event: Pick<IntakeEvent, 'metadata' | 'snap
   const before = mapping ? mapping.before : previous?.snapshot ?? null, after = mapping ? mapping.after : event.snapshot;
   return ([['旧需求', before], ['新需求', after]] as const).map(([label, value]) => {
     const fields = record(value), id = typeof fields?.demandId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(fields.demandId) ? fields.demandId : null;
-    return { label, reference: id ? id.length > 16 ? id.slice(0, 8) : id : value === null || fields?.demandId === null ? '未关联' : '未记录',
+    const name = [fields?.departmentName, fields?.positionName].filter((item): item is string => typeof item === 'string' && !!item.trim()).join(' / ');
+    return { label, reference: id ? name || '需求名称未记录（查看原单）' : value === null || fields?.demandId === null ? '未关联' : '未记录', referenceId: id,
       target: id ? { path: '/recruitment/demands', query: { demandId: id } } : null,
       postingRevision: typeof fields?.postingRevision === 'number' && Number.isInteger(fields.postingRevision) && fields.postingRevision > 0 ? fields.postingRevision : null };
   });

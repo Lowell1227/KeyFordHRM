@@ -289,8 +289,10 @@ for (const status of [409, 503, 403]) {
 
 async function ledger(t, canEdit = true, overrides = {}, auth = vue.reactive({ user: { id: 'actor-A' } }), permissions = {}) {
   const calls = [];
+  const route = vue.reactive({ query: { candidateId: 'candidate-A', applicationId: 'app-A' } });
+  const navigate = async target => { route.query = target.query; await flush(); };
   const dependencies = {
-    'vue-router': { useRoute: () => ({ query: { candidateId: 'candidate-A', applicationId: 'app-A' } }), useRouter: () => ({ push() {} }) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ push: navigate, replace: navigate }) },
     'element-plus': { ElMessageBox: { confirm: async () => true } },
     '@/stores/auth.store': { useAuthStore: () => auth },
     '../talent/useRecruitmentLeaveGuard': { useRecruitmentLeaveGuard: () => ({ prepareToLeave: async () => true }) },

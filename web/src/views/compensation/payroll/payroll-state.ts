@@ -9,6 +9,13 @@ export function subjectCapabilities(access: PayrollAccess | undefined, subjectId
   return access?.enabled ? access.subjects.find(subject => subject.id === subjectId)?.capabilities ?? [] : [];
 }
 export function currentVersion(batch: PayrollBatch) { return batch.versions?.reduce<PayrollBatch['versions'][number] | undefined>((latest, value) => !latest || value.version > latest.version ? value : latest, undefined); }
+export function calculationVersionLabel(batch: PayrollBatch): string {
+  const version = currentVersion(batch);
+  return version ? `V${version.version}` : '尚未核算';
+}
+export function parameterAppliesInMonth(row: { effectiveFrom: string; effectiveTo?: string | null }, month: string): boolean {
+  return row.effectiveFrom.slice(0, 7) <= month && (!row.effectiveTo || row.effectiveTo.slice(0, 7) >= month);
+}
 export function needsUpdate(batch: PayrollBatch) { return Boolean(batch.needsUpdate || currentVersion(batch)?.needsUpdate); }
 export function payrollPayDateError(value: string, payMonth: string): string {
   if (!value) return '请选择核算发薪日';

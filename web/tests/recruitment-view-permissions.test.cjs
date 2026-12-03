@@ -98,7 +98,8 @@ function talentList(t, user) {
   let downloads = 0;
   const dependencies = {
     vue,
-    'vue-router': { useRoute: () => ({ query: {} }), onBeforeRouteUpdate() {} },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push() {}, replace() {} }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
+    './application-presentation': load('views/talent/application-presentation.ts', { '@/types/talent.types': load('types/talent.types.ts') }),
     '@/stores/auth.store': { useAuthStore: () => auth },
     './useTalentPermissions': { useTalentPermissions },
     '@/api/talent-pool.api': { talentPoolApi: { list: async () => ({ items: [], total: 0 }), applicationPositions: async () => [] } },

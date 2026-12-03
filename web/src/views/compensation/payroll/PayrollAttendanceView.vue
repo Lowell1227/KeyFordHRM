@@ -27,7 +27,12 @@ const tab = ref('summary');
 const selectedId = ref('');
 const current = computed(() => snapshots.value.find(row => row.id === selectedId.value) ?? snapshots.value[0]);
 const employeeFilter = ref('');
-const days = computed(() => (current.value?.payload.days ?? []).filter(day => (!employeeFilter.value || day.employeeId === employeeFilter.value) && (tab.value !== 'issues' || day.issues?.length)));
+const dateFilter = ref(''), page = ref(1), pageSize = ref(20);
+const days = computed(() => (current.value?.payload.days ?? []).filter(day => (!employeeFilter.value || day.employeeId === employeeFilter.value)
+  && (!dateFilter.value || day.workDate === dateFilter.value) && (tab.value !== 'issues' || day.issues?.length)));
+const pagedDays = computed(() => days.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value));
+watch([employeeFilter, dateFilter, tab, selectedId, pageSize], () => { page.value = 1; }, {flush:'sync'});
+watch(() => days.value.length, total => { page.value = Math.min(page.value, Math.max(1, Math.ceil(total/pageSize.value))); }, {flush:'sync'});
 const detail = ref<AttendanceDay>();
 const sourceOpen = ref(false);
 const sourceText = ref('');
@@ -122,7 +127,7 @@ async function inspectSyncDay(day: { employeeId: string; workDate: string }) {
   if (!selected) { syncError.value = '该人日尚无已接收依据，请补取后核对'; return; }
   syncOpen.value = false; await openDay(selected);
 }
-watch([subjectId, month], () => { sourceOpen.value = false; sourceText.value = ''; sourceKey.value = ''; employeeFilter.value = ''; syncJobs.value = []; syncOpen.value = false; syncError.value = ''; ++jobsSequence; stopPolling(); void load(); void loadJobs(); });
+watch([subjectId, month], () => { sourceOpen.value = false; sourceText.value = ''; sourceKey.value = ''; employeeFilter.value = ''; dateFilter.value=''; page.value=1; syncJobs.value = []; syncOpen.value = false; syncError.value = ''; ++jobsSequence; stopPolling(); void load(); void loadJobs(); });
 onMounted(refresh);
 onMounted(() => { void loadJobs(); });
 onUnmounted(() => { disposed = true; ++jobsSequence; ++absenceSequence; stopPolling(); });
@@ -265,7 +270,8 @@ async function seal() {
       <div v-if="tab !== 'history'" class="attendance-filters">
         <el-select v-model="selectedId" aria-label="考勤版本" placeholder="最新版本" :disabled="busy || !!detail"><el-option v-for="row in snapshots" :key="row.id" :value="row.id" :label="`第 ${row.version} 版 · ${row.status === 'sealed' ? '已封账' : '待核对'}`" /></el-select>
         <el-select v-model="employeeFilter" aria-label="员工" placeholder="全部员工" filterable clearable><el-option v-for="person in employees" :key="person.id" :label="`${person.name} ${person.employeeNo}`" :value="person.id" /></el-select>
-        <span v-if="current">{{ current.payload.days.length }} 人日 · {{ current.payload.issues.length }} 项异常</span>
+        <el-date-picker v-model="dateFilter" type="date" value-format="YYYY-MM-DD" aria-label="考勤工作日" placeholder="全部工作日" clearable />
+        <span v-if="current">筛选 {{ days.length }} / {{ current.payload.days.length }} 人日 · 全月 {{ current.payload.issues.length }} 项异常</span>
       </div>
     </template>
     <template #feedback>
@@ -284,13 +290,14 @@ async function seal() {
     </template>
     <template #desktop-list>
       <el-table v-if="tab === 'history'" :data="snapshots" height="100%"><el-table-column prop="month" label="考勤月" /><el-table-column prop="version" label="版本" /><el-table-column label="状态"><template #default="{ row }">{{ row.status === 'sealed' ? '已封账' : '待核对' }}</template></el-table-column><el-table-column prop="sealedAt" label="封账时间" min-width="180" /></el-table>
-      <el-table v-else :data="days" height="100%" empty-text="暂无考勤记录"><el-table-column label="员工" min-width="140"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column><el-table-column prop="workDate" label="工作日" width="120" /><el-table-column label="计薪单位" min-width="120"><template #default="{ row }">{{ row.units ?? '待核对' }}</template></el-table-column><el-table-column label="异常" min-width="240"><template #default="{ row }">{{ issueText(row as AttendanceDay) || '无' }}</template></el-table-column><el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDay(row)">日明细</el-button></template></el-table-column></el-table>
+      <el-table v-else :data="pagedDays" height="100%" empty-text="暂无考勤记录"><el-table-column label="员工" min-width="140"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column><el-table-column prop="workDate" label="工作日" width="120" /><el-table-column label="计薪单位" min-width="120"><template #default="{ row }">{{ row.units ?? '待核对' }}</template></el-table-column><el-table-column label="异常" min-width="240"><template #default="{ row }">{{ issueText(row as AttendanceDay) || '无' }}</template></el-table-column><el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDay(row)">日明细</el-button></template></el-table-column></el-table>
     </template>
     <template #mobile-list>
       <template v-if="tab === 'history'"><MobileResultCard v-for="row in snapshots" :key="row.id"><template #title>{{ row.month }} 第 {{ row.version }} 版</template><template #status>{{ row.status === 'sealed' ? '已封账' : '待核对' }}</template><div>{{ row.sealedAt || '尚未封账' }}</div></MobileResultCard></template>
-      <template v-else><MobileResultCard v-for="(day, index) in days" :key="index"><template #title>{{ employeeName(day.employeeId) }}</template><template #status>{{ day.workDate }}</template><div>计薪单位：{{ day.units ?? '待核对' }}</div><div>{{ issueText(day) || '无异常' }}</div><template #actions><el-button link type="primary" @click="openDay(day)">日明细</el-button></template></MobileResultCard></template>
+      <template v-else><MobileResultCard v-for="day in pagedDays" :key="`${day.employeeId}:${day.workDate}`"><template #title>{{ employeeName(day.employeeId) }}</template><template #status>{{ day.workDate }}</template><div>计薪单位：{{ day.units ?? '待核对' }}</div><div>{{ issueText(day) || '无异常' }}</div><template #actions><el-button link type="primary" @click="openDay(day)">日明细</el-button></template></MobileResultCard></template>
       <el-empty v-if="!days.length && tab !== 'history'" description="暂无考勤记录" />
     </template>
+    <template #pagination><el-pagination v-if="tab!=='history' && days.length" v-model:current-page="page" :page-size="pageSize" :total="days.length" :pager-count="5" layout="total, prev, pager, next" small class="attendance-pagination" /></template>
     <template #detail>
       <BusinessDetailDrawer :model-value="!!detail" :title="detail ? `${employeeName(detail.employeeId)} · ${detail.workDate}` : '考勤核对'" :saving="busy" :before-close="() => { void closeDay(); }" @update:model-value="value => { if (!value) void closeDay(); }">
         <template v-if="detail">
@@ -364,6 +371,7 @@ async function seal() {
 <style scoped>
 .attendance-filters, .fixture-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 .attendance-filters :deep(.el-select) { width: 220px; max-width: 100%; }
+.attendance-filters :deep(.el-date-editor) {max-width:100%;} .attendance-pagination {padding:12px;max-width:100%;flex-wrap:wrap;}
 .day-summary { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:0 0 16px; }
 .day-summary dt,.muted {color:var(--el-text-color-secondary);font-size:13px;} .day-summary dd {margin:5px 0 0;}
 .review-action {border-top:1px solid var(--el-border-color-lighter);margin-top:20px;padding-top:14px;}

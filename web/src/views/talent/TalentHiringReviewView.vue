@@ -1,19 +1,25 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import { useRoute } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { Refresh } from '@element-plus/icons-vue';
 import { recruitmentError, talentRecruitmentApi } from '@/api/talent-recruitment.api';
-import { APPLICATION_ACTION_LABELS, APPLICATION_STAGE_LABELS, type TalentApplicationView } from '@/types/talent.types';
+import { APPLICATION_ACTION_LABELS, type TalentApplicationView } from '@/types/talent.types';
 import { useRecruitmentLeaveGuard } from './useRecruitmentLeaveGuard';
 import { formatDate } from '@/utils/date';
 import RecruitmentDemandSummary from '@/views/recruitment/components/RecruitmentDemandSummary.vue';
+import { useTalentPermissions } from './useTalentPermissions';
+import { applicationStageLabel } from './application-presentation';
+import { formatRecruitmentTime } from '@/views/recruitment/recruitment-time';
 
 const rows = ref<TalentApplicationView[]>([]), current = ref<TalentApplicationView | null>(null);
 const loading = ref(false), detailLoading = ref(false), busy = ref(false);
 const queueError = ref(''), detailError = ref(''), conflict = ref(false), detailFailed = ref(false);
 const selectedId = ref(''), command = ref<'approve_hiring' | 'return_hiring' | null>(null), note = ref(''), noteError = ref('');
 const resultMessage = ref('');
-const route = useRoute();
+const route = useRoute(), router = useRouter();
+const { canRead } = useTalentPermissions();
+const materialsTarget = computed(() => canRead.value && current.value?.candidateId
+  ? { path: '/talents', query: { candidateId: current.value.candidateId, applicationId: current.value.id } } : null);
 let queueSession = 0, detailSession = 0;
 const leave = useRecruitmentLeaveGuard({ dirty: () => !!command.value, busy: () => busy.value, discard: () => { command.value = null; note.value = ''; } });
 async function cancelAction() { if (await leave.prepareToLeave()) { command.value = null; detailError.value = ''; conflict.value = false; } }
@@ -107,7 +113,8 @@ onBeforeUnmount(() => { ++queueSession; ++detailSession; });
         </el-alert>
         <template v-if="current"><el-button class="hiring-review__back" link type="primary" :disabled="busy" @click="async () => { if (await leave.prepareToLeave()) { current = null; selectedId = ''; } }">返回待确认列表</el-button>
           <el-alert v-if="resultMessage" :title="resultMessage" type="success" :closable="false" />
-          <header class="hiring-review__heading"><h3>{{ current.candidateName || '录用申请' }}</h3><el-tag size="small">{{ APPLICATION_STAGE_LABELS[current.stage] }}</el-tag></header>
+          <header class="hiring-review__heading"><h3>{{ current.candidateName || '录用申请' }}</h3><el-tag size="small">{{ applicationStageLabel(current) }}</el-tag></header>
+          <el-button v-if="materialsTarget" link type="primary" :disabled="busy" @click="router.push(materialsTarget)">查看本次应聘与候选人资料</el-button>
           <dl><dt>岗位</dt><dd>{{ current.positionName }}</dd><dt>批次</dt><dd>{{ current.recruitmentBatch || '未填写' }}</dd><dt>部门</dt><dd>{{ current.departmentNameSnapshot || '未指定' }}</dd><dt>经办</dt><dd>{{ current.ownerName || '未指定' }}</dd><dt>提交时间</dt><dd>{{ current.hiringRequestedAt ? formatDate(current.hiringRequestedAt) : '未记录' }}</dd><dt>预计到岗</dt><dd>{{ current.expectedEntryDate ? formatDate(current.expectedEntryDate) : '未填写' }}</dd></dl>
           <h4>录用意见</h4><p class="hiring-review__note">{{ current.hiringReason || '未填写' }}</p>
           <RecruitmentDemandSummary v-if="current.recruitmentDemandSnapshot" :snapshot="current.recruitmentDemandSnapshot" :current="current.recruitmentDemandCurrent || null" />
@@ -116,7 +123,7 @@ onBeforeUnmount(() => { ++queueSession; ++detailSession; });
             <el-form-item :label="command === 'return_hiring' ? '退回原因' : '确认意见（选填）'" :required="command === 'return_hiring'" :error="noteError"><el-input v-model="note" type="textarea" :rows="4" maxlength="4000" show-word-limit /></el-form-item>
             <div class="hiring-review__actions"><el-button @click="cancelAction">取消操作</el-button><el-button type="primary" :loading="busy" :disabled="conflict || detailLoading || detailFailed || !current.allowedActions.includes(command)" @click="execute">{{ command === 'approve_hiring' ? '提交录用确认' : '提交退回' }}</el-button></div>
           </el-form>
-          <el-collapse><el-collapse-item title="应聘时间线" name="history"><el-timeline v-if="current.events?.length"><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)"><div>{{ event.actorName || '系统' }} · {{ eventLabel(event.action) }}</div><p v-if="event.note" class="hiring-review__note">{{ event.note }}</p></el-timeline-item></el-timeline><p v-else class="hiring-review__muted">暂无流程记录</p></el-collapse-item></el-collapse>
+          <el-collapse><el-collapse-item title="应聘时间线" name="history"><el-timeline v-if="current.events?.length"><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatRecruitmentTime(event.createdAt)"><div>{{ event.actorName || '系统' }} · {{ eventLabel(event.action) }}</div><p v-if="event.note" class="hiring-review__note">{{ event.note }}</p></el-timeline-item></el-timeline><p v-else class="hiring-review__muted">暂无流程记录</p></el-collapse-item></el-collapse>
         </template>
         <el-empty v-else-if="!detailLoading && !detailError && rows.length" description="选择待确认申请" :image-size="50" />
       </article>

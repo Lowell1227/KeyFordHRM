@@ -128,6 +128,7 @@ h2, h3 { margin: 0; font-size: 15px; line-height: 24px; font-weight: 600; }
 .monthly-step__detail { margin: 0; font-size: 13px; line-height: 22px; }
 .monthly-step__meta { display: grid; gap: 4px; font-size: 13px; line-height: 22px; color: var(--el-text-color-secondary); }
 .monthly-step :deep(.el-button) { justify-self: start; height: auto; min-height: 24px; }
+@media(max-width:768px) { .monthly-step :deep(.el-button) { min-height:44px; } }
 .monthly-workspace :deep(.el-button > span) { white-space: normal; text-align: left; overflow-wrap: anywhere; }
 .monthly-roster-summary dl { display: flex; flex-wrap: wrap; gap: 16px 32px; margin: 12px 0 0; }
 .monthly-roster-summary dl > div { min-width: 96px; }

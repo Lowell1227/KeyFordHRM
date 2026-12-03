@@ -46,11 +46,13 @@ import DepartmentCreateDrawer from './components/DepartmentCreateDrawer.vue';
 import EmployeeCreateDrawer from './components/EmployeeCreateDrawer.vue';
 import EmployeeReentryDrawer from './components/EmployeeReentryDrawer.vue';
 import EmploymentRecordDrawer from './components/EmploymentRecordDrawer.vue';
+import { employmentChangeLabels } from './components/employment-presentation';
 import EmployeeIntakeCancelDialog from './components/EmployeeIntakeCancelDialog.vue';
 import EmployeeApplicationDetail from './components/EmployeeApplicationDetail.vue';
 import EmployeeArrivalConfirmation from './components/EmployeeArrivalConfirmation.vue';
 import EmployeeChangeHistory from './components/EmployeeChangeHistory.vue';
 import PersonnelPendingReviews from './components/PersonnelPendingReviews.vue';
+import PersonnelMoreActions from './components/PersonnelMoreActions.vue';
 import OnboardingHandoffList from './components/OnboardingHandoffList.vue';
 import { applicationProgress, applicationType, archiveSubmissionMessage, canReviseArrivalDate, isCancelledNewHireArrival, isPendingArrival, isPersonnelLifecycleRequest } from '@/utils/employee-lifecycle';
 import { formatBusinessIdentityLabel } from '@/components/layout/business-identity';
@@ -87,18 +89,6 @@ const companyLabels: Record<string, string> = {
   beijing_fuede: '北京孚德',
   fuede_sports: '孚德体育文化',
   fansibao: '凡思堡',
-};
-
-const employmentChangeLabels: Record<string, string> = {
-  hire: '入职',
-  transfer: '调动',
-  promotion: '晋升',
-  manager_change: '上级变更',
-  status_change: '状态变更',
-  resignation: '离职',
-  rehire: '返聘',
-  data_correction: '资料修订',
-  migration: '历史迁移',
 };
 
 const contractTypeLabels: Record<string, string> = {
@@ -1018,15 +1008,20 @@ async function preparePersonnelLeave() {
   if (employeeArchiveDrawer.value.visible && !await prepareArchiveLeave()) return false;
   if (employeeCreateDrawerVisible.value && !await employeeCreateRef.value?.prepareToLeave()) return false;
   if (employeeReentryDrawerVisible.value && !await employeeReentryRef.value?.prepareToLeave()) return false;
+  if (employmentRecordDrawerVisible.value && !await employmentRecordRef.value?.prepareToLeave()) return false;
   return true;
 }
 onBeforeRouteLeave(preparePersonnelLeave);
 onBeforeRouteUpdate(async (to, from) => {
   if (applicationSaving.value) return false;
-  if (to.path !== from.path || to.query.talentId !== from.query.talentId || to.query.employeeId !== from.query.employeeId) {
+  if (to.path !== from.path || to.query.talentId !== from.query.talentId || to.query.employeeId !== from.query.employeeId
+    || (employmentRecordDrawerVisible.value && to.fullPath !== from.fullPath)) {
     if (!await preparePersonnelLeave()) return false;
     employeeCreateDrawerVisible.value = false;
     employeeReentryDrawerVisible.value = false;
+    employmentArchiveReturn.value = null;
+    pendingEmploymentOpen.value = false;
+    employmentRecordDrawerVisible.value = false;
     employeeArchiveDrawer.value.visible = false;
     await nextTick();
   }
@@ -1109,8 +1104,11 @@ const employeeReentryEmployee = ref<ManagedUser | null>(null);
 const reentryTalentCandidateId = ref<string>();
 const reentryTalentApplicationId = ref<string>();
 const employmentRecordDrawerVisible = ref(false);
+const employmentRecordRef = ref<InstanceType<typeof EmploymentRecordDrawer> | null>(null);
 const employmentRecordDrawerArchive = ref<EmployeeArchive | null>(null);
 const employmentRecordDrawerMode = ref<'default' | 'resignation'>('default');
+const employmentArchiveReturn = ref<{ employeeId: string; section: string; generation: number } | null>(null);
+const pendingEmploymentOpen = ref(false);
 const resignationDraft = ref<{ leaveDate: string; reason: string } | null>(null);
 const resignationDepartmentEmployeeId = ref<string | null>(null);
 const refreshingResignationDepartment = ref(false);
@@ -1203,6 +1201,14 @@ async function openApplication(requestId: string, isCurrent = () => true, syncRo
       requestId, tab: isPersonnelLifecycleRequest(result) ? route.query.tab === 'arrivals' ? 'arrivals' : 'applications' : 'changes',
     } });
   }
+}
+
+async function openReviewApplication(requestId: string) {
+  if (!canReviewArchive.value) return;
+  await openApplication(requestId, undefined, false);
+  if (!applicationDetailVisible.value || applicationDetail.value?.id !== requestId) return;
+  applicationOpenedFromList.value = true;
+  await router.push({ query: { ...route.query, requestId } });
 }
 
 function closeApplication() {
@@ -1480,6 +1486,7 @@ function afterEmployeeSubmitted(requestId: string) {
 }
 
 function afterEmploymentSubmitted(requestId?: string) {
+  employmentArchiveReturn.value = null;
   if (employmentRecordDrawerMode.value !== 'resignation') {
     employeeArchiveDrawer.value.visible = false;
     employmentRecordDrawerArchive.value = null;
@@ -1640,11 +1647,43 @@ function archiveCurrentSelection() {
   void archiveSelectedEmployees();
 }
 
-function openEmploymentRecord(archive: EmployeeArchive, mode: 'default' | 'resignation' = 'default') {
+async function openEmploymentRecord(archive: EmployeeArchive, mode: 'default' | 'resignation' = 'default') {
+  if (!canEditArchive.value) return;
+  const fromArchive = employeeArchiveDrawer.value.visible;
+  const generation = archiveLoadGeneration;
+  if (fromArchive && !await prepareArchiveLeave()) return;
+  if (generation !== archiveLoadGeneration) return;
+  employmentArchiveReturn.value = fromArchive ? { employeeId: archive.id, section: archiveSection.value, generation } : null;
   resignationDraft.value = null;
   employmentRecordDrawerArchive.value = archive;
   employmentRecordDrawerMode.value = mode;
-  employmentRecordDrawerVisible.value = true;
+  if (fromArchive) {
+    archiveEditing.value = false;
+    pendingEmploymentOpen.value = true;
+    employeeArchiveDrawer.value.visible = false;
+  } else employmentRecordDrawerVisible.value = true;
+}
+
+async function afterEmployeeArchiveClosed() {
+  if (pendingEmploymentOpen.value) {
+    pendingEmploymentOpen.value = false;
+    const target = employmentArchiveReturn.value;
+    if (target?.generation === archiveLoadGeneration && target.employeeId === employeeArchiveDrawer.value.data?.id) {
+      employmentRecordDrawerVisible.value = true;
+    }
+    return;
+  }
+  await resumeResignationAfterDepartment();
+}
+
+async function afterEmploymentClosed() {
+  if (resignationDepartmentEmployeeId.value) { await openResignationDepartmentEditor(); return; }
+  const target = employmentArchiveReturn.value;
+  employmentArchiveReturn.value = null;
+  if (target?.generation !== archiveLoadGeneration || target.employeeId !== employeeArchiveDrawer.value.data?.id
+    || employmentRecordDrawerVisible.value || applicationDetailVisible.value) return;
+  archiveSection.value = target.section;
+  employeeArchiveDrawer.value.visible = true;
 }
 
 function completeResignationDepartment(draft: { leaveDate: string; reason: string }) {
@@ -2139,7 +2178,7 @@ watch(() => [route.query.requestId || route.query.applicationId || route.query.a
   }
   if (allowed && typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
     void openApplication(id, () => current, false).then(() => {
-      if (!current || !applicationDetail.value || props.mode !== 'processing' || isPersonnelLifecycleRequest(applicationDetail.value)) return;
+      if (!current || !applicationDetail.value || props.mode !== 'processing' || route.query.tab === 'reviews' || isPersonnelLifecycleRequest(applicationDetail.value)) return;
       void router.replace({ path: '/users', query: { ...route.query, tab: 'changes', requestId: id } });
     }).catch(() => {
       if (current) ElMessage.error('档案记录暂无法读取，请核对权限后重试。');
@@ -2399,7 +2438,7 @@ onBeforeUnmount(() => {
             <el-table-column label="操作" width="220" fixed="right">
               <template #default="{ row }">
                 <el-button v-if="canViewArchive" link type="primary" size="small" @click="openEmployeeArchive(row as ManagedUser)">查看档案</el-button>
-                <el-button v-if="canEditArchive" link type="primary" size="small" :icon="Setting" @click="openPersonSettingsDialog(row as ManagedUser)">人员设置</el-button>
+                <PersonnelMoreActions :user="row as ManagedUser" :permission-label="systemPermissionLabel(row as ManagedUser)" :dingtalk-label="dingtalkStateLabels[(row as ManagedUser).dingtalkBindingState ?? 'unbound']" :can-edit="canEditArchive" @settings="openPersonSettingsDialog(row as ManagedUser)" />
               </template>
             </el-table-column>
           </el-table>
@@ -2415,7 +2454,7 @@ onBeforeUnmount(() => {
               <div class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">系统权限</span><span class="mobile-result-field__value">{{ systemPermissionLabel(item) }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">直属下属</span><span class="mobile-result-field__value"><DirectReportsPopover :user-id="item.id" :user-name="item.name" :count="item.directReportCount" /></span></div>
-              <template #actions><el-button v-if="canViewArchive" link type="primary" @click="openEmployeeArchive(item)">查看档案</el-button><el-button v-if="canEditArchive" link type="primary" @click="openPersonSettingsDialog(item)">人员设置</el-button></template>
+              <template #actions><el-button v-if="canViewArchive" link type="primary" @click="openEmployeeArchive(item)">查看档案</el-button><PersonnelMoreActions :user="item" :permission-label="systemPermissionLabel(item)" :dingtalk-label="dingtalkStateLabels[item.dingtalkBindingState ?? 'unbound']" :can-edit="canEditArchive" @settings="openPersonSettingsDialog(item)" /></template>
             </MobileResultCard>
           </div>
           <ListPagination
@@ -2517,6 +2556,7 @@ onBeforeUnmount(() => {
           :can-review-department="canReviewDepartmentChanges"
           :can-review-position="canReviewDepartmentChanges"
           :initial-category="['employee', 'department', 'position'].includes(String(route.query.category)) ? route.query.category as 'employee' | 'department' | 'position' : 'all'"
+          @application="openReviewApplication"
         />
 
         <template v-else-if="activeView === 'users'">
@@ -2567,32 +2607,9 @@ onBeforeUnmount(() => {
               <el-table-column label="绩效直属上级" min-width="140">
                 <template #default="{ row }">{{ (row as ManagedUser).directManagerName || '未设置' }}</template>
               </el-table-column>
-              <el-table-column label="系统权限" width="150">
-                <template #default="{ row }">
-                  <div>{{ systemPermissionLabel(row as ManagedUser) }}</div>
-                  <el-tag v-if="(row as ManagedUser).canViewAll" size="small" type="info" effect="plain">全量只读</el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="直属下属" width="110">
-              <template #default="{ row }">
-                <DirectReportsPopover :user-id="row.id" :user-name="row.name" :count="row.directReportCount" />
-              </template>
-            </el-table-column>
-              <el-table-column label="钉钉登录" width="130">
-                <template #default="{ row }">
-                  <el-tag
-                    :type="dingtalkStateTagType[(row as ManagedUser).dingtalkBindingState ?? 'unbound']"
-                    size="small"
-                    effect="plain"
-                  >
-                    {{ dingtalkStateLabels[(row as ManagedUser).dingtalkBindingState ?? 'unbound'] }}
-                  </el-tag>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="400" fixed="right">
+              <el-table-column label="操作" width="270" fixed="right">
                 <template #default="{ row }">
                   <el-button v-if="canViewArchive" link type="primary" size="small" @click="openEmployeeArchive(row as ManagedUser)">查看档案</el-button>
-                  <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)" link type="primary" size="small" :icon="Setting" @click="openPersonSettingsDialog(row as ManagedUser)">人员设置</el-button>
                   <el-button
                     v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
                     link
@@ -2605,7 +2622,10 @@ onBeforeUnmount(() => {
                   <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(row as ManagedUser)" link type="primary" size="small" @click="archiveEmployee(row as ManagedUser)">归档</el-button>
                   <span v-else-if="canEditArchive && archiveBlockedByApplication(row as ManagedUser)" class="muted-text">完成办理后可归档</span>
                   <el-button v-if="canEditArchive && userArchiveView" link type="primary" size="small" @click="restoreSelection(row.id)">取消归档</el-button>
-                  <el-button v-if="canResetPassword && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)" link type="primary" size="small" :icon="Key" @click="resetPassword(row as ManagedUser)">重置密码</el-button>
+                  <PersonnelMoreActions :user="row as ManagedUser" :permission-label="systemPermissionLabel(row as ManagedUser)" :dingtalk-label="dingtalkStateLabels[(row as ManagedUser).dingtalkBindingState ?? 'unbound']"
+                    :can-edit="canEditArchive && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
+                    :can-reset="canResetPassword && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
+                    @settings="openPersonSettingsDialog(row as ManagedUser)" @password="resetPassword(row as ManagedUser)" />
                 </template>
               </el-table-column>
             </el-table>
@@ -2621,19 +2641,18 @@ onBeforeUnmount(() => {
               <template #status><el-tag :type="item.cancelledOnboardingId ? 'info' : statusTagType[item.status]" size="small">{{ directoryStatus(item) }}</el-tag></template>
               <div class="mobile-result-field"><span class="mobile-result-field__label">部门 / 岗位</span><span class="mobile-result-field__value">{{ item.deptName || '未分配部门' }} · {{ item.position || '未设置' }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
-              <div class="mobile-result-field"><span class="mobile-result-field__label">系统权限</span><span class="mobile-result-field__value">{{ systemPermissionLabel(item) }}</span></div>
-              <div class="mobile-result-field"><span class="mobile-result-field__label">直属下属</span><span class="mobile-result-field__value"><DirectReportsPopover :user-id="item.id" :user-name="item.name" :count="item.directReportCount" /></span></div>
-              <div class="mobile-result-field"><span class="mobile-result-field__label">钉钉登录</span><span class="mobile-result-field__value">{{ dingtalkStateLabels[item.dingtalkBindingState ?? 'unbound'] }}</span></div>
               <template #actions>
                 <el-button v-if="canViewArchive" link type="primary" @click="openEmployeeArchive(item)">查看档案</el-button>
-                <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openPersonSettingsDialog(item)">人员设置</el-button>
                 <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openResignation(item)">办理离职</el-button>
                 <el-button v-if="canEditArchive && (item.status === 'resigned' || item.archivedAt)" link type="primary" @click="openEmployeeReentry(item)">办理再入职</el-button>
                 <el-button v-else-if="(canEditArchive || (canViewArchive && item.cancelledOnboardingId)) && item.status === 'pending_entry'" link type="primary" @click="openPendingOnboarding(item)">{{ item.cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
                 <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(item)" link type="primary" @click="archiveEmployee(item)">归档</el-button>
                 <span v-else-if="canEditArchive && archiveBlockedByApplication(item)" class="muted-text">完成办理后可归档</span>
                 <el-button v-if="canEditArchive && userArchiveView" link type="primary" @click="restoreSelection(item.id)">取消归档</el-button>
-                <el-button v-if="canResetPassword && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="resetPassword(item)">重置密码</el-button>
+                <PersonnelMoreActions :user="item" :permission-label="systemPermissionLabel(item)" :dingtalk-label="dingtalkStateLabels[item.dingtalkBindingState ?? 'unbound']"
+                  :can-edit="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)"
+                  :can-reset="canResetPassword && !userArchiveView && ['active', 'probation'].includes(item.status)"
+                  @settings="openPersonSettingsDialog(item)" @password="resetPassword(item)" />
               </template>
             </MobileResultCard>
           </div>
@@ -2732,7 +2751,7 @@ onBeforeUnmount(() => {
       :close-on-press-escape="!archiveEditSaving && !archiveDraftSaving"
       :before-close="beforeCloseEmployeeArchive"
       @opened="archiveEditorRef?.focusField(archiveIssueContext?.field)"
-      @closed="resumeResignationAfterDepartment"
+      @closed="afterEmployeeArchiveClosed"
     >
       <div v-loading="employeeArchiveDrawer.loading" class="employee-archive">
         <div v-if="archiveLoadError" class="archive-query-error" role="alert">
@@ -2798,7 +2817,7 @@ onBeforeUnmount(() => {
             @whole-archive="archiveContractOnly = false"
           />
 
-          <section v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section employee-archive__section--card">
+          <section v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section">
             <div class="section-head">
               <div>
                 <h3>基本与任职</h3>
@@ -2832,13 +2851,13 @@ onBeforeUnmount(() => {
             </div>
           </section>
 
-          <section v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section employee-archive__section--card">
-            <div class="section-head">
+          <details v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section archive-secondary">
+            <summary class="section-head">
               <div>
                 <h3>个人与教育</h3>
                 <span>基础身份和教育经历</span>
               </div>
-            </div>
+            </summary>
             <div class="employee-archive__facts">
               <div><span>手机号</span><strong>{{ employeeArchiveDrawer.data.employeeProfile?.phone || '未填写' }}</strong></div>
               <div><span>性别</span><strong>{{ employeeArchiveDrawer.data.employeeProfile?.gender || '未填写' }}</strong></div>
@@ -2856,15 +2875,15 @@ onBeforeUnmount(() => {
               <div><span>籍贯</span><strong>{{ employeeArchiveDrawer.data.employeeProfile?.nativePlace || '未填写' }}</strong></div>
               <div><span>户籍类型</span><strong>{{ employeeArchiveDrawer.data.employeeProfile?.householdType || '未填写' }}</strong></div>
             </div>
-          </section>
+          </details>
 
-          <section v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section employee-archive__section--card">
-            <div class="section-head">
+          <details v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section archive-secondary">
+            <summary class="section-head">
               <div>
                 <h3>联系与保障</h3>
                 <span>敏感号码仅显示保存状态，不返回具体内容</span>
               </div>
-            </div>
+            </summary>
             <div class="employee-archive__facts">
               <div class="span-2"><span>身份证地址</span><strong>{{ employeeArchiveDrawer.data.employeeProfile?.idAddress || '未填写' }}</strong></div>
               <div>
@@ -2886,14 +2905,16 @@ onBeforeUnmount(() => {
                 <strong>{{ employeeArchiveDrawer.data.employeeProfile?.bankAccountConfigured ? '已保存' : '未填写' }}</strong>
               </div>
             </div>
-          </section>
+          </details>
 
-          <section v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section">
-            <div class="section-head">
+          <details v-if="!archiveEditing && archiveSection === 'current'" class="employee-archive__section archive-secondary">
+            <summary class="section-head">
               <div>
                 <h3>钉钉账号关联</h3>
                 <span>仅影响钉钉登录和消息通知，不读取或同步钉钉组织</span>
               </div>
+            </summary>
+            <div class="employee-archive__identity">
               <el-switch
                 v-if="isSystemAdmin && employeeArchiveDrawer.data.dingtalkBinding && !archiveReadOnly"
                 :model-value="employeeArchiveDrawer.data.dingtalkBindingState === 'enabled'"
@@ -2903,8 +2924,6 @@ onBeforeUnmount(() => {
                 inactive-text="停用"
                 @change="setArchiveDingtalkState(Boolean($event))"
               />
-            </div>
-            <div class="employee-archive__identity">
               <el-tag :type="dingtalkStateTagType[employeeArchiveDrawer.data.dingtalkBindingState]" effect="plain">
                 {{ dingtalkStateLabels[employeeArchiveDrawer.data.dingtalkBindingState] }}
               </el-tag>
@@ -2914,7 +2933,7 @@ onBeforeUnmount(() => {
               <span v-else-if="employeeArchiveDrawer.data.dingtalkBinding">尚无登录记录</span>
               <span v-else>完成身份核验和人工绑定后，才可启用钉钉登录。</span>
             </div>
-          </section>
+          </details>
 
           <section v-if="!archiveEditing && archiveSection === 'employment'" class="employee-archive__section">
             <div class="section-head">
@@ -2929,6 +2948,7 @@ onBeforeUnmount(() => {
             <div class="number-history"><el-tag v-for="number in employeeArchiveDrawer.data.employeeNumberAssignments ?? []" :key="number.id" effect="plain">{{ number.employeeNo }} · {{ number.status === 'current' ? '当前' : number.status === 'reserved' ? '已预留' : number.status === 'released' ? '已释放' : number.status === 'cancelled' ? '已取消' : '历史' }}</el-tag></div>
             <el-collapse>
             <el-collapse-item v-for="group in employmentGroups" :key="group.id" :name="group.id" :title="group.label">
+            <div class="desktop-result-table">
             <el-table :data="group.records" size="small" class="app-table">
               <el-table-column label="生效区间" min-width="180">
                 <template #default="{ row }">{{ formatDate(row.effectiveFrom) }} — {{ row.effectiveTo ? formatDate(row.effectiveTo) : '至今' }}</template>
@@ -2945,13 +2965,24 @@ onBeforeUnmount(() => {
               <el-table-column label="状态" width="90">
                 <template #default="{ row }">{{ statusLabels[row.employeeStatus as UserStatus] }}</template>
               </el-table-column>
-              <el-table-column label="办理记录" width="120"><template #default="{ row }"><el-button v-if="row.sourceRequestId" link type="primary" @click="employeeArchiveDrawer.visible = false; openApplication(row.sourceRequestId)">查看办理详情</el-button><span v-else class="muted-text">历史导入</span></template></el-table-column>
+              <el-table-column label="办理记录" width="120"><template #default="{ row }"><el-button v-if="row.sourceRequestId" link type="primary" @click="openApplication(row.sourceRequestId)">查看办理详情</el-button><span v-else class="muted-text">历史导入</span></template></el-table-column>
             </el-table>
+            </div>
+            <div class="mobile-result-list employment-mobile-list">
+              <MobileResultCard v-for="record in group.records" :key="record.id">
+                <template #title>{{ formatDate(record.effectiveFrom) }} 至 {{ record.effectiveTo ? formatDate(record.effectiveTo) : '至今' }}</template>
+                <template #status>{{ statusLabels[record.employeeStatus as UserStatus] || '未填写' }}</template>
+                <div class="mobile-result-field"><span class="mobile-result-field__label">所属公司</span><span class="mobile-result-field__value">{{ record.companyText || '未填写' }}<small v-if="record.companyText"> · {{ record.contractSubjectId ? '已关联合同主体' : '历史名称，尚未关联主体' }}</small></span></div>
+                <div class="mobile-result-field"><span class="mobile-result-field__label">部门 / 岗位</span><span class="mobile-result-field__value">{{ record.dept?.name || '未设置' }} / {{ record.position || '未设置' }}</span></div>
+                <div class="mobile-result-field"><span class="mobile-result-field__label">变更</span><span class="mobile-result-field__value">{{ employmentChangeLabels[record.changeType] || record.changeType }}</span></div>
+                <template #actions><el-button v-if="record.sourceRequestId" link type="primary" @click="openApplication(record.sourceRequestId)">查看办理详情</el-button><span v-else class="muted-text">历史导入</span></template>
+              </MobileResultCard>
+            </div>
             </el-collapse-item>
             </el-collapse>
           </section>
 
-          <section v-if="!archiveEditing && archiveSection === 'contracts'" class="employee-archive__section employee-archive__section--card">
+          <section v-if="!archiveEditing && archiveSection === 'contracts'" class="employee-archive__section">
             <div class="section-head contract-section-heading">
               <div><h3>合同记录</h3><p>按合同日期展示，历史记录保留；修改后保存即可生效。</p></div>
               <div v-if="canEditArchive && !archiveReadOnly && !archivePendingRequest" class="contract-business-actions">
@@ -3133,6 +3164,7 @@ onBeforeUnmount(() => {
     />
 
     <EmploymentRecordDrawer
+      ref="employmentRecordRef"
       v-model="employmentRecordDrawerVisible"
       :archive="employmentRecordDrawerArchive"
       :departments="departments"
@@ -3143,7 +3175,7 @@ onBeforeUnmount(() => {
       @submitted="afterEmploymentSubmitted"
       @complete-department="completeResignationDepartment"
       @refresh-department="refreshResignationDepartment"
-      @closed="openResignationDepartmentEditor"
+      @closed="afterEmploymentClosed"
     />
 
     <el-dialog v-model="departmentMergeDialog.visible" title="合并部门" width="520px" :close-on-click-modal="false">
@@ -3513,13 +3545,9 @@ onBeforeUnmount(() => {
   border-bottom: 0;
 }
 
-.employee-archive__section.employee-archive__section--card {
-  padding: 18px;
-  margin-top: 18px;
-  border: 1px solid #e5eaf2;
-  border-radius: 14px;
-  background: #fff;
-}
+.archive-secondary > summary { cursor: pointer; display: list-item; list-style-position: inside; }
+.archive-secondary > summary > div { display: inline-block; vertical-align: top; }
+.archive-secondary:not([open]) > summary { margin-bottom: 0; }
 
 .employee-archive__section .section-head {
   margin-bottom: 14px;
@@ -3533,10 +3561,8 @@ onBeforeUnmount(() => {
 
 .employee-archive__facts > div {
   min-width: 0;
-  padding: 12px;
-  border: 1px solid #e7ecf5;
-  border-radius: 8px;
-  background: #fafbfe;
+  padding: 8px 0;
+  border-bottom: 1px solid #eef1f5;
 }
 
 .employee-archive__facts span,
@@ -4645,9 +4671,6 @@ onBeforeUnmount(() => {
     grid-column: auto;
   }
 
-  .employee-archive__section.employee-archive__section--card {
-    padding: 14px;
-  }
 
   .employee-archive__contract-materials {
     grid-template-columns: 1fr;

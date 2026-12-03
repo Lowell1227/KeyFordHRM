@@ -5,7 +5,7 @@ import type { PayrollDeductionsAmounts, PayrollNetPayment, PayrollNetRow, Payrol
 import PayrollCalculationEvidence from './PayrollCalculationEvidence.vue';
 import { payrollTime } from './payroll-workflow-presentation';
 
-const props = defineProps<{snapshot: PayrollNetSnapshot; payments: PayrollNetPayment[]; cancelledIds?: string[]; canPay: boolean; disabled?: boolean; purpose?: PayrollPurpose}>();
+const props = defineProps<{snapshot: PayrollNetSnapshot; payments: PayrollNetPayment[]; cancelledIds?: string[]; canPay: boolean; disabled?: boolean; purpose?: PayrollPurpose; subjectId?: string; month?: string; canConfigure?: boolean}>();
 const reconciliation = computed(() => props.purpose === 'reconciliation');
 const emit = defineEmits<{pay: [employeeId: string]}>();
 const fields: Array<{key: keyof PayrollDeductionsAmounts; label: string}> = [
@@ -17,6 +17,7 @@ const payment = (id: string) => props.payments.find(row => row.employeeId === id
 const cancelled = (id: string) => props.cancelledIds?.includes(id) ?? false;
 const rowStatus = (row: PayrollNetRow) => payment(row.employeeId) ? '已确认实发与扣缴' : cancelled(row.employeeId) ? '已撤销未付安排' : statusLabels[row.result.status];
 const canPayRow = (row: PayrollNetRow) => props.canPay && !reconciliation.value && props.purpose !== 'trial' && !payment(row.employeeId) && !cancelled(row.employeeId) && row.result.status === 'ready';
+const deductionEntry = (employeeId: string) => ({path:'/payroll/deductions',query:{subjectId:props.subjectId,month:props.month,employeeId,payDate:props.snapshot.payDate}});
 </script>
 <template>
   <section class="net-results" data-testid="payroll-net-results">
@@ -26,6 +27,7 @@ const canPayRow = (row: PayrollNetRow) => props.canPay && !reconciliation.value 
       <el-table :data="snapshot.rows" row-key="employeeId" empty-text="暂无实发结果">
         <el-table-column type="expand"><template #default="{row}">
           <ul v-if="row.result.issues.length"><li v-for="(issue,index) in row.result.issues" :key="index">{{ issue }}</li></ul>
+          <RouterLink v-if="row.result.issues.length && canConfigure && subjectId && month" :to="deductionEntry(row.employeeId)">核对该员工扣缴资料</RouterLink>
           <h4>累计台账依据</h4><dl v-if="row.ledger" class="ledger-fields"><div><dt>基准日</dt><dd>{{ row.ledger.openingDate }}</dd></div><div><dt>社保归属月</dt><dd>{{ row.ledger.socialMonth }}</dd></div><div><dt>公积金归属月</dt><dd>{{ row.ledger.housingMonth }}</dd></div></dl>
           <h4>扣缴计算依据</h4><PayrollCalculationEvidence :evidence="row.result.evidence" />
           <details><summary>高级追溯 · 累计台账</summary><pre>{{ JSON.stringify(row.ledger ?? {}, null, 2) }}</pre></details>
@@ -44,7 +46,7 @@ const canPayRow = (row: PayrollNetRow) => props.canPay && !reconciliation.value 
         <template #title>{{ row.employeeName }} <small>{{ row.employeeNo }}</small></template>
         <template #status>{{ rowStatus(row) }}</template>
         <div v-for="field in fields" :key="field.key" class="amount-field"><span>{{ field.label }}</span><strong>{{ row.result[field.key] ?? statusLabels[row.result.status] }}</strong></div>
-        <details><summary>累计台账与扣缴依据</summary><ul v-if="row.result.issues.length"><li v-for="(issue,index) in row.result.issues" :key="index">{{ issue }}</li></ul><dl v-if="row.ledger" class="ledger-fields"><div><dt>累计基准日</dt><dd>{{ row.ledger.openingDate }}</dd></div><div><dt>社保归属月</dt><dd>{{ row.ledger.socialMonth }}</dd></div><div><dt>公积金归属月</dt><dd>{{ row.ledger.housingMonth }}</dd></div></dl><PayrollCalculationEvidence :evidence="row.result.evidence" /><details><summary>高级追溯 · 累计台账</summary><pre>{{ JSON.stringify(row.ledger ?? {}, null, 2) }}</pre></details><p v-if="payment(row.employeeId)">财务凭证：{{ payment(row.employeeId)?.reference }} · {{ payrollTime(payment(row.employeeId)?.createdAt) }}</p></details>
+        <details><summary>累计台账与扣缴依据</summary><ul v-if="row.result.issues.length"><li v-for="(issue,index) in row.result.issues" :key="index">{{ issue }}</li></ul><RouterLink v-if="row.result.issues.length && canConfigure && subjectId && month" :to="deductionEntry(row.employeeId)">核对该员工扣缴资料</RouterLink><dl v-if="row.ledger" class="ledger-fields"><div><dt>累计基准日</dt><dd>{{ row.ledger.openingDate }}</dd></div><div><dt>社保归属月</dt><dd>{{ row.ledger.socialMonth }}</dd></div><div><dt>公积金归属月</dt><dd>{{ row.ledger.housingMonth }}</dd></div></dl><PayrollCalculationEvidence :evidence="row.result.evidence" /><details><summary>高级追溯 · 累计台账</summary><pre>{{ JSON.stringify(row.ledger ?? {}, null, 2) }}</pre></details><p v-if="payment(row.employeeId)">财务凭证：{{ payment(row.employeeId)?.reference }} · {{ payrollTime(payment(row.employeeId)?.createdAt) }}</p></details>
         <template #actions><el-button v-if="canPayRow(row)" link type="primary" :disabled="disabled" @click="emit('pay', row.employeeId)">确认实发与扣缴</el-button></template>
       </MobileResultCard>
     </div>

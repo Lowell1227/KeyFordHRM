@@ -88,7 +88,8 @@ test('mixed batch return reports failures rather than claiming all rows returned
 for (const action of ['approve', 'reject']) test(`detail ${action} binds the open snapshot and preserves it on 409`, async () => {
   const calls = [], prompts = [], opens = [];
   const context = {
-    applicationDetail: ref(first), applicationSaving: ref(false), applicationRejectReasons: new Map(),
+    applicationDetail: ref({ ...first, recordStatus: 'submitted', profileReviewStatus: 'pending', performanceReviewStatus: 'not_required' }),
+    applicationSaving: ref(false), applicationRejectReasons: new Map(),
     employeeArchivesApi: Object.fromEntries(['approveReviews', 'rejectReviews'].map(name => [name, async (...args) => {
       calls.push(args); throw { response: { status: 409 } };
     }])),
@@ -96,7 +97,7 @@ for (const action of ['approve', 'reject']) test(`detail ${action} binds the ope
     ElMessageBox: { prompt: async (_, __, options) => { prompts.push(options); return { value: 'Fictional correction' }; } },
     openApplication: async id => { opens.push(id); }, refreshCurrentView() {},
   };
-  const f = handlers('views/admin/UserManageView.vue', ['reviewApplicationFromDetail'], context);
+  const f = handlers('views/admin/UserManageView.vue', ['applicationReviewPending', 'reviewApplicationFromDetail'], context);
   await f.reviewApplicationFromDetail(action);
   assert.deepEqual(calls[0][2], { [first.id]: 1 });
   assert.deepEqual(opens, []);

@@ -1,5 +1,6 @@
 :root {
-  --el-color-primary: #5d74f7;
+  --el-color-primary: #4055cc;
+  --el-text-color-secondary: #606b7b;
   --el-color-success: #52c41a;
   --el-color-warning: #faad14;
   --el-color-danger: #f5222d;
@@ -23,7 +24,7 @@
   /* 文字层级 */
   --app-text-primary: #1f2329;
   --app-text-secondary: #646a73;
-  --app-text-tertiary: #8f959e;
+  --app-text-tertiary: #606b7b;
   /* 过渡 */
   --app-transition: 0.2s ease;
   /* 渐变图标徽章色板 */
@@ -49,11 +50,17 @@ body,
 }
 
 .el-button--primary {
-  --el-button-bg-color: #657cff;
-  --el-button-border-color: #657cff;
-  --el-button-hover-bg-color: #5068ee;
-  --el-button-hover-border-color: #5068ee;
+  --el-button-bg-color: #4055cc;
+  --el-button-border-color: #4055cc;
+  --el-button-hover-bg-color: #3447b3;
+  --el-button-hover-border-color: #3447b3;
 }
+
+.el-tag.el-tag--success { --el-tag-text-color: #237804; color: #237804; }
+.el-tag.el-tag--warning { --el-tag-text-color: #855000; color: #855000; }
+.el-tag.el-tag--danger { --el-tag-text-color: #b51d28; color: #b51d28; }
+.el-tag.el-tag--info { --el-tag-text-color: #606b7b; color: #606b7b; }
+.el-button--danger.is-link { --el-button-text-color: #b51d28; }
 
 .el-radio-button__inner {
   border: 0 !important;
@@ -431,7 +438,7 @@ body,
   }
 
   .el-button {
-    min-height: 34px;
+    min-height: 44px;
     padding: 8px 12px;
   }
 
@@ -476,6 +483,35 @@ body,
   .el-message {
     min-width: 0 !important;
     width: calc(100vw - 24px);
+  }
+}
+
+/* A short desktop/landscape window must scroll, not squeeze the table to zero. */
+@media (min-width: 769px) and (max-height: 600px) {
+  .page-stack.app-list-page {
+    height: auto;
+    min-height: 100%;
+    overflow: visible;
+  }
+  .app-list-page > .list-result-card {
+    flex: 0 0 auto;
+    min-height: 280px;
+  }
+  .app-list-page .desktop-result-table {
+    flex: 0 0 auto;
+    min-height: 220px;
+  }
+  .app-list-page .desktop-result-table > .el-table {
+    min-height: 220px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
   }
 }
 

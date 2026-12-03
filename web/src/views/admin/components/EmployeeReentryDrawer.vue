@@ -76,7 +76,8 @@ const positionOptions = computed(() => {
   const previous = positions.value.find(position => position.id === form.positionId);
   return [...active, { id: form.positionId, name: `${form.position || previous?.name || '历史岗位'}（${previous ? '已停用' : '已不可用'}）`, isActive: false }];
 });
-const keepingHistoricalPosition = computed(() => historicalPosition.value && (form.positionId || null) === historicalPosition.value.id
+const keepingHistoricalPosition = computed(() => historicalPosition.value && positions.value.some(position => position.id === form.positionId)
+  && (form.positionId || null) === historicalPosition.value.id
   && form.position === historicalPosition.value.name && form.jobFamily === historicalPosition.value.jobFamily
   && form.jobFamilyId === historicalPosition.value.jobFamilyId);
 const positionError = computed(() => !performanceOnly.value && !keepingHistoricalPosition.value

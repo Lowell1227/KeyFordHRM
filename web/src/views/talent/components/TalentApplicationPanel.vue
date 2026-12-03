@@ -23,6 +23,7 @@ import {
   type TalentSourceChannel,
 } from '@/types/talent.types';
 import { formatDate } from '@/utils/date';
+import { formatRecruitmentTime } from '@/views/recruitment/recruitment-time';
 
 const props = defineProps<{
   candidateId: string;
@@ -513,7 +514,7 @@ function eventLabel(action: string) { return APPLICATION_ACTION_LABELS[action as
       </el-form>
       <RecruitmentDemandSummary v-if="current.recruitmentDemandSnapshot" :snapshot="current.recruitmentDemandSnapshot" :current="current.recruitmentDemandCurrent || null" />
       <el-collapse class="application-panel__history"><el-collapse-item title="应聘时间线" name="history">
-      <el-timeline v-if="current.events?.length"><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)"><div>{{ event.actorName || '系统' }} · {{ eventLabel(event.action) }} · {{ APPLICATION_STAGE_LABELS[event.toStage] }}</div><p v-if="event.action === 'reserve' && event.reserveReasons?.length" class="application-panel__event-reasons">储备原因：{{ event.reserveReasons.map(reason => TALENT_RESERVE_REASON_LABELS[reason] || reason).join('、') }}</p><p v-if="event.note" class="application-panel__note">{{ event.note }}</p></el-timeline-item></el-timeline>
+      <el-timeline v-if="current.events?.length"><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatRecruitmentTime(event.createdAt)"><div>{{ event.actorName || '系统' }} · {{ eventLabel(event.action) }} · {{ APPLICATION_STAGE_LABELS[event.toStage] }}</div><p v-if="event.action === 'reserve' && event.reserveReasons?.length" class="application-panel__event-reasons">储备原因：{{ event.reserveReasons.map(reason => TALENT_RESERVE_REASON_LABELS[reason] || reason).join('、') }}</p><p v-if="event.note" class="application-panel__note">{{ event.note }}</p></el-timeline-item></el-timeline>
       <p v-else class="application-panel__muted">暂无流程记录</p></el-collapse-item></el-collapse>
     </template>
     <el-empty v-else-if="!loading && !error && !selectionError && !editing" description="暂无应聘记录" :image-size="40" />

@@ -31,6 +31,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   changed: [];
+  application: [requestId: string];
 }>();
 
 function notifyPersonnelChanged() {
@@ -104,6 +105,13 @@ const showPositionReviews = computed(() => props.canReviewPosition && (
 const reviewNames = ref<ReviewNames>({});
 const reviewGroups = computed(() => employeeReviewDrawer.value.row
   ? employeeReviewDifferences(employeeReviewDrawer.value.row, reviewNames.value) : []);
+
+function openOriginalEmployeeReview() {
+  const row = employeeReviewDrawer.value.row;
+  if (!props.canReviewEmployee || !row) return;
+  employeeReviewDrawer.value.visible = false;
+  emit('application', row.id);
+}
 
 async function openEmployeeReview(row: EmployeeDataReview) {
   employeeReviewDrawer.value = { visible: true, row };
@@ -645,7 +653,10 @@ onMounted(async () => {
     <BusinessDetailDrawer v-model="employeeReviewDrawer.visible" title="员工变更明细" :subtitle="employeeReviewDrawer.row?.employeeName" variant="workflow">
       <p class="employee-review-note">仅展示本次变更。审核通过前不改变正式档案；需修改时请退回，由提交人继续修改原申请。</p>
       <EmployeeReviewDifferences :groups="reviewGroups" />
-      <template #footer><el-button @click="employeeReviewDrawer.visible = false">关闭</el-button></template>
+      <template #footer>
+        <el-button @click="employeeReviewDrawer.visible = false">关闭</el-button>
+        <el-button v-if="canReviewEmployee && employeeReviewDrawer.row" type="primary" @click="openOriginalEmployeeReview">查看原申请及办理记录</el-button>
+      </template>
     </BusinessDetailDrawer>
 
     <el-dialog v-model="managerDialog.visible" title="补充绩效直属上级" width="480px" :close-on-click-modal="false" destroy-on-close>

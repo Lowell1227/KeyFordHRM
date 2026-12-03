@@ -111,6 +111,24 @@ describe('TalentsService 列表筛选', () => {
     return service(prisma);
   }
 
+  it.each([
+    { stage: 'withdrawn', revision: 3, events: [{ action: 'accept_offer', version: 2 }, { action: 'terminate_offer', version: 3 }], terminated: true },
+    { stage: 'withdrawn', revision: 3, events: [{ action: 'accept_offer', version: 2 }], terminated: false },
+    { stage: 'screening', revision: 4, events: [{ action: 'terminate_offer', version: 3 }], terminated: false },
+  ])('summary distinguishes terminated offers from generic withdrawal: $stage/$terminated', async ({ terminated, ...application }) => {
+    const prisma = buildPrisma();
+    prisma.talentCandidate.findMany.mockResolvedValue([{ ...baseCandidate(), _count: { files: 0 }, applications: [
+      { ...application, id: 'fictional-application', ownerId: HR.id, positionName: 'Fictional job', onboardingRequests: [] },
+    ] }]);
+    prisma.talentCandidate.count.mockResolvedValue(1);
+    prisma.user.findMany.mockResolvedValue([]);
+    const result = await service(prisma).list({ skip: 0, take: 20 } as never);
+    const selection = prisma.talentCandidate.findMany.mock.calls[0][0].include.applications.select;
+    expect(selection.events).toEqual({ where: { action: { in: ['accept_offer', 'terminate_offer'] } }, select: { action: true, version: true } });
+    expect(result.items[0].latestApplication).toMatchObject({ offerTerminated: terminated });
+    expect(result.items[0].latestApplication).not.toHaveProperty('events');
+  });
+
   it('关键词搜索覆盖姓名/手机/公司/职位/意向岗位（大小写不敏感）', async () => {
     const prisma = buildPrisma();
     const sut = listSetup(prisma);

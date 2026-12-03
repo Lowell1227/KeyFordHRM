@@ -16,6 +16,7 @@ const rows = computed(() => {
   <section class="parameter-comparison" :class="{ 'current-only': currentOnly }" data-testid="payroll-parameter-comparison">
     <h4>{{ currentOnly ? '版本内容' : '原值 → 本次提交' }}</h4>
     <p v-if="!currentOnly && release.previousParameterId && !release.previousSnapshot" role="status">{{ release.comparisonUnavailable || '原值未提供，暂不能核对与上一已发布版本的差异。' }}</p>
+    <p v-if="!rows.length" role="status">本次提交与原版本无字段变更</p>
     <div class="comparison-head" aria-hidden="true"><span>{{ currentOnly ? '项目' : '审核项目' }}</span><span v-if="!currentOnly">原值</span><span>{{ currentOnly ? '本版内容' : '本次提交' }}</span></div>
     <dl class="comparison-list"><div v-for="row in rows" :key="row.label" class="comparison-row" :class="{ changed: row.changed }"><dt>{{ row.label }}<small v-if="!currentOnly && row.changed && release.previousSnapshot">已变更</small></dt><dd v-if="!currentOnly"><small>原值</small>{{ row.before }}</dd><dd><small>{{ currentOnly ? '本版内容' : '本次提交' }}</small>{{ row.after }}</dd></div></dl>
   </section>

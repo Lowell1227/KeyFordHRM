@@ -1,4 +1,4 @@
-import { APPLICATION_ACTION_LABELS, type TalentApplicationView, type TalentFollowUp } from '@/types/talent.types';
+import { APPLICATION_ACTION_LABELS, type TalentApplicationView, type TalentFollowUp, type TalentReserveReason } from '@/types/talent.types';
 
 export interface TalentActivity {
   id: string;
@@ -8,6 +8,7 @@ export interface TalentActivity {
   actor: string | null;
   note: string | null;
   applicationId?: string;
+  reserveReasons?: TalentReserveReason[];
 }
 export function talentActivities(followUps: TalentFollowUp[], applications: TalentApplicationView[]): TalentActivity[] {
   const activity: TalentActivity[] = followUps.map(row => ({
@@ -22,7 +23,8 @@ export function talentActivities(followUps: TalentFollowUp[], applications: Tale
           || ({ create: '建立应聘', update: '修改应聘', change_intent: '调整意向需求',
             save_feedback: '保存面试反馈', submit_feedback: '提交面试反馈', return_feedback: '退回面试反馈',
             start_onboarding: '办理入职', activate_onboarding: '入职生效', cancel_onboarding: '撤回入职' } as Record<string, string>)[event.action] || '更新应聘',
-        actor: event.actorName || null, note: event.note || null, applicationId: application.id });
+        actor: event.actorName || null, note: event.note || null, applicationId: application.id,
+        ...(event.action === 'reserve' ? { reserveReasons: [...(event.reserveReasons || [])] } : {}) });
     }
   }
   return activity.sort((left, right) => (Date.parse(right.at) || 0) - (Date.parse(left.at) || 0) || left.id.localeCompare(right.id));

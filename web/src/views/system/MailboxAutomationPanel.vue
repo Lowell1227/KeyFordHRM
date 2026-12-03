@@ -30,11 +30,14 @@ const dirty = computed(
       form.cleanupEnabled !== status.value.cleanupEnabled),
 );
 const previewOnly = ref(false);
+const recovery = ref<'' | 'unknown' | 'conflict' | 'rejected'>('');
+const latestRead = ref(false);
 const amount = (n: number) =>
   n >= 1024 ** 3
     ? (n / 1024 ** 3).toFixed(1) + " GB"
     : (n / 1024 ** 2).toFixed(1) + " MB";
-async function load() {
+async function load(preserveDraft = false) {
+  const keep = preserveDraft && !!status.value && (dirty.value || !!recovery.value);
   const current = ++epoch,
     id = props.mailboxId,
     actor = auth.user?.id;
@@ -43,30 +46,42 @@ async function load() {
   preview.value = null;
   showPreview.value = false;
   error.value = "";
-  status.value = null;
+  latestRead.value = false;
+  if (!keep) { status.value = null; recovery.value = ''; }
   message.value = "";
   try {
     const result = await recruitmentIntakesApi.automationStatus(id);
     if (current !== epoch || actor !== auth.user?.id) return;
     status.value = result;
-    form.readEnabled = result.readEnabled;
-    form.cleanupEnabled = result.cleanupEnabled;
+    if (!keep) {
+      form.readEnabled = result.readEnabled;
+      form.cleanupEnabled = result.cleanupEnabled;
+    } else {
+      latestRead.value = true;
+      recovery.value ||= 'conflict';
+      message.value = '已读取最新规则，当前输入保留；请核对后继续编辑，不会自动保存。';
+    }
   } catch {
     if (current === epoch) error.value = "自动规则读取失败，请刷新重试。";
   } finally {
     if (current === epoch) loading.value = false;
   }
 }
+function continueEditing() {
+  if (!latestRead.value || loading.value || busy.value || !admin.value) return;
+  recovery.value = ''; latestRead.value = false; error.value = ''; message.value = '';
+}
 async function save(confirmed = false, pause = false) {
-  if (busy.value || loading.value || !status.value || !admin.value) return;
+  if (busy.value || loading.value || recovery.value || !status.value || !admin.value) return;
   const current = epoch,
     id = props.mailboxId,
     actor = auth.user?.id;
   busy.value = true;
   error.value = "";
   message.value = "";
+  let writing = false;
   try {
-    if (!pause && form.cleanupEnabled && !confirmed) {
+    if (!pause && form.cleanupEnabled && (!confirmed || !preview.value || previewOnly.value)) {
       previewOnly.value = false;
       const result = await recruitmentIntakesApi.automationPreview(id);
       if (current !== epoch || actor !== auth.user?.id) return;
@@ -74,6 +89,7 @@ async function save(confirmed = false, pause = false) {
       showPreview.value = true;
       return;
     }
+    writing = true;
     const result = await recruitmentIntakesApi.saveAutomation(id, {
       expectedRevision: status.value.revision,
       readEnabled: pause ? false : form.readEnabled,
@@ -84,6 +100,7 @@ async function save(confirmed = false, pause = false) {
     });
     if (current !== epoch || actor !== auth.user?.id) return;
     status.value = result;
+    latestRead.value = false;
     form.readEnabled = result.readEnabled;
     form.cleanupEnabled = result.cleanupEnabled;
     showPreview.value = false;
@@ -91,23 +108,32 @@ async function save(confirmed = false, pause = false) {
     message.value = pause
       ? "自动任务已暂停"
       : "规则已保存，到下次执行时间开始办理。";
-  } catch {
-    if (current === epoch)
-      error.value = "规则未保存或结果待核实，请刷新核对后重试；当前输入保留。";
+  } catch (cause) {
+    if (current === epoch) {
+      const code = (cause as { response?: { status?: number } }).response?.status;
+      recovery.value = writing && (!code || code >= 500) ? 'unknown' : code === 409 ? 'conflict' : 'rejected';
+      latestRead.value = false;
+      showPreview.value = false; preview.value = null;
+      error.value = recovery.value === 'unknown'
+        ? '保存结果待核实，当前输入保留。请读取最新规则核对，不要重复保存。'
+        : recovery.value === 'conflict'
+          ? '规则已变化，本次保存被拒绝，当前输入保留。请读取最新规则核对。'
+          : writing ? '本次保存被拒绝，当前输入保留。请核对权限及最新规则。' : '清理范围读取失败，本次未保存规则，当前输入保留。请重读最新规则后核对。';
+    }
   } finally {
     if (current === epoch) busy.value = false;
   }
 }
 async function viewScope() {
-  if (busy.value) return;
-  const current = epoch;
+  if (busy.value || loading.value || recovery.value || !admin.value) return;
+  const current = epoch, actor = auth.user?.id;
   busy.value = true;
   error.value = "";
   try {
     const result = await recruitmentIntakesApi.automationPreview(
       props.mailboxId,
     );
-    if (current !== epoch) return;
+    if (current !== epoch || actor !== auth.user?.id || !admin.value) return;
     preview.value = result;
     previewOnly.value = true;
     showPreview.value = true;
@@ -119,7 +145,7 @@ async function viewScope() {
 }
 async function leave() {
   if (busy.value) return false;
-  if (!dirty.value) return true;
+  if (!dirty.value && !recovery.value) return true;
   try {
     await ElMessageBox.confirm(
       "有未保存的自动规则，离开后这些修改将丢失。",
@@ -138,14 +164,20 @@ async function leave() {
 onBeforeRouteLeave(leave);
 onBeforeRouteUpdate(leave);
 watch(
-  () => [props.mailboxId, props.appliedRevision, auth.user?.id],
-  () => {
+  () => [props.mailboxId, props.appliedRevision, auth.user?.id, admin.value] as const,
+  (next, previous) => {
+    const sameOwner = !!previous && next[0] === previous[0] && next[2] === previous[2] && next[3] === previous[3];
     showPreview.value = false;
     preview.value = null;
-    void load();
+    if (!sameOwner) { form.readEnabled = false; form.cleanupEnabled = false; }
+    if (!admin.value) { ++epoch; status.value = null; busy.value = false; loading.value = false; recovery.value = ''; latestRead.value = false; return; }
+    void load(sameOwner);
   },
   { immediate: true },
 );
+watch(() => [form.readEnabled, form.cleanupEnabled], () => {
+  preview.value = null; showPreview.value = false;
+}, { flush: 'sync' });
 onBeforeUnmount(() => {
   epoch++;
 });
@@ -159,8 +191,8 @@ onBeforeUnmount(() => {
   >
     <header>
       <h3>自动收信与清理</h3>
-      <el-button link :disabled="busy || dirty" @click="load"
-        >刷新规则</el-button
+      <el-button link :disabled="busy || loading || !admin" @click="load(true)"
+        >读取最新规则</el-button
       >
     </header>
     <p v-if="status && !status.ready" class="hint">
@@ -174,7 +206,7 @@ onBeforeUnmount(() => {
       <el-switch
         v-model="form.readEnabled"
         aria-label="自动收信"
-        :disabled="!admin || !status?.ready || loading || busy"
+        :disabled="!admin || !status?.ready || loading || busy || !!recovery"
       />
     </div>
     <div class="rule">
@@ -185,7 +217,7 @@ onBeforeUnmount(() => {
       <el-switch
         v-model="form.cleanupEnabled"
         aria-label="定期清理"
-        :disabled="!admin || !status?.ready || loading || busy"
+        :disabled="!admin || !status?.ready || loading || busy || !!recovery"
       />
     </div>
     <p v-if="status" class="hint">
@@ -199,17 +231,22 @@ onBeforeUnmount(() => {
       :closable="false"
     /><el-alert v-if="error" :title="error" type="error" :closable="false" />
     <p v-if="message" role="status">{{ message }}</p>
+    <div v-if="recovery && latestRead && status" aria-label="核对最新自动规则" class="hint">
+      <p>已保存版本 {{ status.revision }}：自动收信{{ status.readEnabled ? '已开启' : '已关闭' }}，定期清理{{ status.cleanupEnabled ? '已开启' : '已关闭' }}。</p>
+      <p>本次输入：自动收信{{ form.readEnabled ? '开启' : '关闭' }}，定期清理{{ form.cleanupEnabled ? '开启' : '关闭' }}。</p>
+      <el-button :disabled="busy || loading || !admin" @click="continueEditing">已核对，继续编辑</el-button>
+    </div>
     <div class="actions">
       <el-button
         v-if="admin"
         type="primary"
         :loading="busy"
-        :disabled="loading || !status || (!dirty && !status.pausedReason)"
+        :disabled="loading || !!recovery || !status || (!dirty && !status.pausedReason)"
         @click="save()"
         >保存规则</el-button
       ><el-button
         v-if="admin && (status?.readEnabled || status?.cleanupEnabled)"
-        :disabled="busy || loading"
+        :disabled="busy || loading || !!recovery"
         @click="save(false, true)"
         >全部暂停</el-button
       ><el-button link :disabled="busy" @click="history = true"
@@ -238,7 +275,7 @@ onBeforeUnmount(() => {
         <el-button
           v-if="admin && status.ready"
           link
-          :disabled="busy || dirty"
+          :disabled="busy || loading || dirty || !!recovery"
           @click="viewScope"
           >查看清理范围</el-button
         ></el-collapse-item
@@ -278,6 +315,7 @@ onBeforeUnmount(() => {
         v-if="!previewOnly"
         type="primary"
         :loading="busy"
+        :disabled="loading || !!recovery || !preview?.token || !admin"
         @click="save(true)"
         >保存并开启</el-button
       ></template

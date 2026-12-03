@@ -37,7 +37,8 @@ function hiring(t, query, api = {}) {
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
   const source = compileScript(descriptor, { id: filename }).content;
   const dependencies = {
-    'vue-router': { useRoute: () => route, onBeforeRouteUpdate: guard => guards.push(guard), onBeforeRouteLeave() {} },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ push() {} }), onBeforeRouteUpdate: guard => guards.push(guard), onBeforeRouteLeave() {} },
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'confirmer', sysRole: 'employee', hrCapabilities: ['talent_hiring_confirm'] } }) },
     '@/api/talent-recruitment.api': { recruitmentError: cause => cause.message, talentRecruitmentApi: {
       hiringReviews: async () => [row('first'), row('second')],
       detail: async id => { requests.push(id); return row(id); }, ...api,

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { isAxiosError } from 'axios';
 import dayjs from 'dayjs';
-import { ElMessage } from 'element-plus';
+import { ElMessage, ElMessageBox } from 'element-plus';
 import { employeeArchivesApi, type EmployeeArchive, type EmployeeDataReview } from '@/api/employee-archives.api';
 import { positionsApi, type PositionRecord } from '@/api/positions.api';
 import UserSelect from '@/components/common/UserSelect.vue';
@@ -26,6 +27,10 @@ const emit = defineEmits<{
 }>();
 const positions = ref<PositionRecord[]>([]);
 const saving = ref(false);
+const resultUnknown = ref(false);
+const submitError = ref('');
+const formElement = ref<HTMLElement>();
+let savedSnapshot = '';
 let generation = 0;
 const form = reactive<Record<string, any>>({});
 const positionOptions = computed(() => {
@@ -60,6 +65,13 @@ const employmentStatusError = computed(() => {
   return '';
 });
 const drawerTitle = computed(() => isResignation.value ? '办理离职' : '新增任职记录');
+const fieldErrors = computed(() => !submitAttempted.value ? {} : {
+  company: !isResignation.value ? companyError.value : '',
+  leaveDate: isResignation.value && !form.leaveDate ? '请选择最后工作日' : '',
+  reason: isResignation.value && !form.reason?.trim() ? '请填写离职原因' : '',
+  effectiveFrom: !isResignation.value && !form.effectiveFrom ? '请选择生效日期' : '',
+  employeeStatus: employmentStatusError.value,
+});
 const resignationReviewState = computed<'not_submitted' | 'pending' | 'approved' | 'rejected'>(() => {
   const status = resignationReview.value?.profileReviewStatus;
   if (status === 'pending' || status === 'applying') return 'pending';
@@ -156,40 +168,67 @@ function reset() {
     });
     if (props.resignationDraft && !resignationReviewLocked.value) Object.assign(form, props.resignationDraft);
   }
+  savedSnapshot = JSON.stringify(form);
 }
 watch([() => props.modelValue, () => props.mode, () => props.archive?.id], ([open]) => {
   generation++;
   saving.value = false;
+  resultUnknown.value = false;
+  submitError.value = '';
   if (open) reset();
 }, { flush: 'sync' });
 watch(() => props.archive, (archive, previous) => {
-  if (!props.modelValue || !isResignation.value || archive?.id !== previous?.id) return;
+  if (!props.modelValue || saving.value || resultUnknown.value || !isResignation.value || archive?.id !== previous?.id) return;
   const draft = { leaveDate: form.leaveDate, reason: form.reason };
   reset();
   if (!resignationReviewLocked.value) Object.assign(form, draft);
 });
+async function prepareToLeave(): Promise<boolean> {
+  if (saving.value) return false;
+  const session = generation;
+  if (savedSnapshot && savedSnapshot !== JSON.stringify(form)) {
+    try {
+      await ElMessageBox.confirm(resultUnknown.value
+        ? '提交结果尚未确认。关闭后请先在办理中核对，不要重复提交。放弃当前填写内容？'
+        : '本次填写尚未提交，是否放弃？', '未保存的内容', {
+        confirmButtonText: '放弃并关闭', cancelButtonText: '继续填写', type: 'warning',
+      });
+    } catch { return false; }
+  }
+  return session === generation && !saving.value;
+}
+async function beforeClose(done: () => void) {
+  if (await prepareToLeave()) done();
+}
+async function close() { await beforeClose(() => emit('update:modelValue', false)); }
+function beforeUnload(event: BeforeUnloadEvent) {
+  if (!props.modelValue || (!saving.value && savedSnapshot === JSON.stringify(form))) return;
+  event.preventDefault();
+  event.returnValue = '';
+}
+defineExpose({ prepareToLeave });
 async function submit() {
-  if (!props.modelValue || saving.value || (isResignation.value && resignationReviewLocked.value)) return;
+  if (!props.modelValue || saving.value || resultUnknown.value || (isResignation.value && resignationReviewLocked.value)) return;
   submitAttempted.value = true;
   companyError.value = !isResignation.value && !(form.contractSubjectId || form.companyText || form.company) ? '请选择所属公司' : '';
-  if (companyError.value || employmentStatusError.value) return;
+  if (Object.values(fieldErrors.value).some(Boolean)) {
+    await nextTick();
+    const field = formElement.value?.querySelector<HTMLElement>('.el-form-item.is-error');
+    field?.scrollIntoView({ block: 'center' });
+    field?.querySelector<HTMLElement>('input,textarea,button')?.focus({ preventScroll: true });
+    return;
+  }
   if (!props.archive || !form.deptId) { ElMessage.warning('员工档案缺少当前部门，暂不能提交'); return; }
   if (isResignation.value) {
-    if (!form.leaveDate || !form.reason?.trim()) {
-      ElMessage.warning('请填写最后工作日和离职原因');
-      return;
-    }
     form.effectiveFrom = form.leaveDate;
     form.employeeStatus = 'resigned';
     form.changeType = 'resignation';
-  } else if (!form.effectiveFrom) {
-    ElMessage.warning('请填写生效日期');
-    return;
   }
   const session = generation;
   const employeeId = props.archive.id;
   const isCurrentSession = () => session === generation && props.modelValue && props.archive?.id === employeeId;
   saving.value = true;
+  submitError.value = '';
   try {
     const review = await employeeArchivesApi.createEmployment(employeeId, { ...form, positionId: form.positionId || null });
     if (!isCurrentSession()) return;
@@ -199,20 +238,32 @@ async function submit() {
       : '任职变更已提交审核；历史补录和未来生效记录都不会直接覆盖当前档案');
     emit('update:modelValue', false);
     emit('submitted', review.id);
-  } catch {
+  } catch (error) {
     if (!isCurrentSession()) return;
-    // 请求失败保留当前会话的表单，接口给出可执行原因。
+    const status = isAxiosError(error) ? error.response?.status : undefined;
+    resultUnknown.value = !status || status >= 500 || status === 408;
+    submitError.value = resultUnknown.value
+      ? '提交结果尚未确认，填写内容已保留。请先在办理中核对本次申请，不要重复提交。'
+      : '提交未完成，填写内容已保留，请核对接口提示后再提交。';
   } finally {
     if (isCurrentSession()) saving.value = false;
   }
 }
-onMounted(async () => { positions.value = await positionsApi.findAll({ includeInactive: true }); });
-onBeforeUnmount(() => { generation++; });
+onMounted(async () => {
+  if (typeof window !== 'undefined') window.addEventListener('beforeunload', beforeUnload);
+  positions.value = await positionsApi.findAll({ includeInactive: true });
+});
+onBeforeUnmount(() => {
+  generation++;
+  if (typeof window !== 'undefined') window.removeEventListener('beforeunload', beforeUnload);
+});
 </script>
 
 <template>
-  <el-drawer :model-value="modelValue" :title="drawerTitle" size="min(720px, 100vw)" destroy-on-close @update:model-value="emit('update:modelValue', $event)" @closed="emit('closed')">
-    <el-form v-if="isResignation" label-position="top" class="employment-grid" :disabled="resignationReviewLocked">
+  <el-drawer :model-value="modelValue" :title="drawerTitle" size="min(720px, 100vw)" destroy-on-close :before-close="beforeClose" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" @update:model-value="emit('update:modelValue', $event)" @closed="emit('closed')">
+    <el-alert v-if="submitError" :title="submitError" type="error" :closable="false" role="alert" />
+    <div ref="formElement" :inert="saving || resultUnknown" :aria-busy="saving">
+    <el-form v-if="isResignation" label-position="top" class="employment-grid" :disabled="saving || resultUnknown || resignationReviewLocked">
       <el-form-item label="员工"><el-input :model-value="archive?.name" disabled /></el-form-item>
       <el-form-item label="当前部门">
         <div class="employment-field">
@@ -225,19 +276,19 @@ onBeforeUnmount(() => { generation++; });
           </template>
         </div>
       </el-form-item>
-      <el-form-item label="最后工作日">
+      <el-form-item label="最后工作日" required :error="fieldErrors.leaveDate">
         <div class="employment-field">
           <el-date-picker v-model="form.leaveDate" type="date" value-format="YYYY-MM-DD" />
           <span v-if="resignationDisableDate" class="employment-help">预计 {{ resignationDisableDate }} 00:00（北京时间）停用，最后工作日仍可使用系统；实际以生效记录为准。</span>
           <span v-if="overlapWarning" class="employment-field__warning">{{ overlapWarning }}</span>
         </div>
       </el-form-item>
-      <el-form-item label="离职原因" class="span-2"><el-input v-model="form.reason" type="textarea" :rows="3" /></el-form-item>
+      <el-form-item label="离职原因" required :error="fieldErrors.reason" class="span-2"><el-input v-model="form.reason" type="textarea" :rows="3" /></el-form-item>
     </el-form>
-    <el-form v-else label-position="top" class="employment-grid">
+    <el-form v-else label-position="top" class="employment-grid" :disabled="saving || resultUnknown">
       <el-form-item label="所属公司" required :error="companyError"><EmployeeCompanySelect v-model="form.contractSubjectId" v-model:snapshot-name="form.companyText" :company="form.company" @update:model-value="companyError = ''" /></el-form-item>
       <el-form-item label="变更类型"><el-select v-model="form.changeType"><el-option label="调动" value="transfer" /><el-option label="晋升" value="promotion" /><el-option label="上级变更" value="manager_change" /><el-option label="状态变更" value="status_change" /><el-option v-if="isHistoricalEmployment" label="离职" value="resignation" /><el-option v-if="isHistoricalEmployment" label="返聘" value="rehire" /><el-option label="历史补录" value="data_correction" /></el-select></el-form-item>
-      <el-form-item label="生效日期">
+      <el-form-item label="生效日期" required :error="fieldErrors.effectiveFrom">
         <div class="employment-field">
           <el-date-picker v-model="form.effectiveFrom" type="date" value-format="YYYY-MM-DD" />
           <span v-if="overlapWarning" class="employment-field__warning">{{ overlapWarning }}</span>
@@ -256,6 +307,7 @@ onBeforeUnmount(() => { generation++; });
       <el-form-item label="用工类型"><el-select v-model="form.employmentType"><el-option label="全职" value="full_time" /><el-option label="兼职" value="part_time" /><el-option label="实习" value="internship" /><el-option label="返聘" value="rehire" /><el-option label="外部" value="external" /></el-select></el-form-item>
       <el-form-item label="原因" class="span-2"><el-input v-model="form.reason" type="textarea" :rows="3" /></el-form-item>
     </el-form>
+    </div>
     <section v-if="isResignation" class="approval-flow" aria-labelledby="resignation-approval-title">
       <div class="approval-flow__header">
         <h3 id="resignation-approval-title">审批流程</h3>
@@ -272,8 +324,8 @@ onBeforeUnmount(() => { generation++; });
     </section>
     <p class="employment-help">{{ isResignation ? '离职审核生效后停用员工登录，但不会删除档案，也不会自动归档。' : '生效日期早于今天视为历史补录；晚于今天则审核后等待到期自动生效。时间重叠会提醒，但不阻断提交。' }}</p>
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">{{ resignationReviewLocked ? '关闭' : '取消' }}</el-button>
-      <el-button v-if="!isResignation || !resignationReviewLocked" type="primary" :loading="saving" @click="submit">
+      <el-button :disabled="saving" @click="close">{{ resignationReviewLocked ? '关闭' : '取消' }}</el-button>
+      <el-button v-if="!isResignation || !resignationReviewLocked" type="primary" :loading="saving" :disabled="resultUnknown" @click="submit">
         {{ isResignation && resignationReviewState === 'rejected' ? '重新提交审核' : '提交审核' }}
       </el-button>
     </template>

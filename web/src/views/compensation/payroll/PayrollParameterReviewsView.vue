@@ -110,7 +110,7 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
           <h3>{{ title(selected) }}</h3>
           <dl class="parameter-grid"><div><dt>状态</dt><dd>{{ labels[selected.status] }}</dd></div><div><dt>生效日期</dt><dd>{{ selected.snapshot.effectiveFrom }}</dd></div><div><dt>结束日期</dt><dd>{{ selected.snapshot.effectiveTo ?? '长期' }}</dd></div><div><dt>替代版本</dt><dd>{{ selected.previousParameterId ? '替代前一已发布版本' : '首次发布' }}</dd></div></dl>
           <p class="review-path">{{ selected.submittedBy.name }} 提交 → 直属主管 {{ selected.reviewer.name }} 审核资料；工资批次另走已配置的复核、审批。</p>
-          <PayrollParameterComparison v-if="selected.kind !== 'deduction'" :release="selected" />
+          <PayrollParameterComparison :release="selected" />
           <p v-if="selected.kind === 'standard' && selected.snapshot.performanceBase == null" class="review-path">个人绩效基数：未配置（人工金额不使用）</p>
           <template v-if="selected.snapshot.config">
             <section v-if="selected.snapshot.config.employeeScope" class="parameter-section">
@@ -142,7 +142,7 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
             </section>
             <el-collapse><el-collapse-item title="高级追溯 · 完整参数" name="parameters"><pre>{{ JSON.stringify(selected.snapshot.config, null, 2) }}</pre></el-collapse-item></el-collapse>
           </template>
-          <template v-if="selected.snapshot.settings"><h4>发薪日：{{selected.snapshot.payDate}}</h4><PayrollDeductionSettingsForm :model-value="selected.snapshot.settings" disabled/></template>
+          <details v-if="selected.snapshot.settings"><summary>完整扣缴资料 · 发薪日 {{selected.snapshot.payDate}}</summary><PayrollDeductionSettingsForm :model-value="selected.snapshot.settings" disabled/></details>
           <h4>办理记录</h4>
           <el-timeline><el-timeline-item :timestamp="time(selected.submittedAt)">{{ selected.submittedBy.name }} · 提交主管审核</el-timeline-item><el-timeline-item v-if="selected.decidedAt" :timestamp="time(selected.decidedAt)">{{ selected.status === 'withdrawn' ? selected.submittedBy.name : selected.reviewer.name }} · {{ labels[selected.status] }}<p v-if="selected.note">{{ selected.note }}</p></el-timeline-item></el-timeline>
           <p v-if="selected.kind === 'rule' && selected.status === 'approved'" class="review-path">名单及规则已发布，下一步录入个人工资标准、核对绩效金额与扣缴资料。<el-button v-if="has?.('payroll_edit')" link type="primary" @click="goToStandards">录入个人工资标准</el-button></p>

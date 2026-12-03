@@ -57,6 +57,7 @@ function database() {
   };
   const tx: any = {
     $queryRaw: jest.fn().mockResolvedValue([]),
+    user: { findMany: jest.fn(async ({ where, select }) => where.id.in.map((id: string) => selectFields({ id, name: `Fictional ${id}`, employeeNo: 'PRIVATE', phone: 'PRIVATE' }, select))) },
     payrollGrant: { findMany: jest.fn(async ({ where }) => state.grants.filter(g => g.userId === where.userId &&
       g.subjectId === where.subjectId && g.revokedAt === where.revokedAt)) },
     payrollBatch: {
@@ -157,6 +158,25 @@ describe('PayrollBatchesService isolated obligations and workflow', () => {
   async function approved() { const b = await submitted();
     await service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: 'Fictional review' }, reviewer);
     await service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: 'Fictional approval' }, approver); return b; }
+  it('projects only actor IDs and names from already visible batch paths, decisions and events', async () => {
+    const b = await submitted();
+    db.state.events.push({ subjectId: subject, batchId: b.id, version: 999, actorId: outsider.id, action: 'returned' });
+    const detail = await service.detail(b.id, reviewer);
+    expect((detail as any).actors).toEqual(expect.arrayContaining([
+      { id: reviewer.id, name: `Fictional ${reviewer.id}` },
+      { id: approver.id, name: `Fictional ${approver.id}` },
+      { id: editor.id, name: `Fictional ${editor.id}` },
+    ]));
+    const query = db.tx.user.findMany.mock.calls.at(-1)![0];
+    expect(query.select).toEqual({ id: true, name: true });
+    expect(query.where.id.in).not.toContain(outsider.id);
+    expect((detail as any).actors.every((person: object) => Object.keys(person).sort().join(',') === 'id,name')).toBe(true);
+  });
+  it('does not read any actor identities for an unauthorized batch reader', async () => {
+    const b = await submitted(); db.tx.user.findMany.mockClear();
+    await expect(service.detail(b.id, outsider)).rejects.toThrow(ForbiddenException);
+    expect(db.tx.user.findMany).not.toHaveBeenCalled();
+  });
   it.each(['create', 'calculate', 'decide'])('fences %s authorization only after the subject lock and before business writes', async operation => {
     const batch = operation === 'decide' ? await submitted() : operation === 'calculate' ? await calculated() : null;
     const authorize = jest.spyOn(access, 'assert'); db.tx.$queryRaw.mockClear();

@@ -204,16 +204,24 @@ function changeWorkQueue(value: string) {
 async function openDetail(row: Pick<RecruitmentDemandView, 'id'>) {
   if (lifecyclePanel.value && !await lifecyclePanel.value.prepareToLeave()) return;
   if (!canRead.value || !await leave.prepareToLeave()) return;
+  if (route.query.demandId !== row.id) {
+    await router.push({ query: { ...route.query, demandId: row.id } });
+    return;
+  }
+  await loadDetail(row.id);
+}
+async function loadDetail(id: string) {
   const token = ++detailSession;
-  drawerOpen.value = true; selectedId.value = row.id; current.value = null; detailError.value = ''; mappingConflict.value = false; detailLoading.value = true;
-  try { const result = await recruitmentDemandsApi.detail(row.id); if (token === detailSession) current.value = result; }
+  drawerOpen.value = true; selectedId.value = id; current.value = null; detailError.value = ''; mappingConflict.value = false; detailLoading.value = true;
+  try { const result = await recruitmentDemandsApi.detail(id); if (token === detailSession && result.id === id) current.value = result; }
   catch (cause) { if (token === detailSession) detailError.value = demandErrorMessage(cause); }
   finally { if (token === detailSession) detailLoading.value = false; }
 }
 async function closeDetail(done?: () => void) {
   if (lifecyclePanel.value && !await lifecyclePanel.value.prepareToLeave()) return;
   if (!await leave.prepareToLeave()) return;
-  ++detailSession; drawerOpen.value = false; detailLoading.value = false; done?.();
+  const failure = await router.push({ query: { ...route.query, demandId: undefined } });
+  if (!failure) done?.();
 }
 async function reloadDetail() {
   const id = selectedId.value;
@@ -521,8 +529,14 @@ watch(() => [route.query.workQueue, route.query.keyword, route.query.status, rou
   page.value = next.page; pageSize.value = next.pageSize; void loadList();
 });
 watch(() => [route.query.demandId, auth.user?.id, canRead.value] as const, ([id, , allowed]) => {
-  if (allowed && typeof id === 'string' && id) void openDetail({ id });
+  if (allowed && typeof id === 'string' && id.trim()) { if (selectedId.value !== id || current.value?.id !== id) void loadDetail(id); }
+  else { ++detailSession; drawerOpen.value = false; current.value = null; selectedId.value = ''; detailLoading.value = false; }
 }, { immediate: true });
+watch([drawerOpen, selectedId, saving], () => {
+  if (drawerOpen.value && !saving.value && current.value?.id === selectedId.value && route.query.demandId !== selectedId.value) {
+    void router.replace({ query: { ...route.query, demandId: selectedId.value } });
+  }
+});
 onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++connectionSession; ++syncSession; ++localSession; });
 </script>
 
@@ -584,7 +598,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
     </template>
     <template #pagination><ListPagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="changePage()" /></template>
     <template #detail>
-      <BusinessDetailDrawer v-model="drawerOpen" title="招聘需求详情" variant="standard" :loading="detailLoading" :saving="saving" :before-close="closeDetail">
+      <BusinessDetailDrawer v-model="drawerOpen" title="招聘需求详情" :variant="hasRecruitingHistory && canReadTalent ? 'workflow' : 'standard'" :loading="detailLoading" :saving="saving" :before-close="closeDetail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false"><el-button v-if="selectedId" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留核对输入</el-button></el-alert>
         <template v-if="current">
           <el-alert v-if="current.deletedAt" data-testid="demand-deleted-notice" title="招聘需求已删除，以下为历史记录" type="info" :closable="false"><p>{{ current.deletedByName || '—' }} · {{ formatDate(current.deletedAt) }}</p><p class="event-reason">{{ current.deletionReason }}</p></el-alert>

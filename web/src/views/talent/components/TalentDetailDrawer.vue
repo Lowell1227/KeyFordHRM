@@ -6,12 +6,12 @@ import { isAxiosError } from 'axios';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import {
   TALENT_STATUS_LABELS,
-  APPLICATION_STAGE_LABELS,
   TALENT_EMPLOYMENT_STATUS_LABELS,
   TALENT_SOURCE_LABELS,
   TALENT_TAG_LABELS,
   EDUCATION_LABELS,
   TALENT_GENDER_LABELS,
+  TALENT_RESERVE_REASON_LABELS,
   type TalentCandidateDetail,
   type TalentTag,
   type TalentDeleteImpact,
@@ -22,6 +22,8 @@ import {
 } from '@/types/talent.types';
 import { formatDate, formatDateTime } from '@/utils/date';
 import { talentActivities } from '../talent-detail-presentation';
+import { applicationStageLabel } from '../application-presentation';
+import { formatRecruitmentTime } from '@/views/recruitment/recruitment-time';
 import { formatTalentSalary } from '@/utils/talent-salary';
 import { formatTalentBirth, formatReportedTalentAge } from '@/utils/talent-demographics';
 import { useAuthStore } from '@/stores/auth.store';
@@ -337,7 +339,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
           <p v-if="applicationPanel?.loading" class="muted">正在读取应聘</p>
           <template v-else-if="currentApplication">
             <strong>{{ currentApplication.positionName }}</strong>
-            <el-tag size="small" effect="plain">本次应聘：{{ APPLICATION_STAGE_LABELS[currentApplication.stage] }}</el-tag>
+            <el-tag size="small" effect="plain">本次应聘：{{ applicationStageLabel(currentApplication) }}</el-tag>
             <p v-if="currentApplication.departmentNameSnapshot" class="muted">{{ currentApplication.departmentNameSnapshot }}</p>
           </template>
           <p v-else-if="!applicationPanel?.loadFailed && !applicationPanel?.selectionError" class="muted">尚无应聘记录</p>
@@ -408,7 +410,8 @@ function onShareChanged(context: { candidateId: string; session: number }) {
           <ol v-if="visibleActivities.length" class="talent-detail__records">
             <li v-for="event in visibleActivities" :key="event.id">
               <header><strong>{{ event.title }}</strong><span>{{ event.scope }}</span><span v-if="event.actor">{{ event.actor }}</span></header>
-              <time :datetime="event.at">{{ formatDateTime(event.at) }}</time>
+              <time :datetime="event.at">{{ formatRecruitmentTime(event.at) }}</time>
+              <p v-if="event.reserveReasons?.length">储备原因：{{ event.reserveReasons.map(reason => TALENT_RESERVE_REASON_LABELS[reason] || reason).join('、') }}</p>
               <p v-if="event.note">{{ event.note }}</p>
               <el-button v-if="event.applicationId" link type="primary" @click="openApplicationRecord(event.applicationId)">查看应聘</el-button>
             </li>

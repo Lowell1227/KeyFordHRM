@@ -725,8 +725,8 @@ test('intake mapping history exposes only exact old/new demand links and source 
     after: { demandId: 'demand-new', postingRevision: 4, candidateDraft: { name: 'must-not-render' } },
   }, phone: 'must-not-render' } });
   assert.deepEqual(links, [
-    { label: '旧需求', reference: 'demand-old', target: { path: '/recruitment/demands', query: { demandId: 'demand-old' } }, postingRevision: 3 },
-    { label: '新需求', reference: 'demand-new', target: { path: '/recruitment/demands', query: { demandId: 'demand-new' } }, postingRevision: 4 },
+    { label: '旧需求', reference: '需求名称未记录（查看原单）', referenceId: 'demand-old', target: { path: '/recruitment/demands', query: { demandId: 'demand-old' } }, postingRevision: 3 },
+    { label: '新需求', reference: '需求名称未记录（查看原单）', referenceId: 'demand-new', target: { path: '/recruitment/demands', query: { demandId: 'demand-new' } }, postingRevision: 4 },
   ]);
   assert.doesNotMatch(JSON.stringify(links), /must-not-render|candidateDraft|privateText|phone/);
   assert.deepEqual(intakeMappingHistory({ metadata: { state: 'pending_review' } }), []);
@@ -738,7 +738,7 @@ test('posting snapshot history compares consecutive source versions and preserve
   const current = { snapshot: { demandId: '22222222-2222-4222-8222-222222222222', url: 'Not public' } };
   const links = intakeMappingHistory(current, previous);
   assert.equal(links[0].label, '旧需求'); assert.equal(links[0].target.query.demandId, previous.snapshot.demandId);
-  assert.equal(links[1].reference, '22222222'); assert.equal(links[1].target.query.demandId, current.snapshot.demandId);
+  assert.equal(links[1].reference, '需求名称未记录（查看原单）'); assert.equal(links[1].referenceId, current.snapshot.demandId); assert.equal(links[1].target.query.demandId, current.snapshot.demandId);
   assert.equal(intakeEventLabel('remap_posting'), '更换职位归属');
   assert.equal(intakeMappingHistory({ snapshot: { demandId: null } })[1].target, null);
 });

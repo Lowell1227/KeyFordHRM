@@ -35,6 +35,7 @@ import TalentDetailDrawer from './components/TalentDetailDrawer.vue';
 import TalentFormDrawer from './components/TalentFormDrawer.vue';
 import TalentDeleteDialog from './components/TalentDeleteDialog.vue';
 import { useTalentPermissions } from './useTalentPermissions';
+import { applicationStageLabel } from './application-presentation';
 
 const { canEdit, canExport, canDelete } = useTalentPermissions();
 const auth = useAuthStore();
@@ -149,16 +150,27 @@ function openCreate() {
   activeCandidateId.value = null;
   formVisible.value = true;
 }
-function openDetail(id: string, applicationId?: string, createApplication = false) {
-  startApplication.value = createApplication;
-  activeCandidateId.value = id;
-  activeApplicationMatch.value = applicationId && hasApplicationFilter.value ? { id: applicationId, ...applicationFilters.value } : undefined;
-  detailVisible.value = true;
+async function openDetail(id: string, applicationId?: string, createApplication = false) {
+  if (route.query.candidateId === id && route.query.applicationId === applicationId
+    && route.query.newApplication === (createApplication ? '1' : undefined)) {
+    if (detailVisible.value) return;
+    const context = route.fullPath;
+    if (formVisible.value && await formDrawer.value?.prepareToLeave() !== true) return;
+    if (route.fullPath !== context) return;
+    formVisible.value = false; startApplication.value = createApplication;
+    activeCandidateId.value = id;
+    activeApplicationMatch.value = applicationId ? { ...(hasApplicationFilter.value ? applicationFilters.value : {}), id: applicationId } : undefined;
+    detailVisible.value = true;
+    return;
+  }
+  return router.push({ query: { ...route.query, candidateId: id, applicationId, newApplication: createApplication ? '1' : undefined } });
 }
 function openRow(row: TalentCandidateListItem) {
   openDetail(row.id, row.latestApplication?.id);
 }
 async function closeDetail(value: boolean) {
+  // Element Plus also emits false after a programmatic close finishes animating.
+  if (value === detailVisible.value) return;
   detailVisible.value = value;
   if (!value && route.query.candidateId === activeCandidateId.value) {
     await router.replace({ query: { ...route.query, candidateId: undefined, applicationId: undefined, newApplication: undefined } });
@@ -169,12 +181,12 @@ onBeforeRouteUpdate(async (to, from) => {
   if ((to.query.candidateId !== from.query.candidateId || to.query.applicationId !== from.query.applicationId)
     && formVisible.value && !await formDrawer.value?.prepareToLeave()) return false;
 });
-watch([() => route.query.candidateId, () => route.query.applicationId], ([candidateId, applicationId]) => {
+watch([() => route.query.candidateId, () => route.query.applicationId, () => route.query.newApplication], ([candidateId, applicationId, newApplication]) => {
   formVisible.value = false;
-  startApplication.value = false;
+  startApplication.value = newApplication === '1';
   followTarget.value = undefined;
   deepLinkError.value = '';
-  if (candidateId === undefined && applicationId === undefined) { detailVisible.value = false; return; }
+  if (candidateId === undefined && applicationId === undefined) { detailVisible.value = false; activeCandidateId.value = null; activeApplicationMatch.value = undefined; return; }
   if (typeof candidateId !== 'string' || !candidateId.trim()
     || (applicationId !== undefined && (typeof applicationId !== 'string' || !applicationId.trim()))) {
     detailVisible.value = false; activeCandidateId.value = null; activeApplicationMatch.value = undefined;
@@ -182,7 +194,7 @@ watch([() => route.query.candidateId, () => route.query.applicationId], ([candid
     return;
   }
   activeCandidateId.value = candidateId;
-  activeApplicationMatch.value = typeof applicationId === 'string' && applicationId ? { id: applicationId } : undefined;
+  activeApplicationMatch.value = typeof applicationId === 'string' && applicationId ? { ...(hasApplicationFilter.value ? applicationFilters.value : {}), id: applicationId } : undefined;
   detailVisible.value = true;
 }, { immediate: true });
 function openEdit(id: string) {
@@ -236,7 +248,7 @@ function asRow(row: unknown): TalentCandidateListItem {
 }
 
 function applicationLabel(row: TalentCandidateListItem): string {
-  if (row.latestApplication) return `${row.latestApplication.positionName} · ${APPLICATION_STAGE_LABELS[row.latestApplication.stage]}`;
+  if (row.latestApplication) return `${row.latestApplication.positionName} · ${applicationStageLabel(row.latestApplication)}`;
   return row.appliedPosition ? `意向：${row.appliedPosition}` : '暂无应聘';
 }
 

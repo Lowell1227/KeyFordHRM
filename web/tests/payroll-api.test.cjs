@@ -34,7 +34,7 @@ test('download errors decode locally and salary UI has no client money engine or
   assert.equal(await payrollError({ response: { data: new Blob([JSON.stringify({ message: 'version changed' })]) } }), 'version changed');
   const dir = path.resolve(__dirname, '../src/views/compensation/payroll');
   const calendarFiles = new Set(['PayrollParameterReviewsView.vue', 'PayrollStandardsView.vue', 'PayrollWorkCalendarEditor.vue']);
-  const source = fs.readdirSync(dir).map(name => {
+  const source = fs.readdirSync(dir).filter(name => fs.statSync(path.join(dir, name)).isFile()).map(name => {
     const text = fs.readFileSync(path.join(dir, name), 'utf8');
     // Calendar unit summaries are quantities, not a browser-side wage calculation engine.
     return calendarFiles.has(name) ? text.replace(/Math\.round\(Number\(day\.units\) \* 10000\)/g, 'CALENDAR_UNIT_SUMMARY') : text;

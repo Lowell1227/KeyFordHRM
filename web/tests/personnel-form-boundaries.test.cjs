@@ -48,7 +48,7 @@ async function settle() {
 }
 
 // Exercise real component setup and Vue scheduling; only HTTP and UI rendering are replaced.
-async function mount(t, name, input, api = {}, positions = async () => directory) {
+async function mount(t, name, input, api = {}, positions = async () => directory, confirm = async () => {}) {
   const filename = path.join(root, 'views/admin/components', name);
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
   const events = [], messages = [], calls = [];
@@ -63,7 +63,7 @@ async function mount(t, name, input, api = {}, positions = async () => directory
     } },
     'element-plus': {
       ElMessage: Object.fromEntries(['success', 'warning', 'error', 'info'].map(kind => [kind, value => messages.push([kind, value])])),
-      ElMessageBox: { confirm: async () => {} },
+      ElMessageBox: { confirm },
     },
   }, compileScript(descriptor, { id: name }).content).default;
   const props = vue.reactive({ modelValue: false, departments: [], ...input });
@@ -337,13 +337,76 @@ test('refreshing the same employee department preserves the in-progress resignat
 
 test('current submission errors retain the input and allow a retry', async t => {
   const { state, events } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'default' }, {
-    createEmployment: async () => { throw new Error('Current request failed'); },
+    createEmployment: async () => { throw { isAxiosError: true, response: { status: 400 } }; },
   });
   fillEmployment(state);
   await state.submit();
   assert.equal(state.form.reason, 'Fictional reason');
   assert.equal(state.saving.value, false);
   assert.deepEqual(events, []);
+});
+
+test('employment close and route leave use the same dirty guard and preserve cancelled input', async t => {
+  const prompts = [];
+  const { state, events } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'default' }, {}, undefined,
+    async (...args) => { prompts.push(args); throw 'cancel'; });
+  assert.equal(await state.prepareToLeave(), true, 'clean opening needs no confirmation');
+  fillEmployment(state);
+  assert.equal(await state.prepareToLeave(), false);
+  await state.close();
+  let closed = false;
+  await state.beforeClose(() => { closed = true; });
+  assert.equal(closed, false);
+  assert.equal(prompts.length, 3);
+  assert.equal(state.form.reason, 'Fictional reason');
+  assert.deepEqual(events, []);
+});
+
+test('saving employment blocks every close path without prompting', async t => {
+  const pending = deferred();
+  const { state, events } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'default' }, {
+    createEmployment: () => pending.promise,
+  }, undefined, async () => { assert.fail('saving must not ask to discard'); });
+  fillEmployment(state);
+  const submitting = state.submit();
+  assert.equal(await state.prepareToLeave(), false);
+  await state.close();
+  await state.beforeClose(() => { assert.fail('saving cannot close'); });
+  assert.deepEqual(events, []);
+  pending.resolve(review());
+  await submitting;
+});
+
+test('unknown employment result keeps input and blocks duplicate submission', async t => {
+  let calls = 0;
+  const { state, events } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'default' }, {
+    createEmployment: async () => { calls++; throw new Error('Connection lost'); },
+  });
+  fillEmployment(state);
+  await state.submit();
+  assert.equal(state.resultUnknown.value, true);
+  assert.match(state.submitError.value, /核对/);
+  await state.submit();
+  assert.equal(calls, 1);
+  assert.equal(state.form.reason, 'Fictional reason');
+  assert.deepEqual(events, []);
+});
+
+for (const mode of ['default', 'resignation']) test(`${mode} required fields focus the first inline error without a toast`, async t => {
+  const { state, calls, messages } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode });
+  const focus = [], scroll = [];
+  state.formElement.value = { querySelector: selector => ({
+    scrollIntoView: options => scroll.push([selector, options]),
+    querySelector: () => ({ focus: () => focus.push(true) }),
+  }) };
+  Object.assign(state.form, { effectiveFrom: '', leaveDate: '', reason: '  ' });
+  await state.submit();
+  assert.equal(calls.length, 0);
+  assert.ok(state.fieldErrors.value[mode === 'resignation' ? 'leaveDate' : 'effectiveFrom']);
+  if (mode === 'resignation') assert.ok(state.fieldErrors.value.reason);
+  assert.equal(focus.length, 1);
+  assert.equal(scroll.length, 1);
+  assert.equal(messages.length, 0);
 });
 
 test('unmounted employment editor ignores its pending submission response', async t => {

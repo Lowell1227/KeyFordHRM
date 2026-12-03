@@ -19,10 +19,12 @@ import { employeeScopeErrors, isInPayrollScope } from './payroll-employee-scope-
 import { isLocalPreview } from '@/utils/preview-mode';
 import { newPerformanceMapping, manualPerformanceErrors, performanceMappingsPayload } from './payroll-manual-performance-form';
 import { usePayrollScope } from './usePayrollScope';
-import { isDecimal } from './payroll-state';
+import { isDecimal, parameterAppliesInMonth } from './payroll-state';
 
 const { subjects, subjectId, month, has, error, loading, refreshAccess } = usePayrollScope(['payroll_edit'], { persistQuery: true });
 const tab = ref(useRoute().query.tab === 'rules' ? 'rules' : 'standards');
+const employeeFilter = ref(typeof useRoute().query.employeeId === 'string' ? String(useRoute().query.employeeId) : '');
+const versionRange = ref('applicable');
 const router = useRouter();
 const parameterStatus = (value: string) => ({ active: '已发布', draft: '草稿', pending: '待主管审核', returned: '已退回', disabled: '历史' }[value] ?? value);
 const standards = ref<PayrollStandard[]>([]), rules = ref<PayrollRule[]>([]);
@@ -35,9 +37,11 @@ const standard = ref<PayrollStandardInput>(emptyStandard());
 const rule = ref<PayrollRuleInput>(emptyRule());
 const history = ref<PayrollStandard | PayrollRule>();
 const savedDraft = ref<{ kind: 'standard' | 'rule'; row: PayrollStandard | PayrollRule }>();
-const activeRule = computed(() => rules.value.find(row => row.status === 'active' && row.effectiveFrom.slice(0, 7) <= month.value && (!row.effectiveTo || row.effectiveTo.slice(0, 7) >= month.value)));
+const activeRule = computed(() => rules.value.find(row => row.status === 'active' && parameterAppliesInMonth(row, month.value)));
 const historyPresentation = computed(() => history.value ? { kind: 'config' in history.value ? 'rule' as const : 'standard' as const, snapshot: { ...history.value, effectiveTo: history.value.effectiveTo ?? null }, previousParameterId: null, scopeEmployees: employees.value, manualEmployees: employees.value } : undefined);
-const rows = computed<Array<PayrollStandard | PayrollRule>>(() => tab.value === 'standards' ? standards.value : rules.value);
+const rows = computed<Array<PayrollStandard | PayrollRule>>(() => (tab.value === 'standards' ? standards.value : rules.value).filter(row =>
+  (versionRange.value === 'all' || parameterAppliesInMonth(row, month.value) || ['draft', 'pending', 'returned'].includes(row.status))
+  && (tab.value !== 'standards' || !employeeFilter.value || 'employeeId' in row && row.employeeId === employeeFilter.value)));
 const mappings = ref<Array<PayrollPerformanceMapping & { month: string }>>([]);
 const manualPeople = reactive<Record<string, { employees: PayrollScopeCandidate[]; loading: boolean; error: string }>>({});
 const scopePeople = ref<PayrollScopeCandidate[]>([]), scopeLoading = ref(false), scopeError = ref('');
@@ -49,7 +53,16 @@ function scopeRequestKey() { return JSON.stringify([subjectId.value, month.value
 onScopeDispose(() => { ++scopeSequence; });
 const reviewerOptions = computed(() => operators.value.filter(person => person.capabilities.includes('payroll_review')));
 const approverOptions = computed(() => operators.value.filter(person => person.capabilities.includes('payroll_approve')));
-const employeeName = (id: string) => employees.value.find(person => person.id === id)?.name ?? id;
+const employeeName = (id: string) => {
+  const person = employees.value.find(person => person.id === id) ?? standards.value.find(row => row.employeeId === id)?.employee;
+  return person ? `${person.name}${person.employeeNo ? ` · ${person.employeeNo}` : ''}` : '历史人员资料待核对';
+};
+const filterEmployees = computed(() => {
+  const people = new Map(employees.value.map(person => [person.id, person]));
+  for(const row of standards.value)if(row.employee && !people.has(row.employeeId))people.set(row.employeeId,{id:row.employeeId,name:row.employee.name,employeeNo:row.employee.employeeNo ?? ''});
+  if(employeeFilter.value && !people.has(employeeFilter.value))people.set(employeeFilter.value,{id:employeeFilter.value,name:'历史人员资料待核对',employeeNo:''});
+  return [...people.values()];
+});
 function emptyStandard(): PayrollStandardInput { return { subjectId: '', employeeId: '', effectiveFrom: '', fixedMonthly: null, performanceBase: null, performanceMode: null, evidence: '' }; }
 function emptyRule(): PayrollRuleInput { return { subjectId: '', effectiveFrom: '', config: { fixedSalaryBasis: 'monthly_workdays', workCalendars: {}, monthlyUnits: {}, rounding: null, normalHourly: null, paidHourly: {}, overtime: { hourlyBase: null, weekday: null, restday: null, holiday: null }, reviewers: [], approvers: [], cutoverMonth: null, performance: {} } }; }
 function serialized() { return JSON.stringify({ standard: standard.value, rule: rule.value, mappings: mappings.value, attendanceMappings: attendanceMappings.value }); }
@@ -81,7 +94,7 @@ async function load() {
 }
 function nextPage(path: string) { void router.push({ path, query: { subjectId: subjectId.value, month: month.value } }); }
 async function refresh() { const before = subjectId.value; await refreshAccess(); if (before === subjectId.value) await load(); }
-watch([subjectId, month], () => { savedDraft.value = undefined; history.value = undefined; if (!open.value) void load(); });
+watch([subjectId, month], () => { savedDraft.value = undefined; history.value = undefined; employeeFilter.value=''; if (!open.value) void load(); });
 onMounted(refresh);
 function clone<T>(value: T): T { return JSON.parse(JSON.stringify(value)); }
 function showHistory(row: unknown) { history.value = row as PayrollStandard | PayrollRule; }
@@ -91,6 +104,7 @@ function edit(type: 'standard' | 'rule', row?: unknown) {
   standard.value = type === 'standard' && row ? clone(row as PayrollStandard) : emptyStandard();
   rule.value = type === 'rule' && row ? clone(row as PayrollRule) : emptyRule();
   standard.value.subjectId = subjectId.value; rule.value.subjectId = subjectId.value;
+  if(type === 'standard' && !row && employees.value.some(person => person.id === employeeFilter.value))standard.value.employeeId=employeeFilter.value;
   draftMonth.value = month.value;
   for (const value of [standard.value, rule.value]) {
     value.effectiveFrom = value.effectiveFrom.slice(0, 10);
@@ -267,6 +281,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
         <el-button v-if="has('payroll_edit')" type="primary" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">{{ tab === 'standards' ? '新增工资标准' : '新增规则' }}</el-button>
       </PayrollScope>
       <el-tabs v-model="tab"><el-tab-pane label="工资标准" name="standards" /><el-tab-pane label="工资规则" name="rules" /></el-tabs>
+      <div class="version-filters"><el-segmented v-model="versionRange" :options="[{label:'本月适用及待办',value:'applicable'},{label:'全部版本',value:'all'}]" /><el-select v-if="tab==='standards'" v-model="employeeFilter" aria-label="工资标准员工" placeholder="全部员工" filterable clearable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
     </template>
     <template #feedback>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
@@ -288,6 +303,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
       <el-table :data="rows" height="100%" empty-text="尚未配置">
         <el-table-column v-if="tab === 'standards'" label="员工" min-width="140"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column>
         <el-table-column prop="version" label="版本" width="70" /><el-table-column label="状态" width="120"><template #default="{ row }">{{ parameterStatus(row.status) }}</template></el-table-column>
+        <el-table-column label="适用期间" min-width="150"><template #default="{ row }">{{ parameterAppliesInMonth(row as PayrollStandard | PayrollRule,month) ? `${month} 期间内` : '其他期间' }}</template></el-table-column>
         <el-table-column label="生效日期" min-width="120"><template #default="{ row }">{{ row.effectiveFrom.slice(0, 10) }}</template></el-table-column><el-table-column label="结束日期" min-width="120"><template #default="{ row }">{{ row.effectiveTo?.slice(0, 10) || '长期' }}</template></el-table-column>
         <el-table-column v-if="tab === 'standards'" label="月标准" min-width="120"><template #default="{ row }">{{ row.fixedMonthly ?? '待配置' }}</template></el-table-column>
         <el-table-column label="操作" min-width="250" fixed="right"><template #default="{ row }">
@@ -298,12 +314,12 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
       </el-table>
     </template>
     <template #mobile-list>
-      <MobileResultCard v-for="row in (tab === 'standards' ? standards : rules)" :key="row.id"><template #title>{{ 'employeeId' in row ? employeeName(row.employeeId) : '工资规则' }} · V{{ row.version }}</template><template #status>{{ parameterStatus(row.status) }}</template><div>{{ row.effectiveFrom.slice(0, 10) }} 至 {{ row.effectiveTo?.slice(0, 10) || '长期' }}</div><div v-if="'fixedMonthly' in row">月标准：{{ row.fixedMonthly ?? '待配置' }}</div><template #actions>
+      <MobileResultCard v-for="row in rows" :key="row.id"><template #title>{{ 'employeeId' in row ? employeeName(row.employeeId) : '工资规则' }} · V{{ row.version }}</template><template #status>{{ parameterStatus(row.status) }}</template><div>{{ parameterAppliesInMonth(row,month) ? `${month} 期间内` : '其他期间' }}</div><div>{{ row.effectiveFrom.slice(0, 10) }} 至 {{ row.effectiveTo?.slice(0, 10) || '长期' }}</div><div v-if="'fixedMonthly' in row">月标准：{{ row.fixedMonthly ?? '待配置' }}</div><template #actions>
         <el-button link type="primary" @click="history = row">版本依据</el-button>
         <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy" @click="edit(tab === 'standards' ? 'standard' : 'rule', row)">复制草稿</el-button>
         <el-button v-if="has('payroll_edit') && ['draft', 'returned'].includes(row.status)" link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
       </template></MobileResultCard>
-      <el-empty v-if="!(tab === 'standards' ? standards : rules).length" description="尚未配置" />
+      <el-empty v-if="!rows.length" description="暂无对应配置" />
     </template>
     <template #detail>
       <BusinessDetailDrawer :model-value="open" :title="kind === 'standard' ? '工资标准草稿' : '工资规则草稿'" variant="wide" :saving="busy" :before-close="beforeCloseForm" @update:model-value="closeForm">
@@ -357,6 +373,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
 </template>
 <style scoped>
 .form-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 16px; }
+.version-filters {display:flex;flex-wrap:wrap;gap:10px;align-items:center;} .version-filters :deep(.el-select) {width:220px;max-width:100%;}
 .coefficient-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; align-items: center; }
 .mapping-actions { display: flex; justify-content: flex-end; margin-bottom: 14px; }
 .form-grid :deep(.el-date-editor), .form-grid :deep(.el-select) { width: 100%; }

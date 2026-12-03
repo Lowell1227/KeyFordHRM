@@ -1,4 +1,6 @@
-import type { PayrollParameterRelease } from '@/types/payroll.types';
+import type { PayrollLine, PayrollNetRow, PayrollParameterRelease, PayrollVersion } from '@/types/payroll.types';
+import { taxAmountFields } from './payroll-deduction-form';
+import { itemLabels } from './payroll-state';
 
 export interface PayrollDisplayRow { label: string; value: string }
 export interface PayrollChangeRow { label: string; before: string; after: string; changed: boolean }
@@ -21,8 +23,48 @@ export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' |
     const previous = release.previousSnapshot ? text(old) : missing, current = text(next);
     rows.push({ label, before: previous, after: current, changed: previous !== current });
   }
-  add('生效日期', before.effectiveFrom, after.effectiveFrom);
-  add('结束日期', before.effectiveTo ?? '长期', after.effectiveTo ?? '长期');
+  if (release.kind !== 'deduction') {
+    add('生效日期', before.effectiveFrom, after.effectiveFrom);
+    add('结束日期', before.effectiveTo ?? '长期', after.effectiveTo ?? '长期');
+  }
+  if (release.kind === 'deduction') {
+    add('发薪日', before.payDate, after.payDate);
+    const a = object(before.settings), b = object(after.settings);
+    const rounding = (value: unknown) => value === 'component_half_up' ? '分项四舍五入到分' : text(value);
+    add('扣缴舍入', rounding(a.rounding), rounding(b.rounding));
+    for (const [key, label] of [['socialInsurance', '个人社保'], ['housingFund', '个人公积金']] as const) {
+      const old = object(a[key]), next = object(b[key]);
+      const status = (value: unknown) => value === 'applicable' ? '适用' : value === 'not_applicable' ? '不适用（须有依据）' : text(value);
+      add(`${label}适用性`, status(old.status), status(next.status));
+      for (const [field, name] of Object.entries({ contributionDate: '缴费归属日', ruleVersion: '规则版本', evidenceRef: '确认依据', effectiveFrom: '规则开始日', effectiveTo: '规则结束日' })) add(`${label}${name}`, old[field], next[field]);
+      const items = (value: unknown) => Object.fromEntries(list(value).map(item => [String(object(item).code), object(item)]));
+      const oldItems = items(old.items), nextItems = items(next.items);
+      for (const code of keys(oldItems, nextItems)) {
+        add(`${label} · ${code}基数`, object(oldItems[code]).base, object(nextItems[code]).base);
+        add(`${label} · ${code}个人比例`, object(oldItems[code]).rate, object(nextItems[code]).rate);
+      }
+    }
+    const oldTax = object(a.tax), nextTax = object(b.tax);
+    const method = (value: unknown) => value === 'resident_cumulative_wage' ? '居民工资累计预扣' : text(value);
+    add('计税方式', method(oldTax.method), method(nextTax.method));
+    for (const [field, name] of Object.entries({ ruleVersion: '个税规则版本', evidenceRef: '个税规则依据', effectiveFrom: '个税规则开始日', effectiveTo: '个税规则结束日' })) add(name, oldTax[field], nextTax[field]);
+    const oldBrackets = list(oldTax.brackets), nextBrackets = list(nextTax.brackets);
+    for (let i = 0; i < Math.max(oldBrackets.length, nextBrackets.length); i++) {
+      const old = object(oldBrackets[i]), next = object(nextBrackets[i]);
+      for (const [field, name] of Object.entries({ upTo: '累计应税额上限', rate: '税率', quickDeduction: '速算扣除数' })) add(`个税分档 ${i + 1} · ${name}`, old[field] === null ? '无上限' : old[field], next[field] === null ? '无上限' : next[field]);
+    }
+    const oldOpening = object(oldTax.opening), nextOpening = object(nextTax.opening);
+    for (const [field, name] of Object.entries({ sourceVersion: '累计来源版本', evidenceRef: '累计期初依据', income: '累计收入', taxPaid: '累计已扣个税' })) add(name, oldOpening[field], nextOpening[field]);
+    const confirmed = (value: unknown) => value === true ? '已核对' : value === false ? '未核对' : text(value);
+    add('累计期初确认', confirmed(oldOpening.confirmed), confirmed(nextOpening.confirmed));
+    for (const { key, label } of taxAmountFields) {
+      add(`累计${label}`, oldOpening[key], nextOpening[key]);
+      add(`本月${label}`, object(oldTax.current)[key], object(nextTax.current)[key]);
+      add(`基准月既有${label}`, object(object(a.ledger).priorInPayMonth)[key], object(object(b.ledger).priorInPayMonth)[key]);
+    }
+    for (const [field, name] of Object.entries({ startDate: '台账基准日', priorSocialInsurance: '接管前外部已扣个人社保', priorHousingFund: '接管前外部已扣个人公积金' })) add(name, object(a.ledger)[field], object(b.ledger)[field]);
+    return rows.filter(row => row.changed);
+  }
   if (release.kind === 'standard') {
     add('固定月薪', before.fixedMonthly, after.fixedMonthly);
     add('个人绩效基数', before.performanceBase, after.performanceBase);
@@ -131,11 +173,24 @@ export function payrollEvidenceRows(value: unknown): PayrollDisplayRow[] {
 }
 
 const eventLabels: Record<string, string> = { created: '创建核算批次', calculated: '完成工资核算', submitted: '提交工资复核', reviewed: '工资复核通过', approved: '工资审批通过', returned: '退回经办', withdrawn: '撤回重算', voided: '作废未付款版本', settled: '确认税前入薪', net_paid: '确认实发与扣缴', remainder_cancelled: '撤销未付安排', approve: '当前环节通过', return: '退回经办', exported: '下载批准工资表（不代表付款）' };
-export function payrollTimeline(records: unknown[], person: (id: string) => string = payrollTracePerson) {
+type TimelineContext = { versions?: PayrollVersion[]; lines?: Pick<PayrollLine, 'id' | 'employeeId' | 'attributionMonth' | 'itemCode' | 'evidence'>[]; netRows?: Pick<PayrollNetRow, 'employeeId' | 'employeeName' | 'employeeNo'>[] };
+export function payrollTimeline(records: unknown[], person: (id: string) => string = payrollTracePerson, context: TimelineContext = {}) {
   return records.map(value => {
     const row = object(value), metadata = object(row.metadata);
+    const version = context.versions?.find(version => version.version === row.version);
+    const lines = context.versions ? version?.lines : context.lines, netRows = context.versions ? version?.netSnapshot?.rows : context.netRows;
+    const line = lines?.find(line => line.id === metadata.lineId);
+    const employeeId = typeof metadata.employeeId === 'string' ? metadata.employeeId : line?.employeeId;
+    const netRow = netRows?.find(value => value.employeeId === employeeId);
+    const evidence = object(line?.evidence ?? lines?.find(value => value.employeeId === employeeId)?.evidence);
+    const recordedName = netRow?.employeeName || (typeof evidence.employeeName === 'string' ? evidence.employeeName : '');
+    const name = recordedName === employeeId ? '' : recordedName;
+    const employeeNo = netRow?.employeeNo || evidence.employeeNo;
+    const target = [employeeId || metadata.lineId ? name ? `${name}${employeeNo ? ` · ${employeeNo}` : ''}` : '历史人员或工资项未记录，待核对' : '',
+      line ? `${line.attributionMonth} · ${itemLabels[line.itemCode] ?? '历史工资项待核对'}` : '',
+      typeof metadata.payDate === 'string' ? `发薪日 ${metadata.payDate.slice(0, 10)}` : ''].filter(Boolean).join(' · ');
     return { title: `${eventLabels[String(row.action)] ?? '其他业务记录'}${row.version !== null && row.version !== undefined ? ` · V${row.version}` : ''}`,
       time: payrollTime(row.createdAt), actor: row.actorId ? person(String(row.actorId)) : '办理人未记录',
-      note: String(row.note ?? metadata.note ?? metadata.reference ?? '') };
+      target, note: [row.note, metadata.note, metadata.reference].filter((value, index, values) => typeof value === 'string' && value && values.indexOf(value) === index).join('；') };
   });
 }

@@ -148,28 +148,41 @@ test('F04 inactive historical position is labelled and never an enabled new choi
   assert.match(option.name, /Historical position/);
   assert.equal(option.isActive, false);
   assert.equal(state.positionOptions.value.some(row => row.id === 'other-inactive'), false);
-  assert.match(state.positionError.value, /重新选择.*清空/);
+  assert.equal(state.positionError.value, '', 'unchanged history is allowed when the inactive directory record exists');
 });
 
-test('F04 inactive position blocks submission until explicitly replaced or cleared', async t => {
+test('F04 unchanged inactive history submits but changed or cleared history requires an active position', async t => {
   const { state, calls } = await reentry(t);
   fillReentry(state);
   await state.submit();
-  assert.equal(calls.length, 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].positionId, 'old-position');
+  state.form.position = 'Changed historical title';
+  assert.ok(state.positionError.value);
   state.changePosition('active-position');
   await state.submit();
-  assert.equal(calls[0].positionId, 'active-position');
+  assert.equal(calls[1].positionId, 'active-position');
   state.changePosition(null);
   assert.equal(state.body().positionId, null);
   assert.equal(state.body().position, null);
   assert.equal(state.body().jobFamily, null);
-  assert.equal(state.positionError.value, '');
+  assert.ok(state.positionError.value);
 });
 
-test('F04 missing historical position remains human-readable and blocked', async t => {
-  const { state } = await reentry(t, { getArchive: async () => archive('resigned', 'missing-position') });
+test('F04 missing historical position remains human-readable and cannot submit', async t => {
+  const { state, calls } = await reentry(t, { getArchive: async () => archive('resigned', 'missing-position') });
   assert.match(state.positionOptions.value.find(row => row.id === 'missing-position').name, /Historical position/);
-  assert.match(state.positionError.value, /重新选择.*清空/);
+  assert.ok(state.positionError.value);
+  fillReentry(state);
+  await state.submit();
+  assert.equal(calls.length, 0);
+});
+
+for (const field of ['positionId', 'position', 'jobFamily', 'jobFamilyId']) test(`F05 changing historical ${field} invalidates the exception`, async t => {
+  const { state } = await reentry(t);
+  assert.equal(state.positionError.value, '');
+  state.form[field] = 'changed';
+  assert.ok(state.positionError.value);
 });
 
 test('F04 explicit cleared request position does not resurrect historical ID', async t => {

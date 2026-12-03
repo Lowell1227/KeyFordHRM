@@ -28,6 +28,7 @@ function load(file, overrides = {}, render = false) {
   m.require = id => {
     if (Object.hasOwn(overrides, id)) return overrides[id];
     if (id.endsWith('.vue')) return {};
+    if (id === '@/router/configuration-targets') return load('../../../router/configuration-targets.ts', overrides);
     if (id.startsWith('./')) return load(`${id.slice(2)}.ts`, overrides);
     return require(id);
   };
@@ -64,7 +65,7 @@ async function standards(t, options = {}) {
     'element-plus': { ElMessageBox: {} }, '@element-plus/icons-vue': {},
     '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
     '@/api/payroll.api': { payrollApi: {
-      standards: async () => [], rules: async () => [], employees: async (_, month) => options.employees?.(month) ?? [],
+      standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (_, month) => options.employees?.(month) ?? [],
       operators: async () => [], cycles: async () => [], employeeScopeCandidates: async () => people,
       createRule: async value => { writes.push(JSON.parse(JSON.stringify(value))); return { id: 'draft', version: 1, ...value }; },
     }, payrollError: async error => error.message },
@@ -200,10 +201,163 @@ test('calculation evidence renders fixed proration and manual pay outside advanc
 });
 
 test('all owned workflow and presentation SFC templates compile', () => {
-  for (const file of ['PayrollStandardsView.vue', 'PayrollParameterReviewsView.vue', 'PayrollBatchDetail.vue', 'PayrollBatchesView.vue', 'PayrollNetResults.vue', 'PayrollParameterComparison.vue', 'PayrollCalculationEvidence.vue', 'PayrollBusinessRecords.vue']) {
+  for (const file of ['PayrollStandardsView.vue', 'PayrollDeductionProfilesView.vue', 'PayrollAttendanceView.vue', 'PayrollParameterReviewsView.vue', 'PayrollBatchDetail.vue', 'PayrollBatchesView.vue', 'PayrollNetResults.vue', 'PayrollParameterComparison.vue', 'PayrollCalculationEvidence.vue', 'PayrollBusinessRecords.vue']) {
     const filename = path.join(root, file), { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
     const script = compileScript(descriptor, { id: file });
     const result = compileTemplate({ source: descriptor.template.content, filename, id: file, compilerOptions: { bindingMetadata: script.bindings } });
     assert.deepEqual(result.errors, [], file);
+  }
+});
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+function scopedView(t, file, api = {}, extra = {}) {
+  const scope = { subjects: vue.ref([]), subjectId: vue.ref('subject'), month: vue.ref('2037-01'), has: () => true,
+    loading: vue.ref(false), error: vue.ref(''), refreshAccess: async () => {} };
+  const effect = vue.effectScope(); t.after(() => effect.stop());
+  const component = load(file, {
+    vue: { ...vue, onMounted() {}, onUnmounted() {}, onBeforeUnmount() {}, onScopeDispose() {} },
+    'vue-router': { useRoute: () => ({ params: { id: 'batch' }, query: {} }), useRouter: () => ({ push: async () => {} }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
+    'element-plus': { ElMessageBox: { confirm: async () => {} } }, '@element-plus/icons-vue': {},
+    '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
+    '@/api/payroll-absence.api': { payrollAbsenceApi: {} }, '@/api/payroll-recovery.api': { payrollRecoveryApi: {} },
+    '@/api/payroll.api': { payrollApi: { employees: async () => [], ...api }, payrollError: async e => e.message }, ...extra,
+  }).default;
+  return { scope, setup: props => effect.run(() => component.setup(props ?? {}, { expose() {}, emit() {} })) };
+}
+const profile = (subjectId = 'subject') => ({ id: 'profile', subjectId, employeeId: 'a', payDate: '2037-02-10', version: 2,
+  status: 'draft', employee: { name: 'Fictional A', employeeNo: 'F001' }, settings: {} });
+
+test('deduction scope invalidates rows immediately and rejects stale copy and submit after a failed switch', async t => {
+  const pending = deferred(), writes = [];
+  const { scope, setup } = scopedView(t, 'PayrollDeductionProfilesView.vue', {
+    deductionProfiles: subject => subject === 'subject' ? Promise.resolve([profile()]) : pending.promise,
+    submitParameter: async (...args) => { writes.push(args); return { id: 'release' }; },
+  });
+  const vm = setup(); await vm.load(); const old = vm.rows.value[0];
+  scope.subjectId.value = 'other';
+  assert.deepEqual(vm.rows.value, [], 'old-company rows must disappear before the next response');
+  assert.deepEqual(vm.employees.value, []);
+  await flush(); pending.reject(new Error('new-company offline')); await flush();
+  assert.deepEqual(vm.rows.value, []); assert.match(scope.error.value, /offline/);
+  vm.edit(old); assert.equal(vm.open.value, false);
+  await vm.submit(old); assert.deepEqual(writes, []);
+});
+
+test('deduction late success and a stale drawer cannot act for another scope', async t => {
+  const old = deferred(), latest = deferred(); let reads = 0; const writes = [];
+  const { scope, setup } = scopedView(t, 'PayrollDeductionProfilesView.vue', {
+    deductionProfiles: () => ++reads === 1 ? old.promise : latest.promise,
+    createDeductionProfile: async value => writes.push(value),
+  });
+  const vm = setup(), first = vm.load();
+  scope.month.value = '2037-02'; await flush(); latest.resolve([profile()]); await flush();
+  old.resolve([profile('other')]); await first;
+  assert.equal(vm.rows.value[0].subjectId, 'subject');
+  vm.edit(); assert.equal(vm.open.value, true);
+  scope.subjectId.value = 'other'; await vue.nextTick();
+  await vm.save(); assert.deepEqual(writes, []); assert.equal(vm.open.value, false);
+});
+
+test('a late deduction failure cannot clear or disable a newer company response', async t => {
+  const old = deferred(); let reads = 0;
+  const {scope,setup} = scopedView(t,'PayrollDeductionProfilesView.vue',{deductionProfiles:()=>++reads===1?old.promise:Promise.resolve([profile('other')])});
+  const vm=setup(),first=vm.load();scope.subjectId.value='other';await flush();
+  old.reject(new Error('old company failure'));await first;
+  assert.equal(scope.error.value,'');assert.equal(vm.ready.value,true);assert.equal(vm.rows.value[0].subjectId,'other');
+});
+
+test('batch label shows calculation version rather than the concurrency revision', () => {
+  const { calculationVersionLabel } = load('payroll-state.ts');
+  assert.equal(calculationVersionLabel({ version: 9, versions: [{ version: 2 }, { version: 1 }] }), 'V2');
+  assert.equal(calculationVersionLabel({ version: 1, versions: [] }), '尚未核算');
+});
+
+test('deduction review compares changed field values, pay date and evidence without unchanged noise', () => {
+  const { parameterChanges } = load('payroll-workflow-presentation.ts');
+  const previous = { payDate: '2037-02-10', settings: { rounding: 'component_half_up', socialInsurance: { items: [{ code: 'pension', base: '3000', rate: '0.08' }], evidenceRef: 'old evidence' }, tax: { opening: { income: '0', evidenceRef: 'old ledger' } } } };
+  const next = JSON.parse(JSON.stringify(previous)); next.payDate = '2037-03-10';
+  next.settings.socialInsurance.items[0].base = '3500'; next.settings.socialInsurance.evidenceRef = 'new evidence';
+  next.settings.tax.opening.evidenceRef = 'new ledger';
+  const rows = parameterChanges({ kind: 'deduction', previousParameterId: 'old', previousSnapshot: previous, snapshot: next });
+  for (const value of ['发薪日', '2037-02-10', '2037-03-10', '3000', '3500', 'new evidence', 'new ledger']) assert.ok(JSON.stringify(rows).includes(value), value);
+  assert.ok(rows.every(row => row.changed)); assert.ok(rows.every(row => !row.label.includes('生效日期')));
+  assert.equal(JSON.stringify(previous).includes('3500'), false);
+});
+
+test('standard applicability includes mid-month and actionable outside-period drafts; all versions stay available', async t => {
+  const { vm } = await standards(t, { standards: [
+    { id: 'current', status: 'active', effectiveFrom: '2037-01-15', effectiveTo: null },
+    { id: 'past', status: 'active', effectiveFrom: '2036-12-01', effectiveTo: '2036-12-31' },
+    { id: 'draft', status: 'draft', effectiveFrom: '2037-03-01' },
+  ] });
+  vm.open.value = false; await vm.load();
+  assert.deepEqual(vm.rows.value.map(row => row.id), ['current', 'draft']);
+  vm.versionRange.value = 'all'; assert.deepEqual(vm.rows.value.map(row => row.id), ['current', 'past', 'draft']);
+});
+
+test('deduction applicability uses an explicitly chosen actual pay date, never the attribution month', async t => {
+  const { setup } = scopedView(t, 'PayrollDeductionProfilesView.vue', { deductionProfiles: async () => [profile(), { ...profile(), id: 'other-date', status: 'active', payDate: '2037-01-10' }] });
+  const vm = setup(); await vm.load();
+  vm.actualPayDate.value = '2037-02-10'; vm.versionRange.value = 'applicable';
+  assert.deepEqual(vm.visibleRows.value.map(row => row.id), ['profile']);
+  vm.versionRange.value = 'all'; assert.equal(vm.visibleRows.value.length, 2);
+});
+
+test('batch-contained actors name review-only operators without fetching the people directory', async t => {
+  const b = { id: 'batch', subjectId: 'subject', month: '2037-01', payMonth: '2037-02', purpose: 'validation', status: 'pending', version: 7,
+    actors: [{ id: 'r', name: 'Fictional reviewer' }, { id: 'p', name: 'Fictional approver' }],
+    versions: [{ version: 2, approvalPath: ['r', 'p'], approvalStep: 0, reviewerCount: 1, lines: [], issues: [] }] };
+  const { setup } = scopedView(t, 'PayrollBatchDetail.vue', { batch: async () => b, employees: () => assert.fail('no employee directory'), operators: () => assert.fail('no operator directory') }, {
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'r', name: 'Fictional reviewer' } }) },
+  });
+  const vm = setup({ access: { enabled: true, subjects: [{ id: 'subject', capabilities: ['payroll_review'] }] } }); await flush();
+  assert.equal(vm.operatorName('p'), 'Fictional approver'); assert.equal(vm.actionLabels.value.approve, '复核通过');
+  vm.batch.value.versions[0].approvalStep = 1; assert.equal(vm.actionLabels.value.approve, '审批通过');
+});
+
+test('missing config and timeline resolve employees only from authorized evidence, never raw IDs', async t => {
+  const b = { id: 'batch', subjectId: 'subject', month: '2037-01', purpose: 'validation', status: 'blocked', versions: [{ version: 1,
+    issues: ['private-person：工资标准或规则缺失/生效区间冲突'], lines: [{ id: 'line', employeeId: 'private-person', attributionMonth: '2037-01', itemCode: 'fixed', evidence: { employeeName: 'Fictional A', employeeNo: 'F001' } }], approvalPath: [] }] };
+  const { setup } = scopedView(t, 'PayrollBatchDetail.vue', { batch: async () => b }, { '@/stores/auth.store': { useAuthStore: () => ({ user: {} }) } });
+  const vm = setup({ access: { enabled: true, subjects: [{ id: 'subject', capabilities: ['payroll_review'] }] } }); await flush();
+  assert.match(vm.sourceIssues.value[0].message, /Fictional A.*F001/); assert.doesNotMatch(vm.sourceIssues.value[0].message, /private-person/);
+  assert.deepEqual(vm.sourceEntry('payroll-rules','private-person'),{path:'/payroll/standards',query:{subjectId:'subject',month:'2037-01',tab:'rules',employeeId:'private-person'}});
+  const { payrollTimeline } = load('payroll-workflow-presentation.ts');
+  const events = [{ action: 'settled', metadata: { lineId: 'line', reference: 'REF-1' } }, { action: 'net_paid', metadata: { employeeId: 'private-person', reference: 'REF-2', payDate: '2037-02-10' } }, { action: 'settled', metadata: { lineId: 'missing' } }];
+  const before = JSON.stringify(events), rows = payrollTimeline(events, undefined, { lines: b.versions[0].lines });
+  assert.match(rows[0].target, /Fictional A.*F001.*2037-01.*固定工资/);
+  assert.match(rows[1].target, /Fictional A.*2037-02-10/); assert.match(rows[1].note, /REF-2/);
+  assert.match(rows[2].target, /历史.*未记录|待核/); assert.equal(JSON.stringify(events), before);
+});
+
+test('historical event target uses its own calculation evidence, never the selected current version', () => {
+  const {payrollTimeline}=load('payroll-workflow-presentation.ts');
+  const versions=[{version:2,lines:[{id:'new',employeeId:'a',attributionMonth:'2037-01',itemCode:'fixed',evidence:{employeeName:'Current name'}}]},
+    {version:1,lines:[{id:'old',employeeId:'a',attributionMonth:'2036-12',itemCode:'fixed',evidence:{employeeName:'Historic name'}}]}];
+  const rows=payrollTimeline([{action:'net_paid',version:1,metadata:{employeeId:'a',reference:'Historical voucher'}},{action:'net_paid',version:99,metadata:{employeeId:'a'}}],undefined,{versions});
+  assert.match(rows[0].target,/Historic name/);assert.doesNotMatch(rows[0].target,/Current name/);
+  assert.match(rows[1].target,/历史.*未记录|待核/);
+});
+
+test('attendance date/person/issues filters paginate full data and sealing never uses just the visible page', async t => {
+  const days = Array.from({ length: 47 }, (_, i) => ({ employeeId: i < 46 ? 'a' : 'b', workDate: `2037-01-${String(i % 31 + 1).padStart(2, '0')}`, issues: i % 2 ? ['MISSING_PUNCH'] : [], records: [] }));
+  const calls = [], snapshot = { id: 'attendance', version: 3, month: '2037-01', status: 'review', payload: { days, issues: [{ code: 'MISSING_PUNCH' }] } };
+  const { setup } = scopedView(t, 'PayrollAttendanceView.vue', { sealAttendance: async (...args) => calls.push(args), attendance: async () => [] });
+  const vm = setup(); vm.snapshots.value = [snapshot];
+  assert.equal(vm.days.value.length, 47); assert.equal(vm.pagedDays.value.length, 20);
+  vm.page.value = 2; assert.equal(vm.pagedDays.value.length, 20);
+  vm.dateFilter.value = '2037-01-02'; await vue.nextTick(); assert.equal(vm.page.value, 1); assert.equal(vm.days.value.length, 2);
+  vm.tab.value = 'issues'; vm.employeeFilter.value = 'b'; await vue.nextTick(); assert.equal(vm.days.value.length, 0);
+  await vm.seal(); assert.deepEqual(calls, [['attendance', 3]]);
+});
+
+test('payroll local mobile primary-action overrides retain the shared 44px touch minimum', () => {
+  for(const file of ['PayrollBatchDetail.vue','PayrollMonthlyView.vue']){
+    const {descriptor}=parse(fs.readFileSync(path.join(root,file),'utf8'));
+    assert.match(descriptor.styles.map(style=>style.content).join('\n'),/@media\s*\(max-width:\s*768px\)[\s\S]*?min-height:\s*44px/,file);
   }
 });

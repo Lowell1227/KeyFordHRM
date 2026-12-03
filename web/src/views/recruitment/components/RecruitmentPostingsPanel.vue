@@ -14,7 +14,7 @@ import type { RecruitmentDemandView } from '@/types/recruitment-demand.types';
 import type { TalentRecruitmentOwner } from '@/types/talent.types';
 import { intakeError, intakeEventLabel, intakeMappingHistory, safePostingUrl, validatePosting } from '../intake-presentation';
 import { demandOptionLabel } from '../demand-presentation';
-import { formatDate } from '@/utils/date';
+import { formatRecruitmentTime } from '../recruitment-time';
 import ListPagination from '@/components/common/ListPagination.vue';
 import { usePagination } from '@/composables/usePagination';
 
@@ -127,7 +127,7 @@ onBeforeUnmount(() => { ++epoch; ++formEpoch; });
         <el-form-item><el-checkbox v-model="form.verifiedIdentity">已核对该渠道职位ID或唯一链接，确认职位身份及归属</el-checkbox></el-form-item><el-form-item label="身份核实依据" :required="form.verifiedIdentity" :error="errors.evidence"><el-input v-model="form.evidence" type="textarea" :rows="2" maxlength="2000" aria-label="身份核实依据" /></el-form-item>
         <el-form-item><el-switch v-model="form.active" active-text="用于新收件" /></el-form-item><el-form-item v-if="current" label="修改 / 更换归属原因" required :error="errors.reason"><el-input v-model="reason" type="textarea" :rows="2" maxlength="2000" aria-label="更换归属原因" /></el-form-item>
       </el-form>
-      <el-collapse v-if="current?.events?.length"><el-collapse-item title="职位归属历史" name="history"><el-timeline><el-timeline-item v-for="(event, index) in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }}<p>{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event, current.events[index - 1])" :key="mapping.label"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
+      <el-collapse v-if="current?.events?.length"><el-collapse-item title="职位归属历史" name="history"><el-timeline><el-timeline-item v-for="(event, index) in current.events" :key="event.id" :timestamp="formatRecruitmentTime(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }}<p>{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event, current.events[index - 1])" :key="mapping.label"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span><details v-if="mapping.referenceId"><summary>记录标识</summary>{{ mapping.referenceId }}</details></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
       <template #footer><el-button :disabled="saving" @click="close()">{{ unknown ? '关闭，保留本次' : '取消' }}</el-button><el-button type="primary" :loading="saving" :disabled="conflict || !canEdit" @click="save">{{ unknown && !current ? '核对本次登记结果' : '保存' }}</el-button></template>
     </el-dialog>
   </section>

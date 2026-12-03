@@ -86,7 +86,10 @@ export class PayrollBatchesService {
         ...(scope.full ? {} : { version: { in: visible.map(version => version.version) } }) },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 100 });
       const events = scope.full ? history : history.filter(e => e.version !== null && visible.some(v => v.version === e.version));
-      return { ...batch, versions, events };
+      const actorIds = [...new Set([...versions.flatMap(version => [...version.approvalPath,
+        ...version.decisions.map(decision => decision.actorId), ...version.exports.map(record => record.actorId)]), ...events.map(event => event.actorId)])];
+      const actors = actorIds.length ? await tx.user.findMany({ where: { id: { in: actorIds } }, select: { id: true, name: true } }) : [];
+      return { ...batch, versions, events, actors };
     });
   }
 

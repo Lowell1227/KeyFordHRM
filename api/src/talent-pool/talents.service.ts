@@ -15,7 +15,7 @@ import { salaryWrite, serializeTalentSalary, talentSalaryWhere } from './talent-
 import { talentApplicationFilter } from './talent-application-filter';
 import { buildTalentWorkbook, TALENT_EXPORT_MAX_ROWS } from './talents.excel';
 import { talentEmploymentStatus, type TalentEmploymentStatus } from './talent-employment';
-import { canEditRecruitment, canReadRecruitment, canWriteRecruitment, isCurrentRecruitmentActor, talentOwnerWhere } from './talent-recruitment-policy';
+import { canEditRecruitment, canReadRecruitment, canWriteRecruitment, hasActiveTalentAcceptance, isCurrentRecruitmentActor, talentOwnerWhere } from './talent-recruitment-policy';
 import { talentDemographicsWrite } from './talent-demographics-write';
 import { hasHrCapability } from '@/auth/hr-capabilities';
 
@@ -28,6 +28,7 @@ const applicationSummary = {
   orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
   select: { id: true, candidateId: true, positionName: true, recruitmentBatch: true, departmentNameSnapshot: true,
     ownerId: true, stage: true, revision: true, expectedEntryDate: true, createdAt: true, updatedAt: true,
+    events: { where: { action: { in: ['accept_offer', 'terminate_offer'] } }, select: { action: true, version: true } },
     onboardingRequests: onboardingSummary },
 } satisfies Prisma.TalentApplicationFindManyArgs;
 
@@ -48,7 +49,7 @@ export type TalentListItem = Omit<CandidateRow, '_count' | 'applications' | 'onb
   nextFollowUpAt: Date | null;
   fileCount: number;
   ownerName: string | null;
-  latestApplication: Omit<ApplicationSummary, 'onboardingRequests'> & { ownerName: string | null; onboardingRequest: OnboardingSummary | null } | null;
+  latestApplication: Omit<ApplicationSummary, 'onboardingRequests' | 'events'> & { offerTerminated: boolean; ownerName: string | null; onboardingRequest: OnboardingSummary | null } | null;
   onboardingRequest: OnboardingSummary | null;
   expectSalaryMinYuan: number | null;
   expectSalaryMaxYuan: number | null;
@@ -130,11 +131,11 @@ export class TalentsService {
         appliedPosition: true, currentCompany: true, currentPosition: true, yearsOfExperience: true, education: true,
         school: true, major: true, expectCity: true, expectSalaryMin: true, expectSalaryMax: true, expectSalaryUnit: true, updatedAt: true,
         applications: { ...applicationSummary, where: applicationWhere, select: { ...applicationSummary.select,
-          events: { where: { action: 'reserve' }, select: { reserveReasons: true } },
+          events: { where: { action: { in: ['reserve', 'accept_offer', 'terminate_offer'] } }, select: { action: true, version: true, reserveReasons: true } },
         } },
       } });
-      return this.attachNextFollowUp(rows.map(row => ({ ...row, applications: row.applications.map(({ events, ...application }) => ({
-        ...application, reserveReasons: [...new Set((events ?? []).flatMap(event => event.reserveReasons))],
+      return this.attachNextFollowUp(rows.map(row => ({ ...row, applications: row.applications.map(application => ({
+        ...application, reserveReasons: [...new Set((application.events ?? []).filter(event => event.action === 'reserve').flatMap(event => event.reserveReasons))],
       })) })), tx);
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     const candidates = await this.attachEmployment(await this.attachRecruitmentSummaries(items));
@@ -264,8 +265,10 @@ export class TalentsService {
     const names = new Map(owners.map(owner => [owner.id, owner.name]));
     return items.map(({ onboardingRequests, applications: sourceApplications, ...item }) => {
       const ownerId = item.ownerId ?? item.createdById ?? null;
-      const applications = (sourceApplications ?? []).map(({ onboardingRequests: requests, ...application }) => ({
-        ...application, ownerName: names.get(application.ownerId) ?? null, onboardingRequest: requests?.[0] ?? null,
+      const applications = (sourceApplications ?? []).map(({ onboardingRequests: requests, events = [], ...application }) => ({
+        ...application, offerTerminated: application.stage === 'withdrawn' && !hasActiveTalentAcceptance(events)
+          && events.some(event => event.action === 'terminate_offer' && event.version === application.revision),
+        ownerName: names.get(application.ownerId) ?? null, onboardingRequest: requests?.[0] ?? null,
       }));
       return { ...item, ownerId, ownerName: ownerId ? names.get(ownerId) ?? null : null,
         applications, latestApplication: applications[0] ?? null, onboardingRequest: onboardingRequests?.[0] ?? null };

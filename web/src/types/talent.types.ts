@@ -132,7 +132,7 @@ export interface TalentCandidateListItem {
   fileCount: number;
   ownerId?: string | null;
   ownerName?: string | null;
-  latestApplication?: Pick<TalentApplicationView, 'id' | 'positionName' | 'stage'> | null;
+  latestApplication?: Pick<TalentApplicationView, 'id' | 'positionName' | 'stage' | 'offerTerminated'> | null;
   onboardingRequest?: TalentOnboardingRequest | null;
 }
 

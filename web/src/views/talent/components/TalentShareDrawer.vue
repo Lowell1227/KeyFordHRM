@@ -5,6 +5,7 @@ import { talentPoolApi } from '@/api/talent-pool.api';
 import type { TalentShareRecord } from '@/types/talent.types';
 import { formatDate } from '@/utils/date';
 import { useTalentPermissions } from '../useTalentPermissions';
+import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
 
 /**
  * 转发分享抽屉：生成免登录外链，
@@ -36,12 +37,25 @@ const message = ref('');
 const creating = ref(false);
 const createError = ref('');
 const createdUrl = ref('');
+const baseline = ref('');
+const revokingId = ref('');
+function formSnapshot() { return JSON.stringify([expiresInDays.value, includeResume.value, message.value]); }
 let submitSession = 0;
 let lastSubmission: { signature: string; requestId: string } | null = null;
+const leave = useRecruitmentLeaveGuard({
+  dirty: () => props.modelValue && (formSnapshot() !== baseline.value || !!lastSubmission && !createdUrl.value),
+  busy: () => creating.value || !!revokingId.value,
+  discard: resetForm,
+});
+async function close(done?: () => void) {
+  if (!await leave.prepareToLeave()) return;
+  visible.value = false; done?.();
+}
 
 watch(() => [props.modelValue, props.candidateId] as const, () => {
   resetForm();
-});
+}, { immediate: true });
+watch(canShare, allowed => { if (!allowed) resetForm(); });
 
 function resetForm() {
   submitSession++;
@@ -52,6 +66,8 @@ function resetForm() {
   message.value = '';
   createError.value = '';
   createdUrl.value = '';
+  revokingId.value = '';
+  baseline.value = formSnapshot();
 }
 
 async function createShare() {
@@ -72,8 +88,9 @@ async function createShare() {
     }
     const body = { ...payload, requestId: lastSubmission.requestId };
     const result = await talentPoolApi.createShare(props.candidateId, body);
-    if (session !== submitSession) return;
+    if (session !== submitSession || !canShare.value) return;
     createdUrl.value = `${window.location.origin}${result.url}`;
+    baseline.value = formSnapshot();
     ElMessage.success('已生成分享链接，可复制后私发');
     emit('changed');
   } catch (error) {
@@ -94,16 +111,22 @@ async function copyLink() {
 }
 
 async function revoke(share: TalentShareRecord) {
-  if (!canShare.value) return;
-  await ElMessageBox.confirm(
+  if (!canShare.value || creating.value || revokingId.value) return;
+  const session = submitSession;
+  try { await ElMessageBox.confirm(
     '撤销后该链接立即失效，持有链接的人将无法继续查看。确定撤销？',
     '撤销分享',
     { confirmButtonText: '撤销分享', cancelButtonText: '取消', type: 'warning' },
-  );
-  if (!canShare.value) return;
-  await talentPoolApi.revokeShare(share.id);
-  ElMessage.success('已撤销');
-  emit('changed');
+  ); } catch { return; }
+  if (!canShare.value || session !== submitSession) return;
+  revokingId.value = share.id; createError.value = '';
+  try {
+    await talentPoolApi.revokeShare(share.id);
+    if (!canShare.value || session !== submitSession) return;
+    ElMessage.success('已撤销'); emit('changed');
+  } catch {
+    if (session === submitSession) createError.value = '撤销未完成或结果待核对，请刷新分享记录确认。';
+  } finally { if (session === submitSession) revokingId.value = ''; }
 }
 
 function shareState(share: TalentShareRecord): { label: string; type: 'info' | 'danger' | 'success' } {
@@ -128,11 +151,11 @@ function shareUrl(share: TalentShareRecord): string {
 </script>
 
 <template>
-  <el-drawer v-model="visible" :title="`转发候选人：${candidateName}`" size="min(480px, 100vw)" class="talent-share-drawer">
+  <el-dialog v-model="visible" :title="`转发候选人：${candidateName}`" width="min(480px, 96vw)" append-to-body class="talent-share-dialog" :before-close="close" :close-on-click-modal="false" :close-on-press-escape="!creating && !revokingId" :show-close="!creating && !revokingId">
     <div class="talent-share">
       <h4 class="talent-share__section-title">新建分享</h4>
       <p class="talent-share__access-hint">持有链接的人无需登录即可查看，请仅私发给需要查看的人。到期或撤销后链接失效。</p>
-      <el-form label-position="top" size="default" :disabled="creating" @submit.prevent>
+      <el-form label-position="top" size="default" :disabled="creating || !!revokingId" @submit.prevent>
         <el-form-item label="链接有效期" required>
           <el-radio-group v-model="expiresInDays">
             <el-radio-button :value="7">7 天</el-radio-button>
@@ -180,7 +203,8 @@ function shareUrl(share: TalentShareRecord): string {
         </div>
       </div>
     </div>
-  </el-drawer>
+    <template #footer><el-button :disabled="creating || !!revokingId" @click="close()">返回候选人</el-button></template>
+  </el-dialog>
 </template>
 
 <style scoped>

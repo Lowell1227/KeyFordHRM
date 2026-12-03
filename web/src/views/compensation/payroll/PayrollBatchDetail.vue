@@ -37,7 +37,8 @@ onBeforeUnmount(() => { sequence++; });
 const capabilities = computed(() => subjectCapabilities(props.access, batch.value?.subjectId ?? ''));
 const readable = computed(() => capabilities.value.some(cap => ['payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle'].includes(cap)));
 const version = computed(() => batch.value?.versions.find(value => value.version === selectedVersion.value));
-const sourceSettings = new Map<string, ConfigurationTarget>([
+type PayrollSourceSetting = Extract<ConfigurationTarget, 'payroll-attendance-close' | 'payroll-rules' | 'payroll-standards'>;
+const sourceSettings = new Map<string, PayrollSourceSetting>([
   ['考勤尚未完成核对封账', 'payroll-attendance-close'],
   ['正式发薪人员范围待配置或当月没有已审有效任职人员', 'payroll-rules'],
   ['复核与审批路径未配置或存在冲突', 'payroll-rules'],
@@ -56,16 +57,21 @@ const sourceSettings = new Map<string, ConfigurationTarget>([
   ['加班性质、应付小时基数或倍率待配置', 'payroll-rules'],
 ]);
 const sourceIssues = computed(() => (version.value?.issues ?? []).map(message => {
+  const employeeId = message.match(/^([\w-]+)：/)?.[1];
   const parts = message.replace(/^[\w-]+：/, '').split('；');
   const settings = parts.flatMap(part => {
     const setting = sourceSettings.get(part);
     return setting ? [setting] : [];
   });
-  return { message, settings: [...new Set(settings)] };
+  return { message: employeeId ? `${employeeName(employeeId)}：${parts.join('；')}` : message, employeeId, settings: [...new Set(settings)] };
 }));
 const exportRecords = computed(() => (version.value?.exports ?? []).map(record => ({ ...record as object, action: 'exported' })));
 const reconciliation = computed(() => batch.value?.purpose === 'reconciliation');
 const scopeQuery = computed(() => ({ subjectId: batch.value?.subjectId, month: batch.value?.month }));
+function sourceEntry(setting: PayrollSourceSetting, employeeId?: string) {
+  const target = configurationTargets[setting];
+  return {path:target.path,query:{...scopeQuery.value,...('query' in target ? target.query : {}),...(employeeId ? {employeeId} : {})}};
+}
 const isCurrent = computed(() => selectedVersion.value === (batch.value ? currentVersion(batch.value)?.version : undefined));
 const showDeductionsPreview = computed(() => import.meta.env.VITE_PREVIEW_MODE === 'true' && capabilities.value.includes('payroll_edit')
   && batch.value && batch.value.purpose !== 'formal' && isCurrent.value && ['calculated', 'pending', 'approved'].includes(batch.value.status)
@@ -80,12 +86,16 @@ const unpaidNetRows = computed(() => (version.value?.netSnapshot?.rows ?? []).fi
   && !version.value?.netPayments?.some(payment => payment.employeeId === row.employeeId)));
 const netCandidates = computed(() => unpaidNetRows.value.filter(row => row.result.status === 'ready'));
 const selectedNetRow = computed(() => version.value?.netSnapshot?.rows.find(row => row.employeeId === employeeId.value));
-const employeeName = (id: string) => employees.value.find(person => person.id === id)?.name
-  ?? (version.value?.lines.find(line => line.employeeId === id)?.evidence as { employeeName?: string } | undefined)?.employeeName ?? id;
-const operatorName = (id: string) => operators.value.find(person => person.id === id)?.name ?? (id === auth.user?.id ? auth.user.name : payrollTracePerson(id));
+const employeeName = (id: string) => {
+  const evidence = version.value?.lines.find(line => line.employeeId === id)?.evidence as { employeeName?: string; employeeNo?: string } | undefined;
+  const net = version.value?.netSnapshot?.rows.find(row => row.employeeId === id), person = employees.value.find(person => person.id === id);
+  const name = net?.employeeName ?? evidence?.employeeName ?? person?.name, no = net?.employeeNo ?? evidence?.employeeNo ?? person?.employeeNo;
+  return name && name !== id ? `${name}${no ? ` · ${no}` : ''}` : '历史人员资料待核对';
+};
+const operatorName = (id: string) => batch.value?.actors?.find(person => person.id === id)?.name ?? operators.value.find(person => person.id === id)?.name ?? (id === auth.user?.id ? auth.user.name : payrollTracePerson(id));
 const lineStatus = (status: string) => (({ not_applicable: '不适用', ready: '已核算', needs_configuration: '待配置', needs_review: '待核对', blocked_batch: '本批待核对' } as Record<string, string>)[status] ?? status);
 function amountText(value: unknown) { const line = value as { status: string; amount: string | null }; return line.status === 'not_applicable' ? '不适用' : line.amount ?? '待核对 / 待配置'; }
-const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: '提交复核', approve: '通过当前环节', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
+const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
 
 watch(busy, value => emit('busy', value), { flush: 'sync' });
 async function mayLeave() {
@@ -254,16 +264,16 @@ async function run() {
       <ul v-if="sourceIssues.length" class="issue-list">
         <li v-for="(issue, index) in sourceIssues" :key="index">
           {{ issue.message }}
-          <ConfigurationLink v-for="setting in issue.settings" :key="setting" :setting="setting" v-bind="scopeQuery" :label="configurationTargets[setting].name" />
+          <template v-for="setting in issue.settings" :key="setting"><RouterLink v-if="capabilities.includes('payroll_edit')" class="configuration-link" :to="sourceEntry(setting,issue.employeeId)">{{configurationTargets[setting].name}}</RouterLink><ConfigurationLink v-else :setting="setting" v-bind="scopeQuery" :label="configurationTargets[setting].name" /></template>
         </li>
       </ul>
       <el-alert v-if="cancelledNetIds.length" title="部分未付安排已撤销，原整表停止导出，其余未撤销安排保留。" type="warning" :closable="false" />
-      <PayrollNetResults v-if="version?.netSnapshot" :snapshot="version.netSnapshot" :purpose="batch.purpose" :payments="version.netPayments ?? []" :cancelled-ids="cancelledNetIds" :can-pay="isCurrent && actions.includes('net-payment')" :disabled="busy || loading || !!action || paymentPending" @pay="selectNetPayment" />
+      <PayrollNetResults v-if="version?.netSnapshot" :snapshot="version.netSnapshot" :purpose="batch.purpose" :payments="version.netPayments ?? []" :cancelled-ids="cancelledNetIds" :can-pay="isCurrent && actions.includes('net-payment')" :disabled="busy || loading || !!action || paymentPending" :subject-id="batch.subjectId" :month="batch.month" :can-configure="capabilities.includes('payroll_edit')" @pay="selectNetPayment" />
       <details :key="version?.id" :open="!version?.netSnapshot" class="gross-details"><summary>税前工资明细</summary>
       <div class="payroll-lines-desktop"><el-table :data="version?.lines ?? []" row-key="id" empty-text="尚未核算"><el-table-column type="expand"><template #default="{ row }"><h4>入薪记录</h4><div v-for="record in row.settlements ?? []" :key="record.id" class="settlement-record">{{ record.amount }} 元 · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><h4>计算与调整依据</h4><PayrollCalculationEvidence :evidence="row.evidence" /></template></el-table-column><el-table-column label="员工" min-width="130"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column><el-table-column prop="attributionMonth" label="归属月" width="105" /><el-table-column label="工资项" width="110"><template #default="{ row }">{{ itemLabels[row.itemCode] || row.itemCode }}</template></el-table-column><el-table-column label="状态" min-width="110"><template #default="{ row }">{{ lineStatus(row.status) }}</template></el-table-column><el-table-column prop="entitlement" label="核定全额应发" min-width="130"><template #default="{ row }">{{ row.entitlement ?? '待配置' }}</template></el-table-column><el-table-column label="历史已确认入薪" min-width="130"><template #default="{ row }">{{ row.paidBefore ?? '待确认' }}</template></el-table-column><el-table-column :label="reconciliation ? '历史差额（非待付）' : '本批待结余额'" min-width="150"><template #default="{ row }">{{ amountText(row) }}</template></el-table-column></el-table></div>
       <div class="payroll-lines-mobile"><section v-for="line in version?.lines ?? []" :key="line.id" class="mobile-line"><strong>{{ employeeName(line.employeeId) }}</strong><span>{{ line.attributionMonth }} · {{ itemLabels[line.itemCode] || line.itemCode }}</span><span>{{ lineStatus(line.status) }} · {{ reconciliation ? '历史差额（非待付）' : '本批待结余额' }} {{ amountText(line) }}</span><span>全额应发 {{ line.entitlement ?? '待配置' }} · 历史已入薪 {{ line.paidBefore ?? '待确认' }}</span><div v-for="record in line.settlements ?? []" :key="record.id">已确认入薪 {{ record.amount }} · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><details><summary>计算与调整依据</summary><PayrollCalculationEvidence :evidence="line.evidence" /></details></section></div>
       </details>
-      <section><h3>实际办理记录</h3><PayrollBusinessRecords :records="batch.events ?? []" :person="operatorName" /></section>
+      <section><h3>实际办理记录</h3><PayrollBusinessRecords :records="batch.events ?? []" :person="operatorName" :versions="batch.versions" /></section>
       <el-collapse class="trace-details"><el-collapse-item title="高级追溯 · 来源快照" name="sources"><div>校验标识：{{ version?.sourceHash }}</div><pre>{{ JSON.stringify(version?.sources, null, 2) }}</pre></el-collapse-item><el-collapse-item title="本版复核与审批记录" name="decisions"><ol><li v-for="(id, index) in version?.approvalPath ?? []" :key="index">{{ index < (version?.reviewerCount ?? 0) ? '复核' : '审批' }}：{{ operatorName(id) }}</li></ol><PayrollBusinessRecords :records="version?.decisions ?? []" :person="operatorName" /></el-collapse-item><el-collapse-item title="下载记录（不代表付款）" name="exports"><PayrollBusinessRecords :records="exportRecords" :person="operatorName" /></el-collapse-item><el-collapse-item title="高级追溯 · 原始办理记录" name="events"><pre>{{ JSON.stringify(batch.events ?? [], null, 2) }}</pre></el-collapse-item></el-collapse>
       <PayrollDeductionsPreview v-if="showDeductionsPreview" :batch="batch" :disabled="actionBusy || loading || !!action || paymentPending" @busy="deductionsBusy = $event" />
       <el-radio-group v-if="actions.includes('calculate') && !action && batch.purpose !== 'formal'" v-model="calculationMode" aria-label="核算方式" :disabled="busy || loading"><el-radio-button value="gross">仅税前{{ reconciliation ? '（预核对）' : '' }}</el-radio-button><el-radio-button value="net">含扣缴实发</el-radio-button></el-radio-group>
@@ -323,5 +333,5 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 .action-form :deep(.el-form-item__error) {position:static;line-height:1.5;overflow-wrap:anywhere;}
 .form-actions {margin-top:12px;}
 h3 { font-size: 16px; margin: 0 0 16px; } h4 { font-size: 14px; margin: 8px 12px; }
-@media(max-width:768px) { .summary-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } .payroll-lines-desktop { display: none; } .payroll-lines-mobile { display: grid; gap: 12px; } .mobile-line { display: grid; gap: 6px; border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; } .batch-actions :deep(.el-button) { white-space: normal; height: auto; min-height: 32px; } }
+@media(max-width:768px) { .summary-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } .payroll-lines-desktop { display: none; } .payroll-lines-mobile { display: grid; gap: 12px; } .mobile-line { display: grid; gap: 6px; border-bottom: 1px solid var(--el-border-color-lighter); padding-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; } .batch-actions :deep(.el-button) { white-space: normal; height: auto; min-height: 44px; } }
 </style>
