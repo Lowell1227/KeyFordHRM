@@ -38,6 +38,13 @@ export class UpdateRecruitmentIntakeDto extends PartialType(OmitType(CreateRecru
 export class RecruitmentIntakeVersionDto {
   @Type(() => Number) @IsInt() @Min(1) @Max(2147483646) expectedRevision!: number;
 }
+export class RecruitmentMailReviewQueryDto extends PaginationDto {
+  @IsOptional() @IsIn(['uncertain','other']) classification: 'uncertain' | 'other' = 'uncertain';
+  @IsOptional() @IsString() @MaxLength(80) mailboxId?: string;
+}
+export class ClassifyRecruitmentMailDto extends RecruitmentIntakeVersionDto {
+  @IsIn(['resume','other']) classification!: 'resume'|'other';
+}
 export class ParseRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsOptional() @IsUUID() fileId?: string;
 }

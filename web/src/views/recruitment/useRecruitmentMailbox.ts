@@ -44,7 +44,7 @@ export function useRecruitmentMailbox(canEdit: Readonly<Ref<boolean>>, onSynced:
     try {
       const response = await recruitmentIntakesApi.syncMail(10, choice.id);
       if (token !== context || !canEdit.value || actor !== auth.user?.id) return;
-      mailMessage.value = `${choice.name}：本次收到 ${response.synced} 条，跳过 ${response.skipped} 条，失败 ${response.failed} 条。${response.complete && !response.hasMore && response.failed === 0 ? '本批读取完成。' : '尚未读完，请核对后继续读取。'}`;
+      mailMessage.value = `${choice.name}：简历 ${response.synced} 条${response.pendingConfirmation ? `，待确认邮件 ${response.pendingConfirmation} 封` : ''}${response.ignored ? `，其他邮件 ${response.ignored} 封` : ''}，跳过 ${response.skipped} 条，失败 ${response.failed} 条。${response.complete && !response.hasMore && response.failed === 0 ? '本批读取完成。' : '尚未读完，请核对后继续读取。'}`;
       await onSynced();
     } catch (cause) { if (token === context && canEdit.value && actor === auth.user?.id) mailboxError.value = intakeError(cause); }
     finally { syncing.value = false; }

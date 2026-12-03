@@ -2414,6 +2414,27 @@ model RecruitmentIntakeEvent {
   @@map("recruitment_intake_events")
 }
 
+model RecruitmentMailReview {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  revision Int @default(1)
+  mailboxId String @map("mailbox_id") @db.VarChar(80)
+  mailboxKey String @map("mailbox_key") @db.VarChar(200)
+  messageId String @map("message_id") @db.VarChar(500)
+  authorizedFrom DateTime @map("authorized_from") @db.Timestamptz(6)
+  receivedAt DateTime @map("received_at") @db.Timestamptz(6)
+  subject String @db.VarChar(500)
+  sender String @db.VarChar(500)
+  attachmentNames String[] @default([]) @map("attachment_names") @db.VarChar(255)
+  classification String @db.VarChar(16)
+  classificationReason String @map("classification_reason") @db.VarChar(200)
+  classifiedById String? @map("classified_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  @@unique([mailboxKey, messageId])
+  @@index([classification, receivedAt])
+  @@map("recruitment_mail_reviews")
+}
+
 model RecruitmentMailboxState {
   id String @id @db.VarChar(20)
   mailboxKey String? @map("mailbox_key") @db.VarChar(200)

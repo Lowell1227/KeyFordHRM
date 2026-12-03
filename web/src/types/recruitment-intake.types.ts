@@ -40,4 +40,5 @@ export interface PostingFields { demandId: string; channel: string; name: string
 export interface PostingQuery { demandId?: string; keyword?: string; page?: number; pageSize?: number }
 export interface MailboxStatus { configured: boolean; issue?: string | null }
 export interface MailboxChoice { id: string; name: string; enabled: boolean; configured: boolean; lastSyncedAt: string | null }
-export interface MailboxSyncResult { configured: boolean; synced: number; skipped: number; failed: number; complete: boolean; hasMore: boolean; lastSyncedAt: string | null }
+export interface MailboxSyncResult { configured: boolean; synced: number; skipped: number; failed: number; complete: boolean; hasMore: boolean; lastSyncedAt: string | null; pendingConfirmation?:number;ignored?:number }
+export interface RecruitmentMailReview { id:string;revision:number;mailboxId:string;mailboxName:string|null;messageId:string;subject:string;sender:string;attachmentNames:string[];receivedAt:string;classification:'uncertain'|'other';classificationReason:string }

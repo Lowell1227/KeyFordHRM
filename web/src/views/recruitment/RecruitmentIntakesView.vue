@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConfigurationLink from '@/components/common/ConfigurationLink.vue';
+import RecruitmentMailReviewPanel from './components/RecruitmentMailReviewPanel.vue';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
@@ -31,6 +32,9 @@ import { demandOptionLabel } from './demand-presentation';
 
 const auth = useAuthStore(), route = useRoute(), router = useRouter(), { canEdit } = useTalentPermissions();
 const rows = ref<RecruitmentIntake[]>([]), loading = ref(false), listError = ref(''), referenceError = ref('');
+const mailReviewTab=ref<'uncertain'|'other'|''>(''),mailReviewRefresh=ref(0),mailReviewBusy=ref(false);
+async function afterMailSynced(){mailReviewRefresh.value++;await loadList();}
+async function openClassifiedIntake(id:string){await loadList();await open(id);}
 const { page, pageSize, total, pageSizeOptions } = usePagination();
 function routeState(): IntakeState | '' { const value = route.query.state; return typeof value === 'string' && Object.prototype.hasOwnProperty.call(INTAKE_STATE_LABELS, value) ? value as IntakeState : ''; }
 function routeWorkQueue(): 'review' | 'assignment' | '' { return route.query.workQueue === 'review' || route.query.workQueue === 'assignment' ? route.query.workQueue : ''; }
@@ -39,7 +43,7 @@ const workQueueLabel = computed(() => filters.workQueue === 'assignment' ? '待�
 const contextScopeName = ref('');
 const hasContextScope = computed(() => typeof route.query.demandId === 'string' || typeof route.query.postingId === 'string');
 const { mailboxes, selectedMailboxId, mailboxConfigured, mailboxError, syncing, mailMessage, mailboxesLoading,
-  loadMailboxes, syncMailbox } = useRecruitmentMailbox(canEdit, loadList);
+  loadMailboxes, syncMailbox } = useRecruitmentMailbox(canEdit, afterMailSynced);
 const hasUsableMailbox = computed(() => mailboxes.value.some(row => row.enabled && row.configured));
 const resumeConfigurationMissing = ref(false);
 const owners = ref<TalentRecruitmentOwner[]>([]), postings = ref<RecruitmentPosting[]>([]), demands = ref<RecruitmentDemandView[]>([]);
@@ -285,6 +289,8 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
           <el-option v-for="mailbox in mailboxes" :key="mailbox.id" :value="mailbox.id" :label="mailbox.name + (!mailbox.enabled ? '（未启用）' : !mailbox.configured ? '（未就绪）' : '')" :disabled="!mailbox.enabled || !mailbox.configured" />
         </el-select>
         <el-button v-if="hasUsableMailbox" :disabled="!selectedMailboxId || !mailboxConfigured || syncing" :loading="syncing" @click="syncMailbox">读取招聘邮箱</el-button>
+        <el-button :disabled="busy||syncing||mailReviewBusy" @click="mailReviewTab=mailReviewTab==='uncertain'?'':'uncertain'">待确认邮件</el-button>
+        <el-button v-if="mailReviewTab" link :disabled="busy||syncing||mailReviewBusy" @click="mailReviewTab='other'">其他邮件</el-button>
       </template>
       <el-tooltip content="刷新收件列表"><el-button :icon="Refresh" aria-label="刷新收件列表" :disabled="!canEdit" @click="loadList" /></el-tooltip>
     </template>
@@ -296,6 +302,7 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
       <el-form-item><el-button type="primary" @click="page = 1; loadList()">查询</el-button><el-button @click="resetFilters">重置条件</el-button></el-form-item>
     </el-form><div v-if="hasContextScope || workQueueLabel" class="inline-actions" aria-label="当前收件范围" data-testid="intake-context-scope"><el-tag v-if="hasContextScope" closable @close="clearContextScope">{{ contextScopeName }}</el-tag><el-tag v-if="workQueueLabel" closable aria-label="工作台收件筛选" @close="clearWorkQueue">{{ workQueueLabel }}{{ filters.ownerId === auth.user?.id ? ' · 由我经办' : '' }}</el-tag><el-button link type="primary" @click="viewAllIntakes">查看全部收件</el-button></div></QueryFilterPanel></template>
     <template #feedback>
+      <RecruitmentMailReviewPanel v-if="canEdit&&mailReviewTab" :classification="mailReviewTab" :refresh-key="mailReviewRefresh" @close="mailReviewTab=''" @busy="mailReviewBusy=$event" @open-intake="openClassifiedIntake" />
       <el-alert v-if="!canEdit" title="简历收件仅供招聘经办办理" type="error" :closable="false" />
       <el-alert v-else-if="mailboxConfigured === false" title="招聘邮箱未配置，可手工收简历。" type="info" :closable="false">
         <ConfigurationLink setting="recruitment-mail" />

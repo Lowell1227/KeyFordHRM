@@ -1,4 +1,5 @@
 import { ConfigService } from "@nestjs/config";
+import { AlimailRecruitmentAdapter } from '../talent-pool/recruitment-alimail-adapter';
 import { SystemConfigurationsService } from "./system-configurations.service";
 import { RuntimeSettingsService } from "./runtime-settings.service";
 
@@ -49,6 +50,24 @@ function fixture() {
 }
 
 describe("administrator configuration drafts and runtime", () => {
+  it('captures a server-owned INBOX cutover only on scope change, preserves it on credential edits',async()=>{
+    const f=fixture(),probe=jest.spyOn(AlimailRecruitmentAdapter.prototype,'probe').mockResolvedValue({readOnly:true,messages:14000});
+    const checkpoint=jest.spyOn(AlimailRecruitmentAdapter.prototype,'checkpoint').mockResolvedValue('synthetic-private-checkpoint');
+    try {
+      await f.service.save('recruitment-mail',{expectedRevision:0,values:{RECRUITMENT_MAIL_NAME:'Synthetic inbox',RECRUITMENT_MAIL_PROVIDER:'alimail',RECRUITMENT_MAIL_ENABLED:true,RECRUITMENT_MAIL_ACCOUNT:'fictional@example.invalid',RECRUITMENT_MAIL_PASSWORD:'fictional-client-value',RECRUITMENT_MAIL_FOLDER:'INBOX',RECRUITMENT_MAIL_AUTHORIZED_FROM:'2000-01-01T00:00:00.000Z'}},'admin');
+      await f.service.test('recruitment-mail',{expectedRevision:1},'admin');
+      const before=Date.now();await f.service.apply('recruitment-mail',{expectedRevision:1},'admin');
+      const active=f.runtime.mailboxConfigurations()[0].values!;
+      expect(Date.parse(active.RECRUITMENT_MAIL_AUTHORIZED_FROM as string)).toBeGreaterThanOrEqual(Math.floor(before/1000)*1000);
+      expect(new Date(active.RECRUITMENT_MAIL_AUTHORIZED_FROM as string).getUTCMilliseconds()).toBe(0);
+      expect(active.__inboxStartCursor).toBe('synthetic-private-checkpoint');expect(checkpoint).toHaveBeenCalledTimes(1);
+      await f.service.save('recruitment-mail',{expectedRevision:1,values:{RECRUITMENT_MAIL_PASSWORD:'another-fictional-value'}},'admin');
+      await f.service.test('recruitment-mail',{expectedRevision:2},'admin');await f.service.apply('recruitment-mail',{expectedRevision:2},'admin');
+      const edited=f.runtime.mailboxConfigurations()[0].values!;
+      expect(edited.__inboxStartCursor).toBe(active.__inboxStartCursor);expect(edited.RECRUITMENT_MAIL_AUTHORIZED_FROM).toBe(active.RECRUITMENT_MAIL_AUTHORIZED_FROM);
+      expect(checkpoint).toHaveBeenCalledTimes(1);
+    }finally{probe.mockRestore();checkpoint.mockRestore();}
+  });
   it("encrypts saved values, omits secrets and keeps drafts out of runtime", async () => {
     const f = fixture();
     const view = await f.service.save(

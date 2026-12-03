@@ -28,7 +28,7 @@ function multipart(parts: Array<{ name: string; type: string; bytes: Buffer }>, 
 
 class FakeClient extends EventEmitter {
   mailbox = { path: config.folder, readOnly: true, exists: 1, uidNext: 2, uidValidity: 9n };
-  rows: Array<{ uid: number; internalDate?: Date; size?: number }> = [];
+  rows: Array<{ uid: number; internalDate?: Date; size?: number; envelope?: {subject:string;from:Array<{address:string;name:string}>}; bodyStructure?: unknown }> = [];
   sources = new Map<number, Buffer>();
   activeFetch = false;
   streams: Readable[] = [];
@@ -69,6 +69,33 @@ function setup(client = new FakeClient(), override: Record<string, unknown> = {}
 const cursorData = (value: string | undefined | null) => JSON.parse(Buffer.from(value!, 'base64url').toString());
 
 describe('AlimailRecruitmentAdapter (no real network)', () => {
+  it('starts INBOX strictly after its cutover UID and never downloads historical mail', async () => {
+    const client=new FakeClient().add(1,plain('Historical'));
+    client.mailbox.path='INBOX';
+    const prepared=setup(client,{folder:'INBOX',authorizedFrom:received.toISOString()});
+    const startCursor=await prepared.adapter.checkpoint();
+    expect(client.fetch).not.toHaveBeenCalled();expect(client.download).not.toHaveBeenCalled();
+    client.add(2,plain('Name: New applicant'),received);
+    const {adapter}=setup(client,{folder:'INBOX',startCursor,authorizedFrom:received.toISOString()});
+    const page=await adapter.readPage({limit:10});
+    expect(page.messages).toHaveLength(1);expect(client.download.mock.calls.map(c=>c[0])).toEqual(['2']);
+    await expect(adapter.readMessage(page.messages[0].id)).resolves.toMatchObject({messages:[{id:page.messages[0].id}]});
+    await expect(adapter.readMessage(page.messages[0].id.replace(/:2$/,':1'))).rejects.toMatchObject({code:'invalid_request'});
+    await expect(setup(client,{folder:'INBOX'}).adapter.readPage({limit:10})).rejects.toMatchObject({code:'invalid_config'});
+  });
+  it('retains only metadata for clearly unrelated inbox mail and allows explicit single-message recovery', async () => {
+    const client=new FakeClient();client.mailbox.path='INBOX';
+    const startCursor=await setup(client,{folder:'INBOX'}).adapter.checkpoint();
+    client.add(2,plain('Private non-recruitment content'));
+    client.rows[0].envelope={subject:'电子发票',from:[{address:'invoice@example.invalid',name:'发票通知'}]};
+    const {adapter}=setup(client,{folder:'INBOX',startCursor});
+    const page=await adapter.readPage({limit:10});
+    expect(page.messages[0]).toMatchObject({classification:'other',subject:'电子发票',bodyText:'',attachments:[]});
+    expect(client.download).not.toHaveBeenCalled();
+    await adapter.readMessage(page.messages[0].id);
+    expect(client.download.mock.calls.map(c=>c[0])).toEqual(['2']);
+    expect(client.mailboxOpen).toHaveBeenLastCalledWith('INBOX',{readOnly:true});
+  });
   it.each([['qq', 'imap.qq.com'], ['netease163', 'imap.163.com'], ['netease126', 'imap.126.com']])('uses the fixed %s TLS endpoint and a provider-specific read scope', async (provider, host) => {
     const { adapter, factory } = setup(undefined, { provider });
     await adapter.probe();

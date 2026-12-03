@@ -262,6 +262,28 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     mailbox.status.mockReturnValue({configured:false});const count=await db.recruitmentIntake.count();
     await post(editor,'/recruitment-intakes/mailbox/sync',{}).expect(503);expect(await db.recruitmentIntake.count()).toBe(count);expect(mailbox.readPage).not.toHaveBeenCalled();
   });
+  it('quarantines ambiguous/other metadata, corrects once and never creates a talent automatically',async()=>{
+    mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();
+    const original=mailPage(`Synthetic-triage-${randomUUID()}`);
+    const page={...original,messages:[{...original.messages[0],classification:'other',classificationReason:'Synthetic invoice classification',sender:'fictional@example.invalid',attachmentNames:['fictional.pdf'],bodyText:'',attachments:[]}]};
+    mailbox.readPage.mockResolvedValue(page);
+    const before=await db.recruitmentIntake.count(),candidates=await db.talentCandidate.count();
+    await intakes.syncMailbox({limit:10},editor);await intakes.syncMailbox({limit:10},editor);
+    expect(await db.recruitmentIntake.count()).toBe(before);
+    const reviews=await intakes.mailReviews({page:1,pageSize:20,classification:'other'} as never,editor);
+    const row=reviews.items.find(r=>r.messageId===original.messages[0].id)!;expect(row).toBeDefined();
+    expect((row as any).bodyText).toBeUndefined();
+    const select=jest.fn(()=>({id:'recruitment-mail',name:'Synthetic mailbox',stateId:'primary',readMessage:jest.fn().mockResolvedValue(original)}));
+    (mailbox as any).select=select;
+    try {
+      await expect(intakes.classifyMail(row.id,{expectedRevision:row.revision,classification:'resume'},reader)).rejects.toMatchObject({status:403});
+      const result=await intakes.classifyMail(row.id,{expectedRevision:row.revision,classification:'resume'},editor);
+      expect(result.intakeId).toBeTruthy();expect(await db.recruitmentIntake.count()).toBe(before+1);
+      await expect(intakes.classifyMail(row.id,{expectedRevision:row.revision,classification:'other'},editor)).rejects.toMatchObject({status:409});
+      expect(await db.talentCandidate.count()).toBe(candidates);
+      expect(await db.auditLog.count({where:{entityType:'recruitment_mail_review',entityId:row.id}})).toBeGreaterThan(0);
+    }finally{delete (mailbox as any).select;}
+  });
   it('keeps whole-page cursor on a failed unit, replays without duplicates and quarantines unsupported/link-only material',async()=>{
     mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();
     const id=`Synthetic-${randomUUID()}`,file=pdf(),page=mailPage(id,[{id:'one',fileName:'one.pdf',mimeType:file.mimetype,bytes:file.buffer},{id:'two',fileName:'two.pdf',mimeType:file.mimetype,bytes:file.buffer}]);page.nextCursor='synthetic-next' as never;

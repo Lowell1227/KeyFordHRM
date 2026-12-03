@@ -8,6 +8,7 @@ import type { Headers, StructuredHeader } from 'mailparser';
 import type { RecruitmentMailboxPage, RecruitmentMailMessage } from './recruitment-mail-gateway';
 import { RESUME_LIMITS } from './talent-resume-client';
 import { RecruitmentMailProvider, RECRUITMENT_MAIL_PROVIDERS } from './recruitment-mail-providers';
+import { classifyRecruitmentMail } from './recruitment-mail-classification';
 
 export interface AlimailRecruitmentConfig {
   provider?: RecruitmentMailProvider;
@@ -15,6 +16,7 @@ export interface AlimailRecruitmentConfig {
   password: string;
   folder: string;
   authorizedFrom: string;
+  startCursor?: string;
 }
 
 export type AlimailRecruitmentClient = Pick<ImapFlow, 'connect' | 'mailboxOpen' | 'fetch' | 'download' | 'close' | 'on'>;
@@ -82,20 +84,44 @@ export class AlimailRecruitmentAdapter {
     return this.withMailbox(async (_session, mailbox) => ({ readOnly: true, messages: mailbox.exists }));
   }
 
-  async readPage(input: { cursor?: string; limit: number }): Promise<RecruitmentMailboxPage> {
+  /** Called only at the approved INBOX cutover. No historical metadata/body is fetched. */
+  async checkpoint(): Promise<string> {
+    return this.withMailbox(async(_session,mailbox)=>this.encodeCursor(mailbox.uidValidity.toString(),mailbox.uidNext-1));
+  }
+
+  private encodeCursor(validity:string,after:number) {
+    return Buffer.from(JSON.stringify({version:1,scope:this.scope,validity,after} satisfies Cursor)).toString('base64url');
+  }
+
+  async readMessage(messageId:string):Promise<RecruitmentMailboxPage> {
+    const prefix=`${this.config.provider}:${this.scope}:`;
+    if(!messageId.startsWith(prefix))fail('invalid_request');
+    const parts=messageId.slice(prefix.length).split(':');
+    if(parts.length!==2||!/^\d+$/.test(parts[0])||!/^\d+$/.test(parts[1]))fail('invalid_request');
+    const uid=Number(parts[1]),start=this.config.startCursor?this.decodeCursor(this.config.startCursor):undefined;
+    if(!integer(uid)||!uid||!start||uid<=start.after||parts[0]!==start.validity)fail('invalid_request');
+    const page=await this.readPage({cursor:this.encodeCursor(parts[0],uid-1),limit:1},uid,true);
+    if(page.messages.length!==1||page.messages[0].id!==messageId)fail('invalid_response');
+    return page;
+  }
+
+  async readPage(input: { cursor?: string; limit: number }, onlyUid?:number, forceMaterial=false): Promise<RecruitmentMailboxPage> {
     if (!input || !integer(input.limit, 20) || input.limit < 1) fail('invalid_request');
-    const previous = input.cursor === undefined ? undefined : this.decodeCursor(input.cursor);
+    if(this.config.folder==='INBOX'&&!this.config.startCursor)fail('invalid_config');
+    const start=this.config.startCursor?this.decodeCursor(this.config.startCursor):undefined;
+    const previous = input.cursor === undefined ? start : this.decodeCursor(input.cursor);
+    if(start&&previous&&(previous.after<start.after||previous.validity!==start.validity))fail('invalid_cursor');
     return this.withMailbox(async (session, mailbox) => {
       const validity = mailbox.uidValidity.toString();
       const highwater = mailbox.uidNext - 1;
       if (previous && (previous.validity !== validity || previous.after > highwater)) fail('invalid_cursor');
       let after = previous?.after ?? 0;
-      const end = Math.min(after + 100, highwater);
+      const end = Math.min(onlyUid??after + 100, highwater);
       const rows: Array<FetchMessageObject & { internalDate: Date }> = [];
       const seen = new Set<number>();
       if (after < end) {
         // Finish the metadata iterator before issuing another IMAP command (ImapFlow forbids nesting).
-        for await (const row of session.client.fetch(`${after + 1}:${end}`, { uid: true, internalDate: true, size: true }, { uid: true })) {
+        for await (const row of session.client.fetch(`${after + 1}:${end}`, { uid: true, internalDate: true, size: true, ...(this.config.folder==='INBOX'?{envelope:true,bodyStructure:true}:{}) }, { uid: true })) {
           session.check();
           if (!integer(row.uid) || row.uid <= after || row.uid > end || seen.has(row.uid) || rows.length >= 100 ||
             !(row.internalDate instanceof Date) || !Number.isFinite(row.internalDate.getTime())) fail('invalid_response');
@@ -116,6 +142,13 @@ export class AlimailRecruitmentAdapter {
           id: `${this.config.provider}:${this.scope}:${validity}:${row.uid}`, receivedAt: row.internalDate.toISOString(),
           subject: '', bodyText: '', sourceChannel: null, attachments: [],
         };
+        if(this.config.folder==='INBOX') {
+          message.subject=clean(row.envelope?.subject,500);
+          message.sender=clean(row.envelope?.from?.map(from=>[from.name,from.address].filter(Boolean).join(' ')).join(', '),500);
+          message.attachmentNames=this.attachmentNames(row.bodyStructure);
+          Object.assign(message,classifyRecruitmentMail({...message,attachmentNames:message.attachmentNames}));
+          if(message.classification==='other'&&!forceMaterial){messages.push(message);after=row.uid;continue;}
+        }
         if (!integer(row.size, Number.MAX_SAFE_INTEGER) || row.size === 0) message.materialIssue = 'missing_material';
         else if (row.size >= RAW_MESSAGE) message.materialIssue = 'file_too_large';
         else {
@@ -131,18 +164,25 @@ export class AlimailRecruitmentAdapter {
             message.materialIssue = error.issue;
           }
         }
+        if(this.config.folder==='INBOX')Object.assign(message,classifyRecruitmentMail({...message,attachmentNames:message.attachmentNames?.length?message.attachmentNames:message.attachments.map(a=>a.fileName)}));
         messages.push(message);
         after = row.uid;
       }
       if (!stopped) after = end; // Empty UID holes are consumed, including an empty terminal page.
       session.check();
-      const cursor = Buffer.from(JSON.stringify({ version: 1, scope: this.scope, validity, after } satisfies Cursor)).toString('base64url');
+      const cursor = this.encodeCursor(validity,after);
       return {
         mailboxKey: `${this.config.provider}:${this.scope}`, authorizedFrom: this.config.authorizedFrom, messages,
         nextCursor: after < highwater ? cursor : null,
         ...(after === highwater ? { checkpointCursor: cursor } : {}),
       };
     });
+  }
+
+  private attachmentNames(part:FetchMessageObject['bodyStructure'],depth=0):string[] {
+    if(!part||depth>20)return [];
+    const name=part.dispositionParameters?.filename||part.parameters?.name;
+    return [...(name?[clean(name,255)]:[]),...(part.childNodes??[]).flatMap(child=>this.attachmentNames(child,depth+1))].filter(Boolean).slice(0,10);
   }
 
   private decodeCursor(value: string): Cursor {

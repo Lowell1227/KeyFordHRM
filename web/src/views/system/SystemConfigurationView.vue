@@ -76,6 +76,7 @@ const fieldGuidance: Record<string, string> = {
   RECRUITMENT_MAIL_AUTHORIZED_FROM: '选择获准开始接收简历的时间，只读取此后收到的邮件。按本机时区选择，保存时自动换算为 UTC；不会因保存或应用自动导入历史邮件。',
 };
 function fieldHelp(field: SystemConfigurationField): string {
+  if(isMailbox.value&&draft.RECRUITMENT_MAIL_FOLDER==='INBOX'&&field.key==='RECRUITMENT_MAIL_AUTHORIZED_FROM')return '首次应用收件箱时，以服务器记录的切换时刻为起点，只收后续新邮件，不回读旧邮件。原邮件不移动、不删除、不标记已读。';
   if (isMailbox.value && field.key === 'RECRUITMENT_MAIL_PASSWORD') {
     const provider = draft.RECRUITMENT_MAIL_PROVIDER;
     if (provider === 'qq') return '在 QQ 邮箱网页设置的客户端服务中开启 IMAP，并生成客户端授权码填入此处。不要填写网页登录密码。';
@@ -93,7 +94,7 @@ function useCurrentValue(key: string) {
   const field = config.value?.fields.find(item => item.key === key && item.type !== 'secret');
   if (field) { draft[key] = field.value ?? (field.type === 'boolean' ? false : ''); errors[key] = ''; }
 }
-function useInbox() { draft.RECRUITMENT_MAIL_FOLDER = 'INBOX'; errors.RECRUITMENT_MAIL_FOLDER = ''; }
+function useInbox() { if(draft.RECRUITMENT_MAIL_FOLDER==='INBOX')return;draft.RECRUITMENT_MAIL_FOLDER = 'INBOX'; draft.RECRUITMENT_MAIL_AUTHORIZED_FROM=new Date().toISOString(); errors.RECRUITMENT_MAIL_FOLDER = ''; errors.RECRUITMENT_MAIL_AUTHORIZED_FROM=''; }
 let requestVersion = 0;
 
 function clearErrors() { for (const key of Object.keys(errors)) delete errors[key]; }
@@ -241,7 +242,7 @@ onBeforeUnmount(() => { requestVersion++; });
             <el-option v-for="option in field.options" :key="option.value" :value="option.value" :label="option.label" />
           </el-select>
           <el-switch v-else-if="field.type === 'boolean'" :model-value="draft[field.key] === true" :aria-label="field.label" @update:model-value="value => { draft[field.key] = value === true; errors[field.key] = ''; }" />
-          <el-date-picker v-else-if="field.type === 'datetime'" :model-value="String(draft[field.key] ?? '')" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ" format="YYYY-MM-DD HH:mm" :aria-label="field.label" placeholder="选择读取起始时间" @update:model-value="value => { draft[field.key] = typeof value === 'string' ? value : ''; errors[field.key] = ''; }" />
+          <el-date-picker v-else-if="field.type === 'datetime'" :disabled="isMailbox&&draft.RECRUITMENT_MAIL_FOLDER==='INBOX'" :model-value="String(draft[field.key] ?? '')" type="datetime" value-format="YYYY-MM-DDTHH:mm:ssZ" format="YYYY-MM-DD HH:mm" :aria-label="field.label" placeholder="选择读取起始时间" @update:model-value="value => { draft[field.key] = typeof value === 'string' ? value : ''; errors[field.key] = ''; }" />
           <el-input v-else :model-value="String(draft[field.key] ?? '')" :type="field.type === 'secret' ? 'password' : field.type === 'textarea' ? 'textarea' : 'text'" :rows="field.type === 'textarea' ? 3 : undefined" :aria-label="field.label" :autocomplete="field.type === 'secret' ? 'new-password' : 'off'" :placeholder="field.type === 'secret' && field.configured ? '已保存，留空保留现有凭据' : ''" @update:model-value="value => { draft[field.key] = value; errors[field.key] = ''; }" />
           <p v-if="field.type === 'secret'" class="field-hint">{{ field.configured ? '凭据已保存，不回显；留空保留原值。' : '尚未保存凭据。保存后输入框清空。' }}</p>
           <p v-if="fieldHelp(field)" class="field-hint">{{ fieldHelp(field) }}</p>

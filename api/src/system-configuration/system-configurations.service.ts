@@ -184,6 +184,7 @@ export class SystemConfigurationsService {
       const values = old
         ? decryptConfiguration(this.config, def.id, old.draft)
         : this.deploymentValues(def);
+      const previousScope=isMailConfiguration(def.id)?JSON.stringify(['RECRUITMENT_MAIL_ACCOUNT','RECRUITMENT_MAIL_PROVIDER','RECRUITMENT_MAIL_FOLDER','RECRUITMENT_MAIL_AUTHORIZED_FROM'].map(key=>values[key])):null;
       if (isMailConfiguration(def.id) && !values.RECRUITMENT_MAIL_PROVIDER)
         values.RECRUITMENT_MAIL_PROVIDER = "alimail";
       for (const [key, value] of Object.entries(changes)) {
@@ -194,6 +195,7 @@ export class SystemConfigurationsService {
           continue;
         values[key] = value;
       }
+      if(previousScope!==null&&previousScope!==JSON.stringify(['RECRUITMENT_MAIL_ACCOUNT','RECRUITMENT_MAIL_PROVIDER','RECRUITMENT_MAIL_FOLDER','RECRUITMENT_MAIL_AUTHORIZED_FROM'].map(key=>values[key])))delete values.__inboxStartCursor;
       const next: StoredConfiguration = {
         revision: (old?.revision ?? 0) + 1,
         draft: encryptConfiguration(this.config, def.id, values),
@@ -327,6 +329,22 @@ export class SystemConfigurationsService {
   ): Promise<SystemConfigurationView> {
     const def = definition(id);
     this.testDto(dto, false);
+    // Capture only UIDVALIDITY/high-water, outside the DB transaction; stale drafts cannot apply it.
+    let inboxCutover:{draft:string;values:ConfigurationValues}|undefined;
+    if(isMailConfiguration(def.id)) {
+      const initial=await this.mutate(actorId,async tx=>this.read(tx,def,dto.expectedRevision));
+      if(initial?.verification==='passed') {
+        const values=decryptConfiguration(this.config,def.id,initial.draft);
+        if(values.RECRUITMENT_MAIL_ENABLED===true&&values.RECRUITMENT_MAIL_FOLDER==='INBOX'&&!values.__inboxStartCursor) {
+          if(this.config.get('HRM_PREVIEW')==='true')throw new BadRequestException('隔离预览禁止连接真实邮箱');
+          // INTERNALDATE has second precision; the UID baseline excludes old mail within that second.
+          values.RECRUITMENT_MAIL_AUTHORIZED_FROM=new Date(Math.floor(Date.now()/1000)*1000).toISOString();
+          try{values.__inboxStartCursor=await new AlimailRecruitmentAdapter(this.mailValues(values)).checkpoint();}
+          catch{throw new BadRequestException('收件箱起点记录失败，原配置未改变；请检查连接后重试');}
+          inboxCutover={draft:initial.draft,values};
+        }
+      }
+    }
     const result = await this.mutate(actorId, async (tx) => {
       const stored = await this.read(tx, def, dto.expectedRevision);
       if (
@@ -337,7 +355,8 @@ export class SystemConfigurationsService {
         throw new BadRequestException(
           "请先核验当前草稿；共享应用变更后需要重新核验",
         );
-      const values = decryptConfiguration(this.config, def.id, stored.draft);
+      if(inboxCutover&&inboxCutover.draft!==stored.draft)throw new ConflictException('配置已变化，请重新核验');
+      const values = inboxCutover?.values??decryptConfiguration(this.config, def.id, stored.draft);
       this.required(def, values);
       if (
         def.id === "ai-resume" &&
@@ -347,10 +366,11 @@ export class SystemConfigurationsService {
         throw new BadRequestException(
           "DeepSeek 当前凭据已变化，请先重新核验 AI 服务配置",
         );
+      const appliedDraft=inboxCutover?encryptConfiguration(this.config,def.id,values):stored.draft;
       await this.write(
         tx,
         def,
-        { ...stored, applied: stored.draft, appliedRevision: stored.revision },
+        { ...stored, draft:appliedDraft, applied: appliedDraft, appliedRevision: stored.revision },
         actorId,
         "configuration_applied",
         def.fields.map((field) => field.key),

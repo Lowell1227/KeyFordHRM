@@ -8,6 +8,7 @@ import { readRecruitmentMailSettings } from './recruitment-mail-settings';
 import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { RESUME_LIMITS } from './talent-resume-client';
 import { RecruitmentMailProvider } from './recruitment-mail-providers';
+import type { RecruitmentMailClassification } from './recruitment-mail-classification';
 
 export interface RecruitmentMailAttachment {
   id: string;
@@ -17,6 +18,10 @@ export interface RecruitmentMailAttachment {
 }
 
 export interface RecruitmentMailMessage {
+  classification?: RecruitmentMailClassification;
+  classificationReason?: string;
+  sender?: string;
+  attachmentNames?: string[];
   id: string;
   receivedAt: string;
   subject: string;
@@ -65,7 +70,8 @@ export class RecruitmentMailboxGateway {
       const item = { id: row.id, name: String(value?.RECRUITMENT_MAIL_NAME || '招聘邮箱'), enabled, configured: false, stateId: '', invalid: value === null };
       try {
         if (value && value.RECRUITMENT_MAIL_ACCOUNT && value.RECRUITMENT_MAIL_PASSWORD && value.RECRUITMENT_MAIL_FOLDER && value.RECRUITMENT_MAIL_AUTHORIZED_FROM) {
-          const settings = { provider: (value.RECRUITMENT_MAIL_PROVIDER || 'alimail') as RecruitmentMailProvider, account: value.RECRUITMENT_MAIL_ACCOUNT as string, password: value.RECRUITMENT_MAIL_PASSWORD as string, folder: value.RECRUITMENT_MAIL_FOLDER as string, authorizedFrom: new Date(value.RECRUITMENT_MAIL_AUTHORIZED_FROM as string).toISOString() };
+          const settings = { provider: (value.RECRUITMENT_MAIL_PROVIDER || 'alimail') as RecruitmentMailProvider, account: value.RECRUITMENT_MAIL_ACCOUNT as string, password: value.RECRUITMENT_MAIL_PASSWORD as string, folder: value.RECRUITMENT_MAIL_FOLDER as string, authorizedFrom: new Date(value.RECRUITMENT_MAIL_AUTHORIZED_FROM as string).toISOString(), ...(typeof value.__inboxStartCursor==='string'?{startCursor:value.__inboxStartCursor}:{}) };
+          if(settings.folder==='INBOX'&&!settings.startCursor)throw new Error('Inbox cutover required');
           const adapter = this.adapter(row.id, settings);
           const scope = createHash('sha256').update(JSON.stringify([...(settings.provider === 'alimail' ? [] : [settings.provider]), settings.account, settings.folder, settings.authorizedFrom])).digest('hex');
           let legacy = row.id === 'recruitment-mail' && settings.provider === 'alimail' && value.__legacyMailboxScope === scope;
@@ -90,7 +96,7 @@ export class RecruitmentMailboxGateway {
     if (this.config?.get('HRM_PREVIEW') === 'true') return entries.map(item => ({ ...item, enabled: false, configured: false, adapter: undefined }));
     return entries;
   }
-  private adapter(id: string, settings: { provider?: RecruitmentMailProvider; account: string; password: string; folder: string; authorizedFrom: string }) {
+  private adapter(id: string, settings: { provider?: RecruitmentMailProvider; account: string; password: string; folder: string; authorizedFrom: string; startCursor?: string }) {
     const fingerprint = createHash('sha256').update(JSON.stringify(settings)).digest('hex');
     const old = this.cache.get(id);
     if (old?.fingerprint === fingerprint) return old.adapter;
@@ -115,7 +121,11 @@ export class RecruitmentMailboxGateway {
     if (item?.invalid) throw new ServiceUnavailableException('招聘邮箱安全配置未就绪，请管理员检查已保存配置');
     if (!item?.enabled || !item.adapter) throw new ServiceUnavailableException('招聘邮箱未配置，请先手工上传；专用邮箱授权后再开启读取');
     const adapter = item.adapter;
-    return { id: item.id, name: item.name, stateId: item.stateId, readPage: async (input: { cursor?: string; limit: number }) => {
+    const key=(raw:string)=>item.stateId==='primary'?raw:`${item.id}|${raw}`;
+    return { id: item.id, name: item.name, stateId: item.stateId, readMessage: async (messageId:string) => {
+      try { const page=await adapter.readMessage(messageId);return {...page,mailboxKey:key(page.mailboxKey)}; }
+      catch { throw new ServiceUnavailableException('原邮件暂不可读取，请核对邮箱配置或邮件是否仍在原位置；可重试或手工收简历'); }
+    }, readPage: async (input: { cursor?: string; limit: number }) => {
       try { const page = await adapter.readPage(input); return item.stateId === 'primary' ? page : { ...page, mailboxKey: `${item.id}|${page.mailboxKey}` }; }
       catch { throw new ServiceUnavailableException('招聘邮箱读取未完成，本页未完成；请核对授权和指定文件夹后重试'); }
     } };
@@ -157,6 +167,10 @@ export function normalizeRecruitmentMailboxPage(input: RecruitmentMailboxPage): 
     const receivedAt = timestamp(message.receivedAt);
     if (receivedAt < authorizedFrom) invalidPage();
     const issues: string[] = [];
+    if(message.classification!==undefined&&!['resume','uncertain','other'].includes(message.classification))invalidPage();
+    const classificationReason=metadata(message.classificationReason,200,true),sender=metadata(message.sender,500,true);
+    if(message.attachmentNames!==undefined&&(!Array.isArray(message.attachmentNames)||message.attachmentNames.length>10))invalidPage();
+    const attachmentNames=message.attachmentNames?.map(name=>metadata(name,255));
     if (message.materialIssue !== undefined) {
       if (!['file_too_large', 'unsupported_attachment', 'missing_material'].includes(message.materialIssue)) invalidPage();
       issues.push(message.materialIssue);
@@ -181,6 +195,7 @@ export function normalizeRecruitmentMailboxPage(input: RecruitmentMailboxPage): 
     });
     return {
       id, receivedAt, subject: metadata(message.subject, 500, true), bodyText, sourceChannel, attachments, issues,
+      ...(message.classification?{classification:message.classification,classificationReason,sender,attachmentNames:attachmentNames??[]}:{}),
       postingChannel: metadata(message.postingChannel, 80, true) || undefined,
       externalPostingId: metadata(message.externalPostingId, 200, true) || undefined,
       externalPostingUrl: metadata(message.externalPostingUrl, 2000, true) || undefined,

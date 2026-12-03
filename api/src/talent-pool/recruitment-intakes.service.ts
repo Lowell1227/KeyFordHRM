@@ -13,6 +13,7 @@ import { assertRecruitmentEditor } from './talent-recruitment-policy';
 import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { RecruitmentMailboxGateway, normalizeRecruitmentMailboxPage, recruitmentMailUnits } from './recruitment-mail-gateway';
+import { ClassifyRecruitmentMailDto, RecruitmentMailReviewQueryDto } from './recruitment-intakes.dto';
 import { lockRecruitmentSources, recruitmentSourceTx, sourceFingerprint, sourceOwner } from './recruitment-postings.service';
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
 import type { RecruitmentIntakeView, RecruitmentMailboxSyncView } from './recruitment-intakes.types';
@@ -433,14 +434,28 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       if(old.leaseToken&&old.leaseUntil&&old.leaseUntil.getTime()>Date.now())throw new ConflictException('已有邮箱同步正在进行，请稍后查看或重试');
       await tx.recruitmentMailboxState.update({where:{id:stateId},data:{leaseToken:token,leaseUntil:new Date(Date.now()+LEASE_MS)}});return old;
     },recruitmentSourceTx);
-    let synced=0,skipped=0,failed=0,hasMore=false;
+    let synced=0,skipped=0,failed=0,hasMore=false,pendingConfirmation=0,ignored=0;
     try {
       const page=normalizeRecruitmentMailboxPage(await selected.readPage({...(before.cursor?{cursor:before.cursor}:{}),limit}));
       if(page.messages.length>limit||page.nextCursor!==null&&page.nextCursor===before.cursor)throw new ServiceUnavailableException('邮箱分页返回无效，本页未完成');
       if(before.mailboxKey&&(before.mailboxKey!==page.mailboxKey||before.authorizedFrom?.toISOString()!==page.authorizedFrom))throw new ConflictException('邮箱或授权范围已变化，须由受控接入流程核对同步位置');
       hasMore=page.nextCursor!==null;
       await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{mailboxKey:page.mailboxKey,authorizedFrom:new Date(page.authorizedFrom)}});},recruitmentSourceTx);
-      for(const message of page.messages)for(const unit of recruitmentMailUnits(message)) {
+      for(const message of page.messages) {
+        if(message.classification&&message.classification!=='resume') {
+          try {
+            const created=await this.db.$transaction(async tx=>{
+              await this.lease(tx,user,token,stateId);
+              const old=await tx.recruitmentMailReview.findUnique({where:{mailboxKey_messageId:{mailboxKey:page.mailboxKey,messageId:message.id}}});
+              if(old)return false;
+              await tx.recruitmentMailReview.create({data:{mailboxId:selected.id,mailboxKey:page.mailboxKey,messageId:message.id,authorizedFrom:new Date(page.authorizedFrom),receivedAt:new Date(message.receivedAt),subject:message.subject,sender:message.sender??'',attachmentNames:message.attachmentNames??[],classification:message.classification!,classificationReason:message.classificationReason??'待人工核对'}});
+              return true;
+            },recruitmentSourceTx);
+            if(!created)skipped++;else if(message.classification==='other')ignored++;else pendingConfirmation++;
+          }catch{failed++;}
+          continue;
+        }
+        for(const unit of recruitmentMailUnits(message)) {
         let stored:StoredFileMeta|undefined,used=false;
         try {
           const prior=await this.db.recruitmentIntake.findUnique({where:{mailboxKey_messageId_sourcePartId:{mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId}},select:{id:true}});
@@ -476,12 +491,66 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         }catch{used=false;failed++;}
         finally{if(stored&&!used)await this.discardIfUnbound(stored.objectKey);}
       }
+      }
       if(!failed)await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{cursor:page.nextCursor??page.checkpointCursor??null,lastSyncedAt:new Date(),leaseToken:null,leaseUntil:null}});},recruitmentSourceTx);
     }finally{
       await this.db.recruitmentMailboxState.updateMany({where:{id:stateId,leaseToken:token},data:{leaseToken:null,leaseUntil:null}});
     }
     const state=await this.db.recruitmentMailboxState.findUnique({where:{id:stateId}});
-    return {configured:true,synced,skipped,failed,complete:failed===0,hasMore,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
+    return {configured:true,synced,skipped,failed,pendingConfirmation,ignored,complete:failed===0,hasMore,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
+  }
+  async mailReviews(query:RecruitmentMailReviewQueryDto,user:AuthUser) {
+    await assertRecruitmentEditor(this.db,user);
+    const where={classification:query.classification??'uncertain',...(query.mailboxId?{mailboxId:query.mailboxId}:{})};
+    const [rows,total]=await this.db.$transaction([this.db.recruitmentMailReview.findMany({where,orderBy:[{receivedAt:'desc'},{id:'asc'}],skip:(query.page-1)*query.pageSize,take:query.pageSize}),this.db.recruitmentMailReview.count({where})]);
+    return {items:rows.map(row=>({...row,mailboxKey:undefined,authorizedFrom:undefined,classifiedById:undefined,receivedAt:row.receivedAt.toISOString(),createdAt:row.createdAt.toISOString(),updatedAt:row.updatedAt.toISOString(),mailboxName:typeof this.mailbox.sourceForKey==='function'?this.mailbox.sourceForKey(row.mailboxKey).mailboxName:null})),total,page:query.page,pageSize:query.pageSize};
+  }
+  async classifyMail(id:string,input:ClassifyRecruitmentMailDto,user:AuthUser) {
+    await assertRecruitmentEditor(this.db,user);
+    const old=await this.db.recruitmentMailReview.findUnique({where:{id}});
+    if(!old)throw new NotFoundException('邮件分类记录不存在');
+    const previousIntake=()=>this.db.recruitmentIntake.findFirst({where:{mailboxKey:old.mailboxKey,messageId:old.messageId},select:{id:true},orderBy:{sourcePartId:'asc'}});
+    if(old.classification==='resume'&&input.classification==='resume')return {intakeId:(await previousIntake())?.id??null};
+    if(old.revision!==input.expectedRevision||old.classification==='resume')throw new ConflictException('邮件分类已更新，请刷新后核对');
+    if(input.classification==='other') {
+      await this.db.$transaction(async tx=>{
+        await this.lock(tx,user);
+        const changed=await tx.recruitmentMailReview.updateMany({where:{id,revision:input.expectedRevision,classification:{not:'resume'}},data:{classification:'other',classificationReason:'经办人已忽略，可在其他邮件中纠正',classifiedById:user.id,revision:{increment:1},updatedAt:new Date()}});
+        if(changed.count!==1)throw new ConflictException('邮件分类已更新，请刷新后核对');
+        await tx.auditLog.create({data:{userId:user.id,action:'recruitment_mail_classified',entityType:'recruitment_mail_review',entityId:id,newValue:{classification:'other',previous:old.classification}}});
+      },recruitmentSourceTx);
+      return {intakeId:null};
+    }
+    const selected=this.mailbox.select(old.mailboxId);
+    const page=normalizeRecruitmentMailboxPage(await selected.readMessage(old.messageId));
+    if(page.mailboxKey!==old.mailboxKey||page.authorizedFrom!==old.authorizedFrom.toISOString()||page.messages.length!==1||page.messages[0].id!==old.messageId)throw new ConflictException('邮箱读取范围已变化，请核对原邮箱配置；可手工收简历');
+    const message=page.messages[0],prepared:Array<{unit:ReturnType<typeof recruitmentMailUnits>[number];stored?:StoredFileMeta}>=[];
+    try {
+      for(const unit of recruitmentMailUnits(message)) {
+        const item:{unit:typeof unit;stored?:StoredFileMeta}={unit};prepared.push(item);
+        if(unit.attachment&&!unit.issue) {
+          const file=this.multer(unit.attachment);
+          try{await validateResumeFile(file);}catch{unit.issue='unsupported_attachment';unit.state='needs_material';}
+          if(!unit.issue)item.stored=await this.storage.uploadIntakeFile(file);
+        }
+      }
+      return await this.db.$transaction(async tx=>{
+        await this.lock(tx,user);
+        const current=await tx.recruitmentMailReview.findUnique({where:{id}});
+        if(!current||current.revision!==input.expectedRevision||current.classification==='resume')throw new ConflictException('邮件分类已更新，请刷新后核对');
+        let intakeId:string|null=null;
+        for(const {unit,stored} of prepared) {
+          const prior=await tx.recruitmentIntake.findUnique({where:{mailboxKey_messageId_sourcePartId:{mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId}}});
+          if(prior){intakeId??=prior.id;continue;}
+          const row=await tx.recruitmentIntake.create({data:{transport:'email',state:unit.issue?'needs_material':unit.state,createdById:user.id,ownerId:user.id,mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId,receivedAt:new Date(message.receivedAt),subject:message.subject,bodyText:unit.bodyText,sourceChannel:message.sourceChannel,issues:[...message.issues,...(unit.issue?[unit.issue]:[]),'posting_unverified',...(!message.sourceChannel?['source_unverified']:[])]}});
+          if(stored&&unit.attachment)await this.storeFile(tx,row.id,stored,createHash('sha256').update(unit.attachment.bytes).update(unit.attachment.fileName).digest('hex'),user);
+          await this.event(tx,row,user,'receive_mail_intake',null,{mailbox:{id:selected.id,name:selected.name},classification:'manual_resume'});intakeId??=row.id;
+        }
+        await tx.recruitmentMailReview.update({where:{id},data:{classification:'resume',classificationReason:'经办人确认为简历，进入收件核对',classifiedById:user.id,revision:{increment:1},updatedAt:new Date()}});
+        await tx.auditLog.create({data:{userId:user.id,action:'recruitment_mail_classified',entityType:'recruitment_mail_review',entityId:id,newValue:{classification:'resume',previous:old.classification}}});
+        return {intakeId};
+      },recruitmentSourceTx);
+    }finally{for(const item of prepared)if(item.stored)await this.discardIfUnbound(item.stored.objectKey);}
   }
   private async lease(tx:Prisma.TransactionClient,user:AuthUser,token:string,stateId='primary') {
     await this.lock(tx,user);

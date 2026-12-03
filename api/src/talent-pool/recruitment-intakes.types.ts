@@ -30,6 +30,7 @@ export interface RecruitmentIntakeView {
   createdAt: string; updatedAt: string; events?: RecruitmentSourceEventView[];
 }
 export interface RecruitmentMailboxSyncView {
+  pendingConfirmation?: number; ignored?: number;
   configured: boolean; synced: number; skipped: number; failed: number; complete: boolean;
   hasMore: boolean; lastSyncedAt: string | null;
 }
