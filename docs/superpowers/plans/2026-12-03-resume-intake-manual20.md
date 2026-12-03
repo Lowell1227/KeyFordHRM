@@ -1,6 +1,6 @@
 # Resume Intake Manual Attachment Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 简历接收简化入口，批量10MiB/人工20MiB并打通原邮件单部件提取、保存、预览、入库，验证后直接上线。
 **Architecture:** 原收件/容量/审计事务，IMAP只读单邮件目录和选定部件；共享附件上限与批量上限分开。旧规则默认关闭。
@@ -20,18 +20,18 @@
 ### Task 1: Server manual20 and source-bound extraction
 **Files:** talent-file-limits.ts; recruitment-alimail-adapter.ts/gateway.ts; recruitment-intakes controller/dto/service; talent-resume client/service; storage quota/service; new migration; API specs.
 **Interfaces:** adapter.listAttachments(messageId,receivedAt),readAttachment(messageId,receivedAt,partId); selected gateway same methods; service.mailAttachments(id,user),extractAttachment(id,{expectedRevision,partId},user); GET:id/mail-attachments,POST:id/extract; existing upload gains internal provenance only.
-- [ ] RED: 13MiB manual accepted/21 rejected; bulk13 still rejected; exact UID/date/part and decoded-stream bounds; cross-source/version/permission; duplicate and retained candidate file.
-- [ ] Implement shared20MiB manual and separate10MiB mail limits; migrate private-file check; bounded IMAP PEEK part and reuse upload/event transaction with current source guards.
-- [ ] Focused GREEN and API build; record boundaries.
+- [x] RED: 13MiB manual accepted/21 rejected; bulk13 still rejected; exact UID/date/part and decoded-stream bounds; cross-source/version/permission; duplicate and retained candidate file.
+- [x] Implement shared20MiB manual and separate10MiB mail limits; migrate private-file check; bounded IMAP PEEK part and reuse upload/event transaction with current source guards.
+- [x] Focused GREEN and API build; record boundaries.
 
 ### Task 2: Quiet UI and terminology
 **Files:** recruitment route/menu labels; RecruitmentIntakesView/composable/API/types; small inline extraction panel; shared talent upload limits/copy; Node/Playwright.
-- [ ] RED: 添加简历/收取邮件 only primary actions; 登记待收 in更多; 待确认邮件 as tab; extraction list/no implicit writes/20MiB/role and context switching.
-- [ ] Implement same routes and state flow, preserve uncertain-upload recovery and drafts; large-file labels across intake/talent.
-- [ ] Node/type-build, PC1440/tablet1024/mobile390 mock and real owned backend upload/extract/preview/confirm.
+- [x] RED: 添加简历/收取邮件 only primary actions; 登记待收 in更多; 待确认邮件 as tab; extraction list/no implicit writes/20MiB/role and context switching.
+- [x] Implement same routes and state flow, preserve uncertain-upload recovery and drafts; large-file labels across intake/talent.
+- [x] Node/type-build, PC1440/tablet1024/mobile390 mock and real owned backend upload/extract/preview/confirm.
 
 ### Task 3: Strict validation, review and release
-- [ ] Final whole API and builds; one fresh independent whole-change review, Important fixes RED→GREEN.
-- [ ] Fix target commit, inspect main/worktrees; merge only task branch, push main/hash proof; keep original generated WIP separate.
-- [ ] Snapshot live protected data and configs; fresh backup/readable+isolated restore/migrations/protection checks; preserve rollback images. Build final API/Web once, publish only affected services.
-- [ ] Public health JSON/resources/migrations and real-role read-only smoke; protected-data equality, no mailbox/model/business writes; record implemented/committed/deployed and business pending separately.
+- [x] Final whole API and builds; one fresh independent whole-change review, Important fixes RED→GREEN.
+- [x] Fix target commit, inspect main/worktrees; merge only task branch, push main/hash proof; keep original generated WIP separate.
+- [x] Snapshot live protected data and configs; fresh backup/readable+isolated restore/migrations/protection checks; preserve rollback images. Build final API/Web once, publish only affected services.
+- [x] Public health JSON/resources/migrations and real-role read-only smoke; protected-data equality, no mailbox/model/business writes; record implemented/committed/deployed and business pending separately.
