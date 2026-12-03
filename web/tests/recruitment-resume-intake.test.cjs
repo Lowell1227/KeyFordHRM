@@ -53,6 +53,16 @@ test('resume suggestions never overwrite manual fields without selecting that ex
   assert.equal(draft.phone, '');
 });
 
+test('identified intake fields fill blanks, retaining manual values, zero experience and salary yuan', () => {
+  const { fillEmptyIntakeSuggestions } = load('views/recruitment/intake-presentation.ts');
+  const draft = { name: 'Manual', phone: '', yearsOfExperience: 0, expectSalaryMinYuan: 18000 };
+  assert.deepEqual(fillEmptyIntakeSuggestions(draft, { name: 'Parsed', phone: '19900000081', yearsOfExperience: 3, expectSalaryMin: 20, expectSalaryMax: 25, userId: 'not-a-field' }),
+    { ...draft, phone: '19900000081', expectSalaryMaxYuan: 25000 });
+  assert.equal(draft.phone, '');
+  assert.deepEqual(fillEmptyIntakeSuggestions({ birthYear: 1990 }, { birthYear: 2000, birthMonth: 2 }), { birthYear: 1990 });
+  assert.deepEqual(fillEmptyIntakeSuggestions({ birthMonth: 3 }, { birthYear: 1990, birthMonth: 8 }), { birthMonth: 3 });
+});
+
 test('external posting links permit HTTPS only without credentials and never infer identity from a name', () => {
   const { safePostingUrl } = load('views/recruitment/intake-presentation.ts');
   assert.equal(safePostingUrl('https://jobs.example.test/fictional-job?id=1'), 'https://jobs.example.test/fictional-job?id=1');
@@ -450,6 +460,19 @@ test('parse suggestions never replace manual content automatically and editors c
   const f = workflow(t); await f.state.open('intake-a'); await f.state.parse();
   assert.equal(f.state.draft.value.name, 'Fictional applicant'); assert.equal(f.state.current.value.parseStatus, 'succeeded');
   f.canEdit.value = false; await flush(); await f.state.save(); await f.state.confirm('candidate_only'); assert.equal(f.calls.length, 0); assert.equal(f.state.current.value, null);
+});
+
+test('successful parse recovered after a lost response fills blanks once and keeps later manual clearing', async t => {
+  let server = intake({ candidateDraft: { name: null, phone: null } });
+  const f = workflow(t, { api: { detail: async () => structuredClone(server), parse: async () => {
+    server = { ...server, revision: server.revision + 2, parseStatus: 'succeeded', parseResult: { fields: { name: 'Parsed recovery', phone: '19900000081' }, reviewItems: [] } };
+    throw new Error('lost parse response');
+  }, update: async (_id, fields) => { server = { ...server, ...fields, revision: server.revision + 1 }; return structuredClone(server); } } });
+  await f.state.open('intake-a'); await f.state.parse(); assert.equal(f.state.unknown.value, true);
+  await f.state.reconfirm(); await flush();
+  assert.equal(f.state.draft.value.name, 'Parsed recovery'); assert.equal(f.state.draft.value.phone, '19900000081');
+  f.state.draft.value.name = ''; await f.state.save(); await flush(); assert.equal(f.state.draft.value.name, '');
+  await f.state.parse(); await f.state.reconfirm(); await flush(); assert.equal(f.state.draft.value.name, 'Parsed recovery');
 });
 
 for (const status of [403, 404]) test(`failed ${status} source refresh cannot authorize reconfirmation with the old object`, async t => {

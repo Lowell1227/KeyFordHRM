@@ -12,7 +12,7 @@ for(const width of [1440,390])test(`unparsed mail is recognizable and demand mat
   await route.fulfill({json:{code:0,data}});
  });
  await page.goto('/recruitment/intakes');await expect(page.getByText('虚构设计师应聘邮件',{exact:true}).filter({visible:true})).toBeVisible();await page.getByRole('button',{name:'核对入库',exact:true}).filter({visible:true}).click();
- const drawer=page.getByRole('dialog',{name:'简历收件详情',exact:true});await drawer.getByText('同时建立应聘',{exact:true}).click();await expect(drawer.getByRole('radio',{name:'同时建立应聘',exact:true})).toBeChecked();
+ const drawer=page.getByRole('dialog',{name:'简历收件详情',exact:true});if(width===390)await drawer.getByRole('button',{name:'去核对',exact:true}).click();await drawer.getByText('同时建立应聘',{exact:true}).click();await expect(drawer.getByRole('radio',{name:'同时建立应聘',exact:true})).toBeChecked();
  const choice=drawer.getByRole('combobox',{name:'内部招聘需求',exact:true});await expect(choice).toBeVisible();await choice.click();await page.getByRole('option').filter({hasText:'设计师'}).click();
  await expect(drawer.getByRole('region',{name:'本次应聘',exact:true}).getByText('虚构设计部',{exact:true})).toBeVisible();await expect(drawer.getByRole('button',{name:'入库并建立应聘',exact:true})).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);

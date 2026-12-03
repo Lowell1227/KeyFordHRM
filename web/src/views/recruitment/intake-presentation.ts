@@ -30,6 +30,16 @@ export function applyIntakeSuggestions(draft: TalentCandidateInput, fields: Reco
   }
   return result;
 }
+export function fillEmptyIntakeSuggestions(draft: TalentCandidateInput, fields: Record<string, unknown>): TalentCandidateInput {
+  const empty = (value: unknown) => value == null || typeof value === 'string' && !value.trim();
+  const selected = Object.keys(fields).filter(field => {
+    const key = field === 'expectSalaryMin' || field === 'expectSalaryMax' ? `${field}Yuan` : field;
+    if (field === 'birthYear' && empty(draft.birthYear) && !empty(draft.birthMonth)) return false;
+    if (field === 'birthMonth' && !empty(draft.birthYear) && fields.birthYear !== draft.birthYear) return false;
+    return empty(draft[key as keyof TalentCandidateInput]);
+  });
+  return applyIntakeSuggestions(draft, fields, selected);
+}
 export function validateIntakeDraft(value: TalentCandidateInput, required = false): Record<string, string> {
   const errors: Record<string, string> = {};
   const limits: Partial<Record<keyof TalentCandidateInput, number>> = { name: 50, email: 100, currentCompany: 150, currentPosition: 100, education: 100, school: 200, major: 150, expectCity: 100, appliedPosition: 100, note: 500 };

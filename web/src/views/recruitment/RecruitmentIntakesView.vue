@@ -4,13 +4,14 @@ import RecruitmentMailReviewPanel from './components/RecruitmentMailReviewPanel.
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
-import { Plus, Refresh, Upload, Download } from '@element-plus/icons-vue';
+import { Plus, Refresh, Upload } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import QueryFilterPanel from '@/components/common/QueryFilterPanel.vue';
 import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import RecruitmentIntakeDraftForm from './components/RecruitmentIntakeDraftForm.vue';
+import RecruitmentIntakeResume from './components/RecruitmentIntakeResume.vue';
 import { usePagination } from '@/composables/usePagination';
 import { useAuthStore } from '@/stores/auth.store';
 import { useTalentPermissions } from '@/views/talent/useTalentPermissions';
@@ -103,7 +104,10 @@ const existingSourceLabel = computed(() => selectedExistingApplication.value?.so
 const matchingApplications = computed(() => existingApplications.value.filter(row => row.deptId === application.deptId && row.positionName === application.positionName));
 const terminal = computed(() => !!current.value && (!editable.value || current.value.state === 'completed' || current.value.state === 'closed'));
 const suggestions = computed(() => Object.entries(current.value?.parseResult?.fields || {}).filter(([field]) => Object.prototype.hasOwnProperty.call(INTAKE_FIELD_LABELS, field)));
-const uploadedFileId = ref(''), fileBusy = ref(false), fileError = ref('');
+const uploadedFileId = ref('');
+const detailMode = ref<'resume' | 'review'>('review');
+const hasMaterialPane = computed(() => !!current.value || form.state !== 'awaiting_resume');
+const materialIssues = computed(() => [...new Set(current.value?.issues || [])].filter(issue => !['source_unverified', 'posting_unverified'].includes(issue)));
 const awaitingRows = ref<RecruitmentIntake[]>([]), awaitingId = ref(''), awaitingError = ref(''), associating = ref(false);
 const closing = ref(false);
 const unverifiedPosting = computed(() => postings.value.some(row => row.id === form.postingId && !row.verifiedIdentity));
@@ -209,7 +213,7 @@ async function start(state: 'awaiting_resume' | 'pending_review') {
     }
     destination.value = demand ? 'candidate_application' : 'candidate_only';
     receiptSettings.value = state === 'awaiting_resume' ? ['settings'] : [];
-    review.start(state, context); uploadedFileId.value = ''; closing.value = false; awaitingId.value = '';
+    review.start(state, context); detailMode.value = 'review'; uploadedFileId.value = ''; closing.value = false; awaitingId.value = '';
   } catch {
     if (token === selectionEpoch) contextError.value = '无法读取关联岗位，请重试收简历。';
   } finally { starting.value = false; }
@@ -218,7 +222,7 @@ async function open(id: string) {
   if (unknown.value) { opened.value = true; return; }
   if (!await leave.prepareToLeave()) return;
   ++selectionEpoch;
-  closing.value = false; awaitingId.value = ''; uploadedFileId.value = ''; await review.open(id);
+  closing.value = false; awaitingId.value = ''; uploadedFileId.value = ''; await review.open(id); detailMode.value = current.value ? 'resume' : 'review';
   destination.value = current.value?.demandId || current.value?.applicationDraft?.deptId ? 'candidate_application' : 'candidate_only';
   receiptSettings.value = current.value?.state === 'awaiting_resume' ? ['settings'] : [];
 }
@@ -230,14 +234,6 @@ async function closeDrawer(done?: () => void) {
 async function selectedFile(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = '';
   if (file) await review.upload(file);
-}
-async function download(fileId: string, fileName: string) {
-  const id = current.value?.id; if (!canEdit.value || !id || fileBusy.value) return;
-  fileBusy.value = true; fileError.value = '';
-  try { const blob = await recruitmentIntakesApi.file(id, fileId); if (!canEdit.value || current.value?.id !== id) return;
-    const url = URL.createObjectURL(blob), link = document.createElement('a'); link.href = url; link.download = fileName; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-  } catch (cause) { if (canEdit.value) fileError.value = intakeError(cause); }
-  finally { fileBusy.value = false; }
 }
 async function findAwaiting(keyword = '') {
   const token = ++awaitingQuery, context = selectionEpoch;
@@ -278,6 +274,7 @@ watch([() => route.query.intakeId, canEdit, () => auth.user?.id], ([id, allowed]
   if (allowed && typeof id === 'string' && id && current.value?.id !== id) void open(id);
 }, { immediate: true });
 watch(opened, value => { if (!value) ++selectionEpoch; });
+watch(fieldErrors, value => { if (Object.keys(value).length) detailMode.value = 'review'; });
 onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
 </script>
 
@@ -327,28 +324,40 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
       <el-alert v-if="result" :title="result" type="success" :closable="false" />
       <div v-if="blocked" class="inline-actions"><el-button :disabled="busy || detailLoading" @click="review.refresh">刷新记录</el-button><el-button v-if="review.canReconfirmVersion.value" :disabled="busy || detailLoading" @click="review.reconfirm">{{ review.reconfirmLabel.value }}</el-button></div>
       <el-alert v-if="referenceError" :title="referenceError" type="error" :closable="false"><el-button link @click="references()">重试目录</el-button></el-alert>
-      <el-alert v-if="editable && unverifiedPosting && !form.demandId" title="职位归属待核对，请在收件设置中选择招聘需求。" type="info" :closable="false" />
-      <template v-if="current"><dl><dt>当前状态</dt><dd>{{ INTAKE_STATE_LABELS[current.state] }}</dd><dt>收件方式</dt><dd>{{ current.transport === 'email' ? '邮件' : '手工' }}</dd><dt>收到时间</dt><dd>{{ formatDate(current.mail?.receivedAt || current.createdAt) }}</dd></dl>
-        <p v-if="current.transport === 'email'">来源邮箱：{{ current.mail?.mailboxName || '历史邮箱待核实' }}</p>
-        <el-alert v-for="issue in current.issues" :key="issue" :title="intakeIssueLabel(issue)" type="warning" :closable="false" />
-        <el-collapse v-if="current.mail || current.sourceNotes || current.associatedFromIds?.length"><el-collapse-item title="原始来源与关联记录" name="source"><p v-if="current.mail"><strong>{{ current.mail.subject || '无邮件主题' }}</strong></p><p v-if="current.mail" class="source-text">{{ current.mail.bodyText || '无可用正文' }}</p><p class="source-text">{{ current.sourceNotes }}</p><el-button v-for="id in current.associatedFromIds" :key="id" link type="primary" @click="open(id)">查看关联收件 {{ id }}</el-button><el-button v-if="current.associatedToId" link type="primary" @click="open(current.associatedToId)">查看原待收简历</el-button></el-collapse-item></el-collapse>
-      </template>
+      <header v-if="current" class="intake-summary" role="region" aria-label="收件摘要"><div><strong>{{ draft.name || current.mail?.subject || '待核对简历' }}</strong><p>{{ current.mail?.mailboxName || (current.transport === 'email' ? '邮件收件' : '手工收件') }} · {{ formatDate(current.mail?.receivedAt || current.createdAt) }}</p></div><el-tag effect="plain">{{ INTAKE_STATE_LABELS[current.state] }}</el-tag></header>
+      <el-alert v-for="issue in materialIssues" :key="issue" :title="intakeIssueLabel(issue)" type="warning" :closable="false" />
       <section v-if="terminal && current" aria-label="收件办理结果" data-testid="intake-terminal-result"><h3>{{ current.state === 'completed' ? '已完成入库' : current.associatedToId ? '已关联原收件' : '收件已关闭' }}</h3><dl><dt>候选人</dt><dd>{{ current.candidateDraft?.name || '姓名待核对' }}</dd><dt>岗位</dt><dd>{{ current.positionName || '未指定' }}</dd><dt>负责人</dt><dd>{{ current.ownerName || '未指定' }}</dd><template v-if="current.closeReason"><dt>关闭原因</dt><dd>{{ current.closeReason }}</dd></template></dl><el-button v-if="current.associatedToId" type="primary" @click="open(current.associatedToId)">查看原待收简历</el-button></section>
-      <section v-if="current || form.state !== 'awaiting_resume'" aria-label="原简历资料"><h3>简历附件</h3><ul class="files"><li v-for="file in current?.files || []" :key="file.id"><span>{{ file.fileName }}</span><el-button :icon="Download" link :disabled="fileBusy || !canEdit" @click="download(file.id, file.fileName)">下载</el-button></li></ul><el-alert v-if="fileError" :title="fileError" type="error" :closable="false" />
-        <label v-if="editable" class="file-control"><span>{{ current?.files.length ? '补传简历' : '上传简历' }}</span><input type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" :disabled="busy || blocked || unknown || current?.parseStatus === 'processing'" aria-label="上传简历" @change="selectedFile" /></label>
-        <template v-if="current"><div v-if="editable" class="inline-actions"><span>{{ INTAKE_PARSE_LABELS[current.parseStatus] || current.parseStatus }}</span><el-select :fit-input-width="true" v-if="current.files.length > 1" v-model="uploadedFileId" clearable aria-label="选择解析附件"><el-option v-for="file in current.files" :key="file.id" :value="file.id" :label="file.fileName" /></el-select><el-button :disabled="busy || blocked || unknown || current.parseStatus === 'processing' || (!current.files.length && !current.mail?.bodyText && !current.associatedFromIds.length)" @click="review.parse(uploadedFileId || undefined)">{{ current.parseStatus === 'failed' ? '重试解析' : '解析简历' }}</el-button><el-button v-if="current.parseStatus === 'processing'" link @click="review.refresh">刷新解析状态</el-button></div>
+      <nav v-if="editable && hasMaterialPane" class="intake-detail-tabs" aria-label="收件办理步骤"><el-button :type="detailMode === 'resume' ? 'primary' : 'default'" plain @click="detailMode = 'resume'">简历</el-button><el-button :type="detailMode === 'review' ? 'primary' : 'default'" plain @click="detailMode = 'review'">核对</el-button></nav>
+      <div class="intake-layout" :class="{ 'is-single': !hasMaterialPane || !editable }">
+      <section v-if="hasMaterialPane" class="intake-source" :class="{ 'is-active': detailMode === 'resume' || !editable }" aria-label="原简历资料"><h3>简历资料</h3>
+        <RecruitmentIntakeResume v-if="current && opened && canEdit" :key="auth.user?.id + ':' + current.id" :intake-id="current.id" :files="current.files" :body-text="current.mail?.bodyText" :active="opened && canEdit" @select="uploadedFileId = $event" />
+        <p v-else class="muted">上传简历后可直接查看。</p>
+        <label v-if="editable" class="file-control el-button el-button--default"><span>{{ current?.files.length ? '补传简历' : '上传简历' }}</span><input type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png" :disabled="busy || blocked || unknown || current?.parseStatus === 'processing'" aria-label="上传简历" @change="selectedFile" /></label>
+        <template v-if="current"><div v-if="editable" class="inline-actions"><span>{{ INTAKE_PARSE_LABELS[current.parseStatus] || current.parseStatus }}</span><el-button :disabled="busy || blocked || unknown || current.parseStatus === 'processing' || (!current.files.length && !current.mail?.bodyText && !current.associatedFromIds.length)" @click="review.parse(uploadedFileId === 'body' ? undefined : uploadedFileId || undefined)">{{ current.parseStatus === 'failed' ? '重试解析' : uploadedFileId === 'body' && current.files.length ? '解析首份附件' : '解析简历' }}</el-button><el-button v-if="current.parseStatus === 'processing'" link @click="review.refresh">刷新解析状态</el-button></div>
+        <p v-if="current.parseStatus === 'succeeded'" class="muted">已识别 {{ suggestions.length }} 项，空白信息已填入，请核对。</p>
         <el-alert v-if="resumeConfigurationMissing" title="简历解析未启用或凭据未就绪" type="info" :closable="false"><ConfigurationLink setting="ai-resume" /></el-alert>
         <el-alert v-if="current.parseMessage" :title="current.parseMessage" type="warning" :closable="false" />
         <el-collapse v-if="!terminal && suggestions.length"><el-collapse-item title="解析建议（逐项核对）" name="suggestions"><el-checkbox-group v-model="chosenSuggestions" :disabled="busy || unknown || blocked"><label v-for="[field, value] in suggestions" :key="field" class="suggestion"><el-checkbox :value="field">{{ INTAKE_FIELD_LABELS[field] }}</el-checkbox><span>{{ value }}</span></label></el-checkbox-group><p v-for="(item, index) in current.parseResult?.reviewItems" :key="index" class="muted">{{ INTAKE_FIELD_LABELS[item.field] || item.field }}：{{ item.reason }}</p><el-button :disabled="!chosenSuggestions.length || unknown || blocked" @click="review.applySuggestions">采用选中的建议</el-button></el-collapse-item></el-collapse></template>
       </section>
+      <div class="intake-review" :class="{ 'is-active': detailMode === 'review' || !editable }">
       <section v-if="editable" aria-label="候选人资料核对" :aria-busy="review.checkingPhone.value"><h3>核对资料</h3><RecruitmentIntakeDraftForm v-model="draft" :disabled="busy || unknown || blocked || reuseExisting" :errors="fieldErrors" @check-phone="review.checkPhone" />
         <el-alert v-if="review.phoneCheckError.value" :title="review.phoneCheckError.value" type="error" :closable="false"><el-button link type="primary" :disabled="busy || blocked || unknown" @click="review.checkPhone">重新核对</el-button></el-alert>
         <el-alert v-if="phone?.exists" title="该手机号已有档案" type="warning" :closable="false"><p>{{ phone.candidate?.name }} · {{ phone.candidate?.statusLabel }}</p><el-checkbox v-model="reuseExisting" :disabled="busy || terminal || unknown">已核实为同一人，复用原档案</el-checkbox><el-button v-if="existingTarget" link type="primary" @click="router.push(existingTarget)">查看已有档案及应聘</el-button></el-alert>
-        <el-form label-position="top" :disabled="busy || unknown || blocked" @submit.prevent><el-form-item label="实际来源" :error="fieldErrors.sourceChannel"><el-select :fit-input-width="true" v-model="form.sourceChannel" clearable aria-label="实际来源"><el-option v-for="source in TALENT_SOURCE_CHANNELS" :key="source" :value="source" :label="TALENT_SOURCE_LABELS[source]" /></el-select></el-form-item></el-form>
+        <el-form label-position="top" :disabled="busy || unknown || blocked" @submit.prevent><el-form-item label="实际来源" required :error="fieldErrors.sourceChannel"><el-select :fit-input-width="true" v-model="form.sourceChannel" clearable aria-label="实际来源"><el-option v-for="source in TALENT_SOURCE_CHANNELS" :key="source" :value="source" :label="TALENT_SOURCE_LABELS[source]" /></el-select></el-form-item></el-form>
         <el-skeleton v-if="existingLoading" :rows="2" animated /><el-alert v-if="existingError" :title="existingError" type="error" :closable="false"><el-button link @click="review.loadExisting()">重试已有档案</el-button></el-alert>
         <p v-if="existingProfile" class="muted">原人才来源：{{ TALENT_SOURCE_LABELS[existingProfile.sourceChannel] }}；已有沟通及安排历史保留。</p>
         <el-form v-if="followUpSources.length" label-position="top" :disabled="busy || unknown || blocked"><el-form-item label="入库后的跟进安排" :required="followUpSources.length > 1" :error="followUpSourceError"><el-select :fit-input-width="true" v-if="followUpSources.length > 1" v-model="followUpSourceIntakeId" aria-label="选择要承接的收件跟进" placeholder="选择一条约定，其他记录保留"><el-option v-for="source in followUpSources" :key="source.intakeId" :value="source.intakeId" :label="`${source.primary ? '本次收件' : '关联收件'} · ${formatFollowUpTime(source.nextFollowUpAt)}（北京时间）`" /></el-select><p v-else-if="selectedFollowUpSource" class="muted">{{ selectedFollowUpSource.primary ? '本次收件' : '关联收件' }}约定（北京时间）：{{ formatFollowUpTime(selectedFollowUpSource.nextFollowUpAt) }}</p></el-form-item></el-form>
         <div v-if="existingFollowUpPlan && selectedFollowUpSource" class="follow-up-conflict" aria-label="核对已有跟进安排"><p>人才库已有安排：{{ existingFollowUpPlan.sourceFollowUpAt ? formatFollowUpTime(existingFollowUpPlan.sourceFollowUpAt) : formatDate(existingFollowUpPlan.nextFollowUpAt || '') }}。本次选定约定（北京时间）：{{ formatFollowUpTime(selectedFollowUpSource.nextFollowUpAt) }}。</p><el-radio-group v-model="followUpPlanAction" :disabled="busy || unknown || blocked" aria-label="已有跟进安排处理"><el-radio value="keep">保留人才库现有安排</el-radio><el-radio value="replace">改用本次收件安排</el-radio></el-radio-group><p v-if="followUpPlanAction === 'replace'" class="muted">原安排保留在历史中，当前安排替换为选定的收件约定。</p></div>
+      </section>
+      <section v-if="editable" aria-label="匹配与入库"><h3>匹配与入库</h3><el-form label-position="top" :disabled="busy || unknown || blocked" aria-label="匹配招聘需求"><el-form-item label="招聘需求（选填）"><el-select :fit-input-width="true" :model-value="form.demandId" clearable filterable remote :remote-method="searchDemands" aria-label="内部招聘需求" placeholder="选择已获批的招聘需求" @visible-change="value => value && searchDemands()" @change="useDemand"><el-option v-for="demand in demands" :key="demand.id" :value="demand.id" :label="demandOptionLabel(demand)" /></el-select></el-form-item><p class="muted">选需求可带出部门和岗位；暂无合适需求，也可先存入人才库。</p></el-form>
+      <section v-if="editable && form.state !== 'awaiting_resume'" aria-label="入库方式"><h3>入库方式</h3>
+        <el-radio-group v-model="destination" aria-label="入库方式" :disabled="busy || blocked || unknown">
+          <el-radio-button value="candidate_only">仅入库</el-radio-button>
+          <el-radio-button value="candidate_application">同时建立应聘</el-radio-button>
+        </el-radio-group>
+      </section>
+      <section v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application'" aria-label="本次应聘"><h3>本次应聘</h3><el-form label-position="top" :disabled="busy || unknown || blocked" class="form-grid"><el-form-item label="应聘部门" required :error="!application.deptId ? fieldErrors.deptId : ''"><el-select :fit-input-width="true" v-model="application.deptId" filterable clearable aria-label="应聘部门"><el-option v-for="dept in directories.departments" :key="dept.id" :value="dept.id" :label="dept.fullPath || dept.name" /></el-select></el-form-item><el-form-item label="应聘岗位" required :error="!application.positionName ? fieldErrors.positionName : ''"><el-select :fit-input-width="true" v-model="application.positionName" filterable clearable aria-label="应聘岗位"><el-option v-for="position in directories.positions" :key="position.id" :value="position.name" :label="position.name" /></el-select></el-form-item><el-form-item label="应聘负责人" required :error="!application.ownerId ? fieldErrors.ownerId : ''"><el-select :fit-input-width="true" v-model="application.ownerId" filterable remote :remote-method="searchOwners" aria-label="应聘负责人"><el-option v-if="auth.user" :value="auth.user.id" :label="auth.user.name" /><el-option v-for="owner in owners.filter(item => item.id !== auth.user?.id)" :key="owner.id" :value="owner.id" :label="owner.name" /></el-select></el-form-item><el-form-item v-if="reuseExisting && matchingApplications.length" label="同岗位已有应聘" required :error="!existingApplicationId ? fieldErrors.existingApplicationId : ''"><el-select :fit-input-width="true" v-model="existingApplicationId" clearable aria-label="复用已有应聘" placeholder="选择原应聘"><el-option v-for="item in matchingApplications" :key="item.id" :value="item.id" :label="`${item.positionName} · ${APPLICATION_STAGE_LABELS[item.stage]} · ${item.id.slice(0, 8)}`" /></el-select></el-form-item></el-form></section>
+      <dl v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application' && (form.demandId || existingApplicationId)" class="intake-application-origin" aria-label="本次应聘归属核对"><dt>意向需求</dt><dd><el-button v-if="form.demandId" link type="primary" @click="router.push({ path: '/recruitment/demands', query: { demandId: form.demandId } })">{{ demands.find(item => item.id === form.demandId)?.positionName || '查看收件需求原单' }}</el-button><span v-else>未关联</span></dd><dt>本次收件来源</dt><dd>{{ form.sourceChannel ? TALENT_SOURCE_LABELS[form.sourceChannel] : '待核对' }}</dd><template v-if="existingApplicationId"><dt>原应聘来源</dt><dd>{{ existingSourceLabel }}</dd><dt>原应聘</dt><dd><el-button v-if="existingTarget" link type="primary" @click="router.push(existingTarget)">打开原应聘核对</el-button></dd></template></dl>
       </section>
       <el-collapse v-if="editable" v-model="receiptSettings"><el-collapse-item title="收件设置" name="settings">
       <el-form label-position="top" :disabled="busy || unknown || blocked" class="source-form" @submit.prevent>
@@ -362,22 +371,20 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
       <el-button v-if="current" link :disabled="busy || blocked || unknown" @click="closing = !closing">关闭收件</el-button>
       <el-form v-if="closing && editable" label-position="top" @submit.prevent="review.close"><el-form-item label="关闭原因" required :error="!closeReason.trim() ? '请填写关闭原因' : ''"><el-input v-model="closeReason" type="textarea" :rows="2" maxlength="2000" aria-label="关闭原因" /></el-form-item><el-button :loading="busy" @click="review.close">确认关闭收件</el-button></el-form>
       </el-collapse-item></el-collapse>
-      <el-form v-if="editable" label-position="top" :disabled="busy || unknown || blocked" aria-label="匹配招聘需求"><el-form-item label="招聘需求（选填）"><el-select :fit-input-width="true" :model-value="form.demandId" clearable filterable remote :remote-method="searchDemands" aria-label="内部招聘需求" placeholder="选择已获批的招聘需求" @visible-change="value => value && searchDemands()" @change="useDemand"><el-option v-for="demand in demands" :key="demand.id" :value="demand.id" :label="demandOptionLabel(demand)" /></el-select></el-form-item><p class="muted">选需求可带出部门和岗位；暂无合适需求，也可先存入人才库。</p></el-form>
-      <section v-if="editable && form.state !== 'awaiting_resume'" aria-label="入库方式"><h3>入库方式</h3>
-        <el-radio-group v-model="destination" aria-label="入库方式" :disabled="busy || blocked || unknown">
-          <el-radio-button value="candidate_only">仅入库</el-radio-button>
-          <el-radio-button value="candidate_application">同时建立应聘</el-radio-button>
-        </el-radio-group>
-      </section>
-      <section v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application'" aria-label="本次应聘"><h3>本次应聘</h3><el-form label-position="top" :disabled="busy || unknown || blocked" class="form-grid"><el-form-item label="应聘部门" required :error="!application.deptId ? fieldErrors.deptId : ''"><el-select :fit-input-width="true" v-model="application.deptId" filterable clearable aria-label="应聘部门"><el-option v-for="dept in directories.departments" :key="dept.id" :value="dept.id" :label="dept.fullPath || dept.name" /></el-select></el-form-item><el-form-item label="应聘岗位" required :error="!application.positionName ? fieldErrors.positionName : ''"><el-select :fit-input-width="true" v-model="application.positionName" filterable clearable aria-label="应聘岗位"><el-option v-for="position in directories.positions" :key="position.id" :value="position.name" :label="position.name" /></el-select></el-form-item><el-form-item label="应聘负责人" required :error="!application.ownerId ? fieldErrors.ownerId : ''"><el-select :fit-input-width="true" v-model="application.ownerId" filterable remote :remote-method="searchOwners" aria-label="应聘负责人"><el-option v-if="auth.user" :value="auth.user.id" :label="auth.user.name" /><el-option v-for="owner in owners.filter(item => item.id !== auth.user?.id)" :key="owner.id" :value="owner.id" :label="owner.name" /></el-select></el-form-item><el-form-item v-if="reuseExisting && matchingApplications.length" label="同岗位已有应聘" required :error="!existingApplicationId ? fieldErrors.existingApplicationId : ''"><el-select :fit-input-width="true" v-model="existingApplicationId" clearable aria-label="复用已有应聘" placeholder="选择原应聘"><el-option v-for="item in matchingApplications" :key="item.id" :value="item.id" :label="`${item.positionName} · ${APPLICATION_STAGE_LABELS[item.stage]} · ${item.id.slice(0, 8)}`" /></el-select></el-form-item></el-form></section>
-      <dl v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application' && (form.demandId || existingApplicationId)" class="intake-application-origin" aria-label="本次应聘归属核对"><dt>意向需求</dt><dd><el-button v-if="form.demandId" link type="primary" @click="router.push({ path: '/recruitment/demands', query: { demandId: form.demandId } })">{{ demands.find(item => item.id === form.demandId)?.positionName || '查看收件需求原单' }}</el-button><span v-else>未关联</span></dd><dt>本次收件来源</dt><dd>{{ form.sourceChannel ? TALENT_SOURCE_LABELS[form.sourceChannel] : '待核对' }}</dd><template v-if="existingApplicationId"><dt>原应聘来源</dt><dd>{{ existingSourceLabel }}</dd><dt>原应聘</dt><dd><el-button v-if="existingTarget" link type="primary" @click="router.push(existingTarget)">打开原应聘核对</el-button></dd></template></dl>
+      <el-collapse><el-collapse-item title="更多收件信息" name="more">
+        <p v-if="unverifiedPosting" class="muted">外部职位线索尚未核实，请核对后选择招聘需求。</p>
+        <ul v-if="current?.issues.length" class="muted"><li v-for="issue in [...new Set(current.issues)]" :key="issue">{{ intakeIssueLabel(issue) }}</li></ul>
+        <el-collapse v-if="current && (current.mail || current.sourceNotes || current.associatedFromIds?.length)"><el-collapse-item title="原始来源与关联记录" name="source"><p v-if="current.mail"><strong>{{ current.mail.subject || '无邮件主题' }}</strong></p><p v-if="current.mail" class="source-text">{{ current.mail.bodyText || '无可用正文' }}</p><p class="source-text">{{ current.sourceNotes }}</p><el-button v-for="id in current.associatedFromIds" :key="id" link type="primary" @click="open(id)">查看关联收件 {{ id }}</el-button><el-button v-if="current.associatedToId" link type="primary" @click="open(current.associatedToId)">查看原待收简历</el-button></el-collapse-item></el-collapse>
       <section v-if="current?.transport === 'email' && editable" aria-label="关联原待收简历"><h3>关联原待收简历</h3><el-alert v-if="awaitingError" :title="awaitingError" type="error" :closable="false" /><div class="inline-actions"><el-select :fit-input-width="true" v-model="awaitingId" filterable remote :remote-method="findAwaiting" aria-label="原待收简历" @visible-change="value => value && findAwaiting()"><el-option v-for="item in awaitingRows" :key="item.id" :value="item.id" :label="`${item.candidateDraft?.name || '姓名待核对'} · ${item.positionName || '岗位待确认'} · ${item.ownerName || '经办待核'} · ${item.id}`" /></el-select><el-button :loading="associating" :disabled="busy || blocked || unknown" @click="associate">关联并保留原跟进</el-button></div></section>
       <el-collapse v-if="current?.events?.length" aria-label="收件时间线"><el-collapse-item title="收件记录" name="history"><el-timeline><el-timeline-item v-for="event in current.events" :key="event.id" :timestamp="formatDate(event.createdAt)">{{ event.actorName || '系统' }} · {{ intakeEventLabel(event.action) }}<p class="source-text">{{ event.reason }}</p><div v-for="mapping in intakeMappingHistory(event)" :key="mapping.label" class="mapping-history"><span>{{ mapping.label }}：</span><el-button v-if="mapping.target" link type="primary" @click="mapping.target && router.push(mapping.target)">{{ mapping.reference }}</el-button><span v-else>{{ mapping.reference }}</span></div></el-timeline-item></el-timeline></el-collapse-item></el-collapse>
+      </el-collapse-item></el-collapse>
+      </div></div>
       <template #footer>
         <el-button :disabled="busy" @click="closeDrawer()">关闭</el-button>
         <el-button v-if="current && (unknown || blocked)" :disabled="busy" @click="review.refresh">刷新记录</el-button>
-        <el-button v-if="editable" :type="form.state === 'awaiting_resume' || (unknown && !current) ? 'primary' : 'default'" :loading="busy" :disabled="blocked || (unknown && !!review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.save">{{ unknown && !current ? '核对保存结果' : form.state === 'awaiting_resume' && !current ? '登记待收' : '存草稿' }}</el-button>
-        <el-button v-if="editable && form.state !== 'awaiting_resume'" type="primary" :loading="busy" :disabled="blocked || (unknown && !review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.confirm(finalMode)">{{ finalLabel }}</el-button>
+        <el-button v-if="editable && hasMaterialPane && detailMode === 'resume'" class="intake-next-step" type="primary" :disabled="busy" @click="detailMode = 'review'">去核对</el-button>
+        <el-button v-if="editable" :class="{ 'intake-review-action': detailMode === 'resume' && hasMaterialPane }" :type="form.state === 'awaiting_resume' || (unknown && !current) ? 'primary' : 'default'" :loading="busy" :disabled="blocked || (unknown && !!review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.save">{{ unknown && !current ? '核对保存结果' : form.state === 'awaiting_resume' && !current ? '登记待收' : '存草稿' }}</el-button>
+        <el-button v-if="editable && form.state !== 'awaiting_resume'" :class="{ 'intake-review-action': detailMode === 'resume' }" type="primary" :loading="busy" :disabled="blocked || (unknown && !review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.confirm(finalMode)">{{ finalLabel }}</el-button>
         <el-button v-if="completedTarget" type="primary" :disabled="busy || syncing" @click="router.push(completedTarget)">{{ current?.applicationId ? '查看应聘' : '查看人才' }}</el-button>
       </template>
     </BusinessDetailDrawer></template>
@@ -386,6 +393,16 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; });
 
 <style scoped>
 .intake-page { min-width: 0; }
+.intake-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.intake-summary strong { font-size: 16px; overflow-wrap: anywhere; }
+.intake-summary p { font-size: 12px; color: var(--el-text-color-secondary); margin: 6px 0 0; }
+.intake-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 24px; align-items: start; }
+.intake-layout.is-single { grid-template-columns: minmax(0, 1fr); }
+.intake-source { min-width: 0; position: sticky; top: 0; margin: 0; padding: 0; border: 0; }
+.intake-review { min-width: 0; }
+.intake-review > section:first-child { border: 0; padding-top: 0; margin-top: 0; }
+.intake-detail-tabs, .intake-next-step { display: none; }
+.intake-source .file-control { margin-top: 12px; }
 .intake-mailbox-select { width: 220px; max-width: 100%; }
 .intake-page :deep(.el-alert) { margin-bottom: 10px; }
 .intake-page :deep(.cell), .source-text { overflow-wrap: anywhere; white-space: pre-wrap; }
@@ -398,7 +415,7 @@ section { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--el-bo
 h3 { margin: 0 0 12px; font-size: 14px; }
 .inline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .files { list-style: none; padding: 0; }.files li { display: flex; align-items: center; justify-content: space-between; gap: 8px; overflow-wrap: anywhere; }
-.file-control { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; }.file-control input { max-width: 100%; }
+.file-control { display: inline-flex; gap: 8px; font-size: 13px; position: relative; }.file-control input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .suggestion { display: grid; grid-template-columns: minmax(180px, 1fr) minmax(0, 1fr); gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }
-@media (max-width: 768px) { .form-grid, .suggestion { grid-template-columns: minmax(0, 1fr); }.intake-page :deep(.el-form--inline .el-form-item) { display: flex; margin-right: 0; }.intake-page :deep(.el-select) { width: 100%; min-width: 0; } }
+@media (max-width: 768px) { .intake-layout { grid-template-columns: minmax(0, 1fr); gap: 0; }.intake-source, .intake-review { display: none; position: static; }.intake-source.is-active, .intake-review.is-active, .intake-layout.is-single .intake-review { display: block; }.intake-detail-tabs { display: flex; gap: 8px; margin-bottom: 14px; }.intake-next-step { display: inline-flex; }.intake-review-action { display: none; }.form-grid, .suggestion { grid-template-columns: minmax(0, 1fr); }.intake-page :deep(.el-form--inline .el-form-item) { display: flex; margin-right: 0; }.intake-page :deep(.el-select) { width: 100%; min-width: 0; } }
 </style>

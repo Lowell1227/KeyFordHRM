@@ -9,7 +9,7 @@ import { prepareTalentFile, TALENT_FILE_EXTENSIONS, TALENT_MAX_FILE_BYTES } from
 import { talentSalaryYuan } from '@/utils/talent-salary';
 import type { IntakeConfirm, IntakeCreate, IntakeFields, IntakeState, RecruitmentIntake } from '@/types/recruitment-intake.types';
 import type { TalentApplicationView, TalentCandidateDetail, TalentCandidateInput, TalentPhoneCheckResult, TalentSourceChannel } from '@/types/talent.types';
-import { applyIntakeSuggestions, INTAKE_PARSE_LABELS, intakeError, validateIntakeDraft } from './intake-presentation';
+import { applyIntakeSuggestions, fillEmptyIntakeSuggestions, INTAKE_PARSE_LABELS, intakeError, validateIntakeDraft } from './intake-presentation';
 
 function compactDraft(value: TalentCandidateInput): TalentCandidateInput {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== '' && item !== undefined)) as TalentCandidateInput;
@@ -94,7 +94,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
           if (form.state === row.state) form.state = latest.state;
           const saved = JSON.parse(baseline.value) as IntakeFields;
           if (saved.state === row.state) { saved.state = latest.state; baseline.value = JSON.stringify(saved); }
-          result.value = latest.parseStatus === 'succeeded' ? '解析已完成，请逐项核对建议。' : '';
+          result.value = latest.parseStatus === 'succeeded' ? '解析已完成，空白信息已填入，请核对。' : '';
         }
         revision.value = latest.revision;
         if (latest.parseStatus === 'processing') parseTimer = setTimeout(next, 2000);
@@ -103,6 +103,17 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     parseTimer = setTimeout(next, 2000);
   }
   const editable = computed(() => canEdit.value && (!requestedIntakeId.value || !!current.value) && !['completed', 'closed'].includes(current.value?.state || '') && !current.value?.associatedToId);
+  let filledParseKey = '';
+  watch([() => current.value?.id, () => current.value?.parseStatus, () => current.value?.parseResult, blocked, unknown, editable], () => {
+    if (!current.value || current.value.parseStatus === 'processing') filledParseKey = '';
+    if (editable.value && !blocked.value && !unknown.value && current.value?.parseStatus === 'succeeded') {
+      const fields = current.value.parseResult?.fields || {};
+      const key = JSON.stringify([current.value.id, Object.entries(fields).sort(([a], [b]) => a.localeCompare(b))]);
+      if (key === filledParseKey) return;
+      filledParseKey = key;
+      draft.value = fillEmptyIntakeSuggestions(draft.value, fields);
+    }
+  }, { flush: 'post' });
   function fields(): IntakeFields {
     return { state: form.state, ownerId: form.ownerId, sourceChannel: form.sourceChannel || null, postingId: form.postingId || null,
       demandId: form.demandId || null, positionName: form.positionName.trim() || null, sourceNotes: form.sourceNotes.trim() || null,
@@ -341,6 +352,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   async function material(action: () => Promise<RecruitmentIntake>, message: string, kind?: 'upload' | 'parse') {
     if (!editable.value || !current.value || busy.value || blocked.value || unknown.value) return;
     if (dirty.value) { error.value = '请先保存当前核对草稿。'; return; }
+    if (kind === 'parse') filledParseKey = '';
     const token = epoch, recovery = kind ? { kind, before: draftSnapshot() } : null; busy.value = true; error.value = ''; result.value = '';
     try { const row = await action(); if (token !== epoch || !canEdit.value) return; await accept(row, message); }
     catch (cause) {
