@@ -117,13 +117,14 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   private async related(tx: Prisma.TransactionClient,id: string) {
     return tx.recruitmentIntake.findMany({where:{associatedToId:id},include,orderBy:{createdAt:'asc'}});
   }
-  private async view(row: Intake, detail=false): Promise<RecruitmentIntakeView> {
-    const related=detail ? await this.related(this.db,row.id) : [];
+  private async view(row: Intake, detail=false, summary?: { related: Intake[]; ownerName: string|null; demand: RecruitmentIntakeView['demand'] }): Promise<RecruitmentIntakeView> {
+    const related=summary?.related ?? (detail ? await this.related(this.db,row.id) : []);
     const files=[...row.files,...related.flatMap(source=>source.files)];
-    const owner=await this.db.user.findUnique({where:{id:row.ownerId},select:{name:true}});
+    const ownerName=summary ? summary.ownerName : (await this.db.user.findUnique({where:{id:row.ownerId},select:{name:true}}))?.name ?? null;
     const mailRow=row.transport==='email' ? row : related.find(source=>source.transport==='email');
     const result: RecruitmentIntakeView={id:row.id,revision:row.revision,state:row.state as RecruitmentIntakeView['state'],transport:row.transport as 'manual'|'email',
-      ownerId:row.ownerId,ownerName:owner?.name ?? null,sourceChannel:row.sourceChannel,postingId:row.postingId,demandId:row.demandId,
+      ownerId:row.ownerId,ownerName,sourceChannel:row.sourceChannel,postingId:row.postingId,demandId:row.demandId,
+      ...(summary ? {demand:summary.demand} : {}),
       positionName:row.positionName,sourceNotes:row.sourceNotes,nextFollowUpAt:row.nextFollowUpAt?.toISOString() ?? null,
       candidateDraft:row.candidateDraft as Record<string,unknown>|null,applicationDraft:row.applicationDraft as Record<string,unknown>|null,
       parseStatus:row.parseStatus as RecruitmentIntakeView['parseStatus'],parseResult:row.parseResult as Record<string,unknown>|null,parseMessage:row.parseMessage,
@@ -155,17 +156,45 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   async list(query:RecruitmentIntakeQueryDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user); await this.expireParsing(user);
     const keyword=query.keyword?.trim();
-    const linkedCandidates=keyword ? await this.db.talentCandidate.findMany({where:{deletedAt:null,OR:[
-      {name:{contains:keyword,mode:'insensitive'}},{phone:{contains:keyword,mode:'insensitive'}}]},select:{id:true}}) : [];
-    const where:Prisma.RecruitmentIntakeWhereInput={...(query.state?{state:query.state}:{}),...(query.ownerId?{ownerId:query.ownerId}:{}),
-      ...(query.demandId?{demandId:query.demandId}:{}),...(query.postingId?{postingId:query.postingId}:{}),...(query.sourceChannel?{sourceChannel:query.sourceChannel}:{}),
-      ...(keyword?{OR:[...['positionName','sourceNotes','subject'].map(field=>({[field]:{contains:keyword,mode:'insensitive'}})),
-        ...['name','phone'].map(field=>({candidateDraft:{path:[field],string_contains:keyword}})),
-        ...(linkedCandidates.length?[{candidateId:{in:linkedCandidates.map(candidate=>candidate.id)}}]:[])]}:{})};
-    if(query.workQueue)where.AND=[{associatedToId:null},query.workQueue==='assignment'
-      ? {demandId:null,state:{in:OPEN}} : {demandId:{not:null},state:{in:['pending_review','needs_material']}}];
-    const [rows,total]=await this.db.$transaction([this.db.recruitmentIntake.findMany({where,include,orderBy:[{updatedAt:'desc'},{id:'asc'}],skip:(query.page-1)*query.pageSize,take:query.pageSize}),this.db.recruitmentIntake.count({where})]);
-    return {items:await Promise.all(rows.map(row=>this.view(row))),total,page:query.page,pageSize:query.pageSize};
+    const clauses:Prisma.Sql[]=[Prisma.sql`TRUE`];
+    if(query.state)clauses.push(Prisma.sql`i.state=${query.state}`);
+    if(query.ownerId)clauses.push(Prisma.sql`i.owner_id=${query.ownerId}::uuid`);
+    if(query.demandId)clauses.push(Prisma.sql`i.demand_id=${query.demandId}::uuid`);
+    if(query.postingId)clauses.push(Prisma.sql`i.posting_id=${query.postingId}::uuid`);
+    if(query.sourceChannel)clauses.push(Prisma.sql`i.source_channel=${query.sourceChannel}`);
+    if(keyword){
+      const pattern=`%${keyword.replace(/[\\%_]/g,'\\$&')}%`;
+      clauses.push(Prisma.sql`(i.position_name ILIKE ${pattern} OR i.source_notes ILIKE ${pattern} OR i.subject ILIKE ${pattern}
+        OR i.candidate_draft->>'name' ILIKE ${pattern} OR i.candidate_draft->>'phone' ILIKE ${pattern}
+        OR (i.parse_status='succeeded' AND (i.parse_result->'fields'->>'name' ILIKE ${pattern} OR i.parse_result->'fields'->>'phone' ILIKE ${pattern}))
+        OR EXISTS (SELECT 1 FROM talent_candidates c WHERE c.id=i.candidate_id AND c.deleted_at IS NULL AND (c.name ILIKE ${pattern} OR c.phone ILIKE ${pattern}))
+        OR EXISTS (SELECT 1 FROM recruitment_demands d LEFT JOIN positions p ON p.id=d.position_id LEFT JOIN departments dep ON dep.id=d.dept_id
+          WHERE d.id=i.demand_id AND (COALESCE(p.name,d.raw_position) ILIKE ${pattern} OR COALESCE(dep.name,d.raw_department) ILIKE ${pattern})))`);
+    }
+    if(query.workQueue)clauses.push(Prisma.sql`i.associated_to_id IS NULL`,query.workQueue==='assignment'
+      ? Prisma.sql`i.demand_id IS NULL AND i.state IN (${Prisma.join(OPEN)})`
+      : Prisma.sql`i.demand_id IS NOT NULL AND i.state IN ('pending_review','needs_material')`);
+    const where=Prisma.join(clauses,' AND ');
+    // Order before LIMIT/OFFSET so later parsing/saving never moves an old receipt between pages.
+    const {rows,total,related,owners,demands}=await this.db.$transaction(async tx=>{
+      const ids=await tx.$queryRaw<Array<{id:string}>>(Prisma.sql`SELECT i.id FROM recruitment_intakes i WHERE ${where}
+        ORDER BY CASE WHEN i.transport='email' THEN i.received_at ELSE i.created_at END DESC,i.id ASC
+        LIMIT ${query.pageSize} OFFSET ${(query.page-1)*query.pageSize}`);
+      const [count]=await tx.$queryRaw<Array<{total:bigint}>>(Prisma.sql`SELECT count(*) AS total FROM recruitment_intakes i WHERE ${where}`);
+      const hydrated=await tx.recruitmentIntake.findMany({where:{id:{in:ids.map(row=>row.id)}},include});
+      const indexed=new Map(hydrated.map(row=>[row.id,row])),rows=ids.map(row=>indexed.get(row.id)!);
+      const [related,owners,demands]=await Promise.all([
+        tx.recruitmentIntake.findMany({where:{associatedToId:{in:ids.map(row=>row.id)}},include,orderBy:{createdAt:'asc'}}),
+        tx.user.findMany({where:{id:{in:[...new Set(rows.map(row=>row.ownerId))]}},select:{id:true,name:true}}),
+        tx.recruitmentDemand.findMany({where:{id:{in:[...new Set(rows.flatMap(row=>row.demandId?[row.demandId]:[]))]}},
+          select:{id:true,rawPosition:true,rawDepartment:true,deletedAt:true,position:{select:{name:true}},department:{select:{name:true}}}}),
+      ]);
+      return {rows,total:Number(count.total),related,owners,demands};
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
+    const names=new Map(owners.map(row=>[row.id,row.name]));
+    const demandMap=new Map(demands.map(row=>[row.id,{positionName:row.position?.name ?? row.rawPosition,departmentName:row.department?.name ?? row.rawDepartment,deleted:!!row.deletedAt}]));
+    return {items:await Promise.all(rows.map(row=>this.view(row,false,{ownerName:names.get(row.ownerId)??null,demand:row.demandId?demandMap.get(row.demandId)??null:null,
+      related:related.filter(source=>source.associatedToId===row.id)}))),total,page:query.page,pageSize:query.pageSize};
   }
   async detail(id:string,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user); await this.expireParsing(user,id);

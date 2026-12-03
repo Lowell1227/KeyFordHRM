@@ -1,6 +1,7 @@
 import type { TalentCandidateInput } from '@/types/talent.types';
 import { talentSalaryYuan } from '@/utils/talent-salary';
-import type { IntakeEvent, PostingFields } from '@/types/recruitment-intake.types';
+import type { IntakeEvent, PostingFields, RecruitmentIntake } from '@/types/recruitment-intake.types';
+import { formatInterviewTime } from '@/views/talent/interview-time';
 
 export const INTAKE_STATE_LABELS = {
   awaiting_resume: '待收简历', pending_review: '待核对', needs_material: '待补资料', completed: '已入库', closed: '已关闭',
@@ -13,6 +14,42 @@ export const INTAKE_FIELD_LABELS: Record<string, string> = {
   currentCompany: '目前公司', currentPosition: '目前岗位', yearsOfExperience: '工作年限', education: '学历', school: '学校', major: '专业',
   appliedPosition: '意向岗位', expectCity: '意向城市', expectSalaryMin: '期望薪资下限（K/月）', expectSalaryMax: '期望薪资上限（K/月）',
 };
+export function intakeListName(row: RecruitmentIntake) {
+  const saved = row.candidateDraft?.name?.trim();
+  const recognized = row.parseStatus === 'succeeded' && typeof row.parseResult?.fields?.name === 'string' ? row.parseResult.fields.name.trim() : '';
+  return { text: saved || recognized || row.mail?.subject || '姓名待核对', identified: !saved && !!recognized };
+}
+export function intakeListTime(row: RecruitmentIntake) {
+  const value = row.transport === 'email' ? row.mail?.receivedAt : row.createdAt;
+  return { label: row.transport === 'email' ? '收件时间' : '登记时间', text: value ? formatInterviewTime(value).slice(0, 16) : '—' };
+}
+export function intakeListMaterial(row: RecruitmentIntake) {
+  if (row.files.length) return `附件 ${row.files.length} 份`;
+  return row.mail?.bodyText?.trim() && !row.issues.some(issue => ['link_only', 'notification_only', 'missing_material', 'unsupported_attachment', 'file_too_large', 'body_too_large'].includes(issue)) ? '仅正文' : '缺少简历材料';
+}
+export function intakeListParse(row: RecruitmentIntake) {
+  if (row.parseStatus === 'succeeded') {
+    const count = Object.entries(row.parseResult?.fields || {}).filter(([key, value]) => Object.prototype.hasOwnProperty.call(INTAKE_FIELD_LABELS, key)
+      && (typeof value === 'string' ? !!value.trim() : typeof value === 'number' && Number.isFinite(value))).length;
+    return count ? `已识别 ${count} 项` : '未识别信息';
+  }
+  return row.parseStatus === 'failed' ? '解析未完成' : row.parseStatus === 'processing' ? '解析中' : '未解析';
+}
+export function intakeListState(row: RecruitmentIntake): { label: string; type: 'info' | 'primary' | 'warning' | 'success' } {
+  if (row.associatedToId) return { label: '已关联', type: 'info' };
+  const types = { awaiting_resume: 'info', pending_review: 'primary', needs_material: 'warning', completed: 'success', closed: 'info' } as const;
+  return { label: INTAKE_STATE_LABELS[row.state], type: types[row.state] };
+}
+export function intakeListAction(row: RecruitmentIntake) {
+  if (row.associatedToId) return '查看原收件';
+  if (row.state === 'completed') return row.applicationId ? '查看应聘' : row.candidateId ? '查看人才' : '查看简历';
+  if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeListMaterial(row) !== '缺少简历材料') return '核对入库';
+  return { awaiting_resume: '补充简历', pending_review: '核对入库', needs_material: '补充资料', closed: '查看详情' }[row.state];
+}
+export function intakeListDemand(row: RecruitmentIntake) {
+  return { position: row.demand?.positionName || row.positionName || '岗位待确认',
+    context: !row.demandId ? '未选需求' : !row.demand ? '需求待核实' : row.demand.deleted ? '需求已删除' : row.demand.departmentName || '需求部门待核实' };
+}
 export function applyIntakeSuggestions(draft: TalentCandidateInput, fields: Record<string, unknown>, selected: string[]): TalentCandidateInput {
   const result = { ...draft };
   for (const key of selected) {

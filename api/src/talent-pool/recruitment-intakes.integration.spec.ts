@@ -182,6 +182,44 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     expect(assignmentAll.items.map(row=>row.id).sort()).toEqual([unassigned.id,waiting.id].sort());
     await get(second,'/recruitment-intakes?workQueue=unknown').expect(400);
   });
+  it('pages by actual receipt time, keeps manual registration time and does not reorder after edits',async()=>{
+    const tag=`Synthetic receipt order ${randomUUID()}`;
+    const records:Array<{id:string;revision:number}>=[];
+    for(const [transport,receivedAt,createdAt,updatedAt] of [
+      ['email','2037-01-01T00:00:00Z','2037-01-10T00:00:00Z','2037-02-01T00:00:00Z'],
+      ['manual',null,'2037-01-02T00:00:00Z','2037-01-02T00:00:00Z'],
+      ['email','2037-01-03T00:00:00Z','2037-01-10T00:00:00Z','2037-01-03T00:00:00Z'],
+      ['email','2037-01-03T00:00:00Z','2037-01-10T00:00:00Z','2037-01-04T00:00:00Z'],
+    ] as const) records.push(await db.recruitmentIntake.create({data:{ownerId:editor.id,createdById:editor.id,state:'pending_review',sourceNotes:tag,transport,
+      ...(transport==='email'?{mailboxKey:'synthetic-list',messageId:randomUUID(),sourcePartId:'body'}:{requestId:randomUUID()}),
+      receivedAt:receivedAt?new Date(receivedAt):null,createdAt:new Date(createdAt),updatedAt:new Date(updatedAt)}}));
+    const [oldMail,manualRow,newMail,tieMail]=records;
+    const query={page:1,pageSize:2,keyword:tag};
+    const first=await intakes.list(query as never,editor),secondPage=await intakes.list({...query,page:2} as never,editor);
+    expect(first.total).toBe(4);expect(secondPage.total).toBe(4);
+    expect(first.items.map(row=>row.id)).toEqual([newMail.id,tieMail.id].sort());
+    expect(secondPage.items.map(row=>row.id)).toEqual([manualRow.id,oldMail.id]);
+    await intakes.update(oldMail.id,{expectedRevision:oldMail.revision,sourceNotes:tag+' edited'},editor);
+    expect((await intakes.list(query as never,editor)).items.map(row=>row.id)).toEqual(first.items.map(row=>row.id));
+  });
+  it('finds recognized names without saving a candidate draft and treats keyword symbols literally',async()=>{
+    const name=`Synthetic identified ${randomUUID()}`;
+    const row=await manual();await db.recruitmentIntake.update({where:{id:row.id},data:{parseStatus:'succeeded',parseResult:{fields:{name}}}});
+    expect((await intakes.list({page:1,pageSize:20,keyword:name} as never,editor)).items.map(item=>item.id)).toEqual([row.id]);
+    const literal=`Synthetic ${randomUUID()} %_\\'`;
+    const exact=await manual({sourceNotes:literal});await manual({sourceNotes:literal.replace('%_','anything')});
+    expect((await intakes.list({page:1,pageSize:20,keyword:literal} as never,editor)).items.map(item=>item.id)).toEqual([exact.id]);
+  });
+  it('lists readable demand context and materials received through the original manual intake',async()=>{
+    const tag=`Synthetic demand summary ${randomUUID()}`;
+    const target=await manual({state:'awaiting_resume',sourceNotes:tag,demandId});
+    const raw=await db.recruitmentIntake.create({data:{ownerId:editor.id,createdById:editor.id,state:'pending_review',transport:'email',mailboxKey:'synthetic-list',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date('2037-01-02T00:00:00Z'),bodyText:'Synthetic resume body'}});
+    const source=await intakes.upload(raw.id,raw.revision,pdf(),editor);
+    await intakes.associate(source.id,{expectedRevision:source.revision,targetIntakeId:target.id,expectedTargetRevision:target.revision},editor);
+    const item=(await intakes.list({page:1,pageSize:20,keyword:tag,demandId,sourceChannel:'referral',state:'pending_review',ownerId:editor.id} as never,editor)).items[0];
+    expect(item).toMatchObject({id:target.id,transport:'manual',demand:{positionName:'Synthetic intake role',departmentName:'Synthetic intake department',deleted:false}});
+    expect(item.files).toHaveLength(1);expect(item.associatedFromIds).toEqual([source.id]);
+  });
   it('binds a previously unassigned reused application only at its displayed revision',async()=>{
     const original=await new TalentsService(db).create(candidate(),editor);
     const existing=await new TalentRecruitmentService(db,demands).create(original.id,{deptId,positionName:'Synthetic intake role'},editor);

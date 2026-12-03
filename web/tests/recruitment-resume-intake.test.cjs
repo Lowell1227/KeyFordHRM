@@ -45,6 +45,31 @@ test('completed intake links use only returned candidate and application IDs', (
   assert.equal(intakeResultTarget({ applicationId: 'untrusted' }), null);
 });
 
+test('list presentation separates received and registered times, identified names, materials and business actions', () => {
+  const { intakeListName, intakeListTime, intakeListMaterial, intakeListParse, intakeListState, intakeListAction } = load('views/recruitment/intake-presentation.ts');
+  const row={state:'pending_review',transport:'email',createdAt:'2037-01-05T10:00:00Z',mail:{receivedAt:'2037-01-02T23:04:59Z',subject:'Fictional subject',bodyText:'Fictional resume'},files:[],issues:[],candidateDraft:null,parseStatus:'succeeded',parseResult:{fields:{name:'Fictional identified',yearsOfExperience:0,unknown:'ignore'}}};
+  assert.deepEqual(intakeListName(row),{text:'Fictional identified',identified:true});
+  assert.deepEqual(intakeListTime(row),{label:'收件时间',text:'2037-01-03 07:04'});
+  assert.deepEqual(intakeListTime({...row,transport:'manual'}),{label:'登记时间',text:'2037-01-05 18:00'});
+  assert.equal(intakeListMaterial(row),'仅正文');assert.equal(intakeListMaterial({...row,files:[{},{}]}),'附件 2 份');
+  assert.equal(intakeListMaterial({...row,issues:['link_only']}),'缺少简历材料');
+  for(const issue of ['unsupported_attachment','file_too_large','body_too_large']){
+    const quarantined={...row,state:'needs_material',parseStatus:'failed',issues:[issue]};
+    assert.equal(intakeListMaterial(quarantined),'缺少简历材料');assert.equal(intakeListAction(quarantined),'补充资料');
+    assert.equal(intakeListMaterial({...quarantined,files:[{}]}),'附件 1 份');
+  }
+  assert.equal(intakeListParse(row),'已识别 2 项');assert.equal(intakeListParse({...row,parseStatus:'failed'}),'解析未完成');
+  assert.equal(intakeListAction({...row,state:'needs_material',parseStatus:'failed'}),'核对入库');
+  assert.equal(intakeListAction({...row,state:'needs_material',mail:null}),'补充资料');
+  assert.deepEqual(intakeListState({...row,state:'closed',associatedToId:'original'}),{label:'已关联',type:'info'});
+  assert.equal(intakeListAction({...row,state:'closed',associatedToId:'original'}),'查看原收件');
+  assert.equal(intakeListAction({...row,state:'completed',candidateId:'person'}),'查看人才');
+  assert.equal(intakeListAction({...row,state:'completed',candidateId:'person',applicationId:'application'}),'查看应聘');
+  assert.equal(intakeListAction({...row,state:'awaiting_resume'}),'补充简历');
+  assert.deepEqual(intakeListName({...row,candidateDraft:{name:'Fictional verified'}}),{text:'Fictional verified',identified:false});
+  assert.deepEqual(intakeListName({...row,parseStatus:'failed'}),{text:'Fictional subject',identified:false});
+});
+
 test('resume suggestions never overwrite manual fields without selecting that exact field', () => {
   const { applyIntakeSuggestions } = load('views/recruitment/intake-presentation.ts');
   const draft = { name: 'Fictional manual name', phone: '', yearsOfExperience: 0 };
@@ -569,7 +594,7 @@ async function intakePage(t, demandDetail, postingDetail, options = {}) {
     'vue-router': { useRoute: () => route, useRouter: () => ({ push() {}, replace: async target => { route.query = target.query; } }) },
     '@/stores/auth.store': { useAuthStore: () => auth }, '@/views/talent/useTalentPermissions': { useTalentPermissions: () => ({ canEdit: vue.ref(true) }) },
     '@/views/talent/useRecruitmentLeaveGuard': { useRecruitmentLeaveGuard: () => ({ prepareToLeave: async () => true }) },
-    '@/api/recruitment-intakes.api': { recruitmentIntakesApi: { list: async query => { options.onList?.(query); return { items: [], total: 0 }; }, mailStatus: async () => ({ configured: false }) } },
+    '@/api/recruitment-intakes.api': { recruitmentIntakesApi: { list: async query => { options.onList?.(query); return { items: [], total: 0 }; }, mailReviews: async () => options.onMailReviews ? options.onMailReviews() : {items:[],total:0}, mailStatus: async () => ({ configured: false }) } },
     '@/api/recruitment-demands.api': { recruitmentDemandsApi: { detail: demandDetail, directories: async () => ({ departments: [], positions: [] }), intentOptions: async () => ({ items: [] }) } },
     '@/api/recruitment-postings.api': { recruitmentPostingsApi: { detail: postingDetail, list: async () => ({ items: [] }) } },
     '@/api/talent-recruitment.api': { talentRecruitmentApi: { owners: async () => ({ items: [] }) } },
@@ -585,6 +610,18 @@ async function intakePage(t, demandDetail, postingDetail, options = {}) {
   if (!options.useRouteEntry) state.review.start('pending_review');
   return state;
 }
+
+test('pending mail count rejects late previous-actor responses and distinguishes failed reads from zero', async t => {
+  const reads=[];
+  const state=await intakePage(t,async()=>({}),async()=>({}),{onMailReviews:()=>new Promise((resolve,reject)=>reads.push({resolve,reject}))});
+  assert.equal(reads.length,1);state.auth.user={id:'editor-b',name:'Fictional editor B'};await flush();assert.equal(reads.length,2);
+  reads[1].resolve({total:3});await flush();assert.equal(state.pendingMailCount.value,3);
+  reads[0].resolve({total:99});await flush();assert.equal(state.pendingMailCount.value,3);
+  const refresh=state.refreshIntakes();await flush();reads[2].reject(new Error('Synthetic count read failed'));await refresh;
+  assert.equal(state.pendingMailCount.value,null);assert.equal(state.pendingMailError.value,true);
+  const retry=state.loadPendingMailCount();reads[3].resolve({total:0});await retry;
+  assert.equal(state.pendingMailCount.value,0);assert.equal(state.pendingMailError.value,false);
+});
 
 test('receipt shortcut opens once and an unverified posting remains a source clue', async t => {
   const state = await intakePage(t, async () => ({ usable: true, sourceState: 'approved', deptId: 'dept-a', positionName: 'Other job' }),

@@ -4,10 +4,10 @@ import { useAuthStore } from '@/stores/auth.store';
 import { recruitmentIntakesApi } from '@/api/recruitment-intakes.api';
 import type { RecruitmentMailReview } from '@/types/recruitment-intake.types';
 import { intakeError } from '../intake-presentation';
-import { formatDate } from '@/utils/date';
+import { formatInterviewTime } from '@/views/talent/interview-time';
 
 const props=defineProps<{classification:'uncertain'|'other';refreshKey:number}>();
-const emit=defineEmits<{close:[];openIntake:[id:string];busy:[value:boolean]}>();
+const emit=defineEmits<{close:[];openIntake:[id:string];busy:[value:boolean];changed:[]}>();
 const auth=useAuthStore(),rows=ref<RecruitmentMailReview[]>([]),total=ref(0),page=ref(1),loading=ref(false),busy=ref(''),error=ref('');
 let epoch=0;
 async function load(){
@@ -18,7 +18,7 @@ async function load(){
 }
 async function classify(row:RecruitmentMailReview,classification:'resume'|'other'){
   if(busy.value||loading.value)return;const token=epoch,actor=auth.user?.id,scope=props.classification;busy.value=row.id;emit('busy',true);error.value='';
-  try{const result=await recruitmentIntakesApi.classifyMail(row.id,row.revision,classification);if(token!==epoch||actor!==auth.user?.id)return;await load();if(result.intakeId&&actor===auth.user?.id&&scope===props.classification)emit('openIntake',result.intakeId);}
+  try{const result=await recruitmentIntakesApi.classifyMail(row.id,row.revision,classification);if(token!==epoch||actor!==auth.user?.id)return;emit('changed');await load();if(result.intakeId&&actor===auth.user?.id&&scope===props.classification)emit('openIntake',result.intakeId);}
   catch(cause){if(token===epoch)error.value=intakeError(cause);}
   finally{busy.value='';emit('busy',false);}
 }
@@ -35,7 +35,7 @@ onBeforeUnmount(()=>{epoch++;});
     <div class="mail-review-rows">
       <el-empty v-if="!loading&&!rows.length&&!error" :description="classification==='other'?'暂无其他邮件':'没有待确认邮件'" :image-size="40" />
       <article v-for="row in rows" :key="row.id">
-        <div class="mail-review-info"><strong>{{ row.subject||'无主题邮件' }}</strong><p>{{ row.mailboxName||'招聘邮箱' }} · {{ formatDate(row.receivedAt) }}</p><p v-if="row.sender">{{ row.sender }}</p><p v-if="row.attachmentNames.length">附件：{{ row.attachmentNames.join('、') }}</p><p>{{ row.classificationReason }}</p></div>
+        <div class="mail-review-info"><strong>{{ row.subject||'无主题邮件' }}</strong><p>{{ row.mailboxName||'招聘邮箱' }} · {{ formatInterviewTime(row.receivedAt).slice(0,16) }}</p><p v-if="row.sender">{{ row.sender }}</p><p v-if="row.attachmentNames.length">附件：{{ row.attachmentNames.join('、') }}</p><p>{{ row.classificationReason }}</p></div>
         <div class="mail-review-actions"><el-button type="primary" :loading="busy===row.id" :disabled="!!busy" @click="classify(row,'resume')">作为简历</el-button><el-button v-if="classification!=='other'" :disabled="!!busy" @click="classify(row,'other')">忽略</el-button></div>
       </article>
     </div>

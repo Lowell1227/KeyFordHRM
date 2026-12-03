@@ -8,6 +8,7 @@ export interface RecruitmentIntake {
   id: string; revision: number; state: IntakeState; transport: 'manual' | 'email'; sourceChannel: TalentSourceChannel | null;
   ownerId: string; ownerName?: string | null; postingId: string | null; demandId: string | null;
   positionName: string | null; nextFollowUpAt: string | null; sourceNotes: string | null;
+  demand?: { positionName: string | null; departmentName: string | null; deleted: boolean } | null;
   candidateDraft: TalentCandidateInput | null; applicationDraft: IntakeApplication | null; files: IntakeFile[];
   parseStatus: 'idle' | 'processing' | 'succeeded' | 'failed'; parseResult: ResumeParseResult | null; parseMessage: string | null; issues: string[];
   candidateId: string | null; applicationId: string | null; candidateUrl: string | null; applicationUrl: string | null;

@@ -18,6 +18,7 @@ export interface RecruitmentIntakeView {
   id: string; revision: number; state: RecruitmentIntakeState; transport: 'manual' | 'email';
   ownerId: string; ownerName: string | null; sourceChannel: string | null;
   postingId: string | null; demandId: string | null; positionName: string | null;
+  demand?: { positionName: string | null; departmentName: string | null; deleted: boolean } | null;
   sourceNotes: string | null; nextFollowUpAt: string | null;
   followUpSources?: Array<{ intakeId: string; nextFollowUpAt: string; primary: boolean }>;
   candidateDraft: Record<string, unknown> | null; applicationDraft: Record<string, unknown> | null;
