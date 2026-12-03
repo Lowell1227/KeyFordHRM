@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
@@ -32,6 +32,8 @@ export class RecruitmentIntakesController {
   file(@Param('id',new ParseUUIDPipe()) id:string,@Param('fileId',new ParseUUIDPipe()) fileId:string,@CurrentUser() user:AuthUser){return this.intakes.file(id,fileId,user);}
   @Post(':id/parse') parse(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ParseRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.parse(id,input,user);}
   @Post(':id/confirm') confirm(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ConfirmRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.confirm(id,input,user);}
+  @Post(':id/delete') @HttpCode(200) delete(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:RecruitmentIntakeVersionDto,@CurrentUser() user:AuthUser){return this.intakes.trash(id,input.expectedRevision,false,user);}
+  @Post(':id/restore') @HttpCode(200) restore(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:RecruitmentIntakeVersionDto,@CurrentUser() user:AuthUser){return this.intakes.trash(id,input.expectedRevision,true,user);}
   @Post(':id/close') close(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:CloseRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.close(id,input,user);}
   @Post(':id/associate') associate(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:AssociateRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.associate(id,input,user);}
 }

@@ -11,6 +11,7 @@ const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? valu
 export class RecruitmentIntakeCandidateDraftDto extends PartialType(CreateTalentDto) {}
 export class RecruitmentIntakeApplicationDraftDto extends PartialType(CreateTalentApplicationDto) {}
 export class RecruitmentIntakeQueryDto extends PaginationDto {
+  @IsOptional() @IsIn(['current','deleted']) recordScope?: 'current'|'deleted';
   @IsOptional() @IsString() @MaxLength(100) keyword?: string;
   @IsOptional() @IsIn(RECRUITMENT_INTAKE_STATES) state?: string;
   @IsOptional() @IsUUID() ownerId?: string;
@@ -69,6 +70,7 @@ export class AssociateRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsInt() @Min(1) @Max(2147483646) expectedTargetRevision!: number;
 }
 export class SyncRecruitmentMailboxDto {
+  @IsOptional() @IsUUID() requestId?:string;
   @IsOptional() @IsString() @Matches(/^h[a-f0-9]{19}$/) backfillId?:string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) limit = 10;
   @IsOptional() @IsString() @MaxLength(80) mailboxId?: string;

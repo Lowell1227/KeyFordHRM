@@ -36,11 +36,13 @@ export function intakeListParse(row: RecruitmentIntake) {
   return row.parseStatus === 'failed' ? '解析未完成' : row.parseStatus === 'processing' ? '解析中' : '未解析';
 }
 export function intakeListState(row: RecruitmentIntake): { label: string; type: 'info' | 'primary' | 'warning' | 'success' } {
+  if(row.deletedAt)return {label:'已删除',type:'info'};
   if (row.associatedToId) return { label: '已关联', type: 'info' };
   const types = { awaiting_resume: 'info', pending_review: 'primary', needs_material: 'warning', completed: 'success', closed: 'info' } as const;
   return { label: INTAKE_STATE_LABELS[row.state], type: types[row.state] };
 }
 export function intakeListAction(row: RecruitmentIntake) {
+  if(row.deletedAt)return '查看详情';
   if (row.associatedToId) return '查看原收件';
   if (row.state === 'completed') return row.applicationId ? '查看应聘' : row.candidateId ? '查看人才' : '查看简历';
   if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeListMaterial(row) !== '缺少简历材料') return '核对入库';
@@ -113,7 +115,7 @@ export function validatePosting(value: PostingFields): Record<string, string> {
   return errors;
 }
 export function intakeEventLabel(action: string): string {
-  return ({ create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
+  return ({ delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
     start_intake_parse: '开始解析', finish_intake_parse: '解析完成', fail_intake_parse: '解析未完成', confirm_intake: '确认入库',
     create_posting: '登记外部职位', update_posting: '修改职位归属', remap_posting: '更换职位归属', receive_mail_intake: '收到邮件简历', associate_intake_source: '关联邮件来源' } as Record<string, string>)[action] || '资料更新';
 }

@@ -8,6 +8,8 @@ export const recruitmentIntakesApi = {
   classifyMail(id:string,expectedRevision:number,classification:'resume'|'other'):Promise<{intakeId:string|null}> { return http.post(`${base}/mail-reviews/${encodeURIComponent(id)}/classify`,{expectedRevision,classification},{...silent,timeout:60000}) as unknown as Promise<{intakeId:string|null}>; },
   list(query: IntakeQuery): Promise<Paginated<RecruitmentIntake>> { return http.get(base, { params: query, ...silent }) as unknown as Promise<Paginated<RecruitmentIntake>>; },
   detail(id: string): Promise<RecruitmentIntake> { return http.get(`${base}/${encodeURIComponent(id)}`, silent) as unknown as Promise<RecruitmentIntake>; },
+  remove(id:string,expectedRevision:number):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/delete`,{expectedRevision},silent) as unknown as Promise<RecruitmentIntake>;},
+  restore(id:string,expectedRevision:number):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/restore`,{expectedRevision},silent) as unknown as Promise<RecruitmentIntake>;},
   create(body: IntakeCreate): Promise<RecruitmentIntake> { return http.post(base, body, silent) as unknown as Promise<RecruitmentIntake>; },
   update(id: string, body: IntakeUpdate): Promise<RecruitmentIntake> { return http.patch(`${base}/${encodeURIComponent(id)}`, body, silent) as unknown as Promise<RecruitmentIntake>; },
   upload(id: string, expectedRevision: number, file: File): Promise<RecruitmentIntake> {
@@ -24,5 +26,5 @@ export const recruitmentIntakesApi = {
   associate(id: string, body: { expectedRevision: number; targetIntakeId: string; expectedTargetRevision: number }): Promise<RecruitmentIntake> { return http.post(`${base}/${encodeURIComponent(id)}/associate`, body, silent) as unknown as Promise<RecruitmentIntake>; },
   mailboxes(): Promise<MailboxChoice[]> { return http.get(`${base}/mailboxes`, silent) as unknown as Promise<MailboxChoice[]>; },
   mailStatus(mailboxId?: string): Promise<MailboxStatus> { return http.get(`${base}/mailbox/status`, { ...silent, ...(mailboxId ? { params: { mailboxId } } : {}) }) as unknown as Promise<MailboxStatus>; },
-  syncMail(limit = 10, mailboxId?: string): Promise<MailboxSyncResult> { return http.post(`${base}/mailbox/sync`, { limit, ...(mailboxId ? { mailboxId } : {}) }, { ...silent, timeout: 60000 }) as unknown as Promise<MailboxSyncResult>; },
+  syncMail(limit = 10, mailboxId?: string,requestId?:string): Promise<MailboxSyncResult> { return http.post(`${base}/mailbox/sync`, { limit, ...(mailboxId ? { mailboxId } : {}),...(requestId?{requestId}:{}) }, { ...silent, timeout: 60000 }) as unknown as Promise<MailboxSyncResult>; },
 };

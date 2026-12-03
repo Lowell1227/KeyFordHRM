@@ -18,7 +18,7 @@ import { StartRecruitmentBackfillDto } from './recruitment-intakes.dto';
 import { ApprovedMailBackfill, backfillStateId, decodeBackfillCursor, encodeBackfillCursor } from './recruitment-mail-backfill';
 import { lockRecruitmentSources, recruitmentSourceTx, sourceFingerprint, sourceOwner } from './recruitment-postings.service';
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
-import type { RecruitmentIntakeView, RecruitmentMailboxSyncView } from './recruitment-intakes.types';
+import type { RecruitmentIntakeView, RecruitmentMailboxSyncView, RecruitmentMailboxReadProgress } from './recruitment-intakes.types';
 import { intakeFollowUpSources, selectIntakeFollowUpSource, transferIntakeFollowUpPlan } from './talent-follow-up-transfer';
 
 const include = { files: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.RecruitmentIntakeInclude;
@@ -58,6 +58,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     if (!Number.isInteger(expected) || row.revision !== expected) throw new ConflictException('收件资料已更新，请保留输入并刷新后重试');
   }
   private open(row: RecruitmentIntake) {
+    if(row.deletedAt)throw new ConflictException('收件已删除，请先恢复后办理');
     if (!OPEN.includes(row.state) || row.associatedToId) throw new ConflictException('该来源待办已办结或关闭，不能继续修改');
   }
   private async row(tx: Prisma.TransactionClient, id: string) {
@@ -122,7 +123,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const files=[...row.files,...related.flatMap(source=>source.files)];
     const ownerName=summary ? summary.ownerName : (await this.db.user.findUnique({where:{id:row.ownerId},select:{name:true}}))?.name ?? null;
     const mailRow=row.transport==='email' ? row : related.find(source=>source.transport==='email');
-    const result: RecruitmentIntakeView={id:row.id,revision:row.revision,state:row.state as RecruitmentIntakeView['state'],transport:row.transport as 'manual'|'email',
+    const result: RecruitmentIntakeView={id:row.id,revision:row.revision,deletedAt:row.deletedAt?.toISOString()??null,state:row.state as RecruitmentIntakeView['state'],transport:row.transport as 'manual'|'email',
       ownerId:row.ownerId,ownerName,sourceChannel:row.sourceChannel,postingId:row.postingId,demandId:row.demandId,
       ...(summary ? {demand:summary.demand} : {}),
       positionName:row.positionName,sourceNotes:row.sourceNotes,nextFollowUpAt:row.nextFollowUpAt?.toISOString() ?? null,
@@ -146,7 +147,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   private async expireParsing(user:AuthUser,id?:string) {
     await this.db.$transaction(async tx=>{
       await this.lock(tx,user);
-      const rows=await tx.recruitmentIntake.findMany({where:{...(id?{id}:{}),state:{in:OPEN},parseStatus:'processing',parseDeadlineAt:{lte:new Date()}}});
+      const rows=await tx.recruitmentIntake.findMany({where:{deletedAt:null,...(id?{id}:{}),state:{in:OPEN},parseStatus:'processing',parseDeadlineAt:{lte:new Date()}}});
       for(const old of rows) {
         const row=await tx.recruitmentIntake.update({where:{id:old.id},data:{state:'needs_material',parseStatus:'failed',parseToken:null,parseMessage:'解析超时或服务已中断，可重试或手工填写',revision:{increment:1},updatedAt:new Date()}});
         await this.event(tx,row,user,'parse_expired');
@@ -156,7 +157,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   async list(query:RecruitmentIntakeQueryDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user); await this.expireParsing(user);
     const keyword=query.keyword?.trim();
-    const clauses:Prisma.Sql[]=[Prisma.sql`TRUE`];
+    const clauses:Prisma.Sql[]=[query.recordScope==='deleted'?Prisma.sql`i.deleted_at IS NOT NULL`:Prisma.sql`i.deleted_at IS NULL`];
     if(query.state)clauses.push(Prisma.sql`i.state=${query.state}`);
     if(query.ownerId)clauses.push(Prisma.sql`i.owner_id=${query.ownerId}::uuid`);
     if(query.demandId)clauses.push(Prisma.sql`i.demand_id=${query.demandId}::uuid`);
@@ -234,6 +235,17 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       await this.event(tx,row,user,'close_intake',reason);
     },recruitmentSourceTx);
     this.parsing.get(id)?.abort();return this.detail(id,user);
+  }
+  async trash(id:string,expectedRevision:number,restore:boolean,user:AuthUser){
+    await this.db.$transaction(async tx=>{
+      await this.lock(tx,user);const old=await this.row(tx,id);
+      if(restore?!old.deletedAt:!!old.deletedAt)return;
+      this.revision(old,expectedRevision);
+      if(old.parseStatus==='processing')throw new ConflictException('简历正在解析，请结束后再删除');
+      const row=await tx.recruitmentIntake.update({where:{id},data:{deletedAt:restore?null:new Date(),deletedById:restore?null:user.id,revision:{increment:1},updatedAt:new Date()}});
+      await this.event(tx,row,user,restore?'restore_intake':'delete_intake',restore?'恢复收件记录':'删除收件记录，保留原邮件、人才及去重标记');
+    },recruitmentSourceTx);
+    return this.detail(id,user);
   }
   async associate(id:string,input:AssociateRecruitmentIntakeDto,user:AuthUser) {
     if(id===input.targetIntakeId)throw new BadRequestException('不能关联到自身');
@@ -446,11 +458,17 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       return {...item,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
     }));
   }
+  private mailboxProgress(state:{readProgress:Prisma.JsonValue|null;leaseToken:string|null;leaseUntil:Date|null}|null):RecruitmentMailboxReadProgress|null {
+    const progress=state?.readProgress as unknown as RecruitmentMailboxReadProgress|null;
+    if(!progress||!['running','completed','partial','failed','interrupted'].includes(progress.status))return null;
+    return progress.status==='running'&&(!state?.leaseToken||!state.leaseUntil||state.leaseUntil.getTime()<=Date.now())
+      ? {...progress,status:'interrupted'} : progress;
+  }
   async mailboxStatus(user:AuthUser,mailboxId?:string) {
     await assertRecruitmentEditor(this.db,user);
     const selected=mailboxId&&typeof this.mailbox.select==='function'?this.mailbox.select(mailboxId):null;
     const state=await this.db.recruitmentMailboxState.findUnique({where:{id:selected?.stateId??'primary'}});
-    return {configured:this.mailbox.status().configured,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
+    return {configured:this.mailbox.status().configured,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null,progress:this.mailboxProgress(state)};
   }
   async syncMailbox(input:SyncRecruitmentMailboxDto,user:AuthUser):Promise<RecruitmentMailboxSyncView> {
     await assertRecruitmentEditor(this.db,user);
@@ -459,18 +477,21 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const stateId=selected.stateId;
     const limit=input.limit??10;if(!Number.isInteger(limit)||limit<1||limit>20)throw new BadRequestException('每次最多读取20封邮件');
     const token=randomUUID();
+    const progress:RecruitmentMailboxReadProgress={requestId:input.requestId??randomUUID(),status:'running',phase:'reading',startedAt:new Date().toISOString(),finishedAt:null,limit,processed:0,total:null,synced:0,skipped:0,failed:0,pendingConfirmation:0,ignored:0,hasMore:false};
     const before=await this.db.$transaction(async tx=>{
       await this.lock(tx,user);
       const old=await tx.recruitmentMailboxState.upsert({where:{id:stateId},create:{id:stateId},update:{}});
       if(old.leaseToken&&old.leaseUntil&&old.leaseUntil.getTime()>Date.now())throw new ConflictException('已有邮箱同步正在进行，请稍后查看或重试');
-      await tx.recruitmentMailboxState.update({where:{id:stateId},data:{leaseToken:token,leaseUntil:new Date(Date.now()+LEASE_MS)}});return old;
+      await tx.recruitmentMailboxState.update({where:{id:stateId},data:{leaseToken:token,leaseUntil:new Date(Date.now()+LEASE_MS),readProgress:json(progress)}});return old;
     },recruitmentSourceTx);
     let synced=0,skipped=0,failed=0,hasMore=false,pendingConfirmation=0,ignored=0;
+    const snapshot=()=>({...progress,synced,skipped,failed,pendingConfirmation,ignored,hasMore});
+    const saveProgress=()=>this.db.recruitmentMailboxState.updateMany({where:{id:stateId,leaseToken:token},data:{readProgress:json(snapshot())}});
     try {
       const page=normalizeRecruitmentMailboxPage(await selected.readPage({...(before.cursor?{cursor:before.cursor}:{}),limit}));
       if(page.messages.length>limit||page.nextCursor!==null&&page.nextCursor===before.cursor)throw new ServiceUnavailableException('邮箱分页返回无效，本页未完成');
       if(before.mailboxKey&&(before.mailboxKey!==page.mailboxKey||before.authorizedFrom?.toISOString()!==page.authorizedFrom))throw new ConflictException('邮箱或授权范围已变化，须由受控接入流程核对同步位置');
-      hasMore=page.nextCursor!==null;
+      hasMore=page.nextCursor!==null;progress.total=page.messages.length;progress.phase='importing';await saveProgress();
       await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{mailboxKey:page.mailboxKey,authorizedFrom:new Date(page.authorizedFrom)}});},recruitmentSourceTx);
       for(const message of page.messages) {
         if(message.classification&&message.classification!=='resume') {
@@ -484,7 +505,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
             },recruitmentSourceTx);
             if(!created)skipped++;else if(message.classification==='other')ignored++;else pendingConfirmation++;
           }catch{failed++;}
-          continue;
+          progress.processed++;await saveProgress();continue;
         }
         for(const unit of recruitmentMailUnits(message)) {
         let stored:StoredFileMeta|undefined,used=false;
@@ -522,13 +543,20 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         }catch{used=false;failed++;}
         finally{if(stored&&!used)await this.discardIfUnbound(stored.objectKey);}
       }
+      progress.processed++;await saveProgress();
       }
-      if(!failed)await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{cursor:page.nextCursor??page.checkpointCursor??null,lastSyncedAt:new Date(),leaseToken:null,leaseUntil:null}});},recruitmentSourceTx);
+      progress.status=failed?'partial':'completed';progress.phase='done';progress.finishedAt=new Date().toISOString();
+      if(!failed)await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{cursor:page.nextCursor??page.checkpointCursor??null,lastSyncedAt:new Date(),leaseToken:null,leaseUntil:null,readProgress:json(snapshot())}});},recruitmentSourceTx);
+      else await saveProgress();
+    }catch(cause){
+      progress.status='failed';progress.phase='done';progress.finishedAt=new Date().toISOString();
+      // Best-effort status must not replace the original read error or advance its checkpoint.
+      await saveProgress().catch(()=>{});throw cause;
     }finally{
       await this.db.recruitmentMailboxState.updateMany({where:{id:stateId,leaseToken:token},data:{leaseToken:null,leaseUntil:null}});
     }
     const state=await this.db.recruitmentMailboxState.findUnique({where:{id:stateId}});
-    return {configured:true,synced,skipped,failed,pendingConfirmation,ignored,complete:failed===0,hasMore,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
+    return {configured:true,synced,skipped,failed,pendingConfirmation,ignored,complete:failed===0,hasMore,progress:snapshot(),lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
   }
   async mailReviews(query:RecruitmentMailReviewQueryDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user);

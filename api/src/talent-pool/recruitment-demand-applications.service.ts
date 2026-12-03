@@ -49,7 +49,7 @@ export class RecruitmentDemandApplicationsService {
       let intakes: Record<string, number> | null = null;
       if (canEditRecruitment(actor)) {
         intakes = { awaiting_resume: 0, pending_review: 0, needs_material: 0 };
-        const intakeRows = await tx.recruitmentIntake.groupBy({ by: ['state'], where: { demandId: id,
+        const intakeRows = await tx.recruitmentIntake.groupBy({ by: ['state'], where: { demandId: id, deletedAt:null,
           state: { in: ['awaiting_resume', 'pending_review', 'needs_material'] }, associatedToId: null }, _count: { _all: true } });
         for (const row of intakeRows) intakes[row.state] = row._count._all;
       }

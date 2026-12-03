@@ -15,6 +15,7 @@ export interface RecruitmentIntakeFileView {
   id: string; fileName: string; mimeType: string; fileSize: number; url: string; createdAt: string;
 }
 export interface RecruitmentIntakeView {
+  deletedAt: string|null;
   id: string; revision: number; state: RecruitmentIntakeState; transport: 'manual' | 'email';
   ownerId: string; ownerName: string | null; sourceChannel: string | null;
   postingId: string | null; demandId: string | null; positionName: string | null;
@@ -31,9 +32,16 @@ export interface RecruitmentIntakeView {
   createdAt: string; updatedAt: string; events?: RecruitmentSourceEventView[];
 }
 export interface RecruitmentMailboxSyncView {
+  progress?: RecruitmentMailboxReadProgress;
   pendingConfirmation?: number; ignored?: number;
   configured: boolean; synced: number; skipped: number; failed: number; complete: boolean;
   hasMore: boolean; lastSyncedAt: string | null;
+}
+export interface RecruitmentMailboxReadProgress {
+  requestId:string;
+  status:'running'|'completed'|'partial'|'failed'|'interrupted';
+  phase:'reading'|'importing'|'done';startedAt:string;finishedAt:string|null;limit:number;
+  processed:number;total:number|null;synced:number;skipped:number;failed:number;pendingConfirmation:number;ignored:number;hasMore:boolean;
 }
 /**
  * Routes (all editor-only): GET/POST /recruitment-intakes; GET/PATCH /:id;

@@ -2376,12 +2376,15 @@ model RecruitmentIntake {
   applicationId String? @map("application_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+  deletedById String? @map("deleted_by_id") @db.Uuid
   files RecruitmentIntakeFile[]
   events RecruitmentIntakeEvent[]
   @@unique([mailboxKey, messageId, sourcePartId])
   @@index([state, updatedAt])
   @@index([demandId, updatedAt])
   @@index([associatedToId])
+  @@index([deletedAt, state])
   @@map("recruitment_intakes")
 }
 
@@ -2443,6 +2446,7 @@ model RecruitmentMailboxState {
   leaseToken String? @map("lease_token") @db.Uuid
   leaseUntil DateTime? @map("lease_until") @db.Timestamptz(6)
   lastSyncedAt DateTime? @map("last_synced_at") @db.Timestamptz(6)
+  readProgress Json? @map("read_progress")
   @@map("recruitment_mailbox_states")
 }
 

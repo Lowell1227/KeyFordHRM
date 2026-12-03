@@ -130,6 +130,12 @@ function workflow(t, options = {}) {
   return { state, calls, canEdit, auth, confirmations };
 }
 
+test('deleted receipts stay read-only and do not fill suggestions until explicitly restored', async t => {
+  const f=workflow(t,{api:{detail:async()=>intake({deletedAt:'2037-01-01T00:00:00Z',candidateDraft:{},parseStatus:'succeeded',parseResult:{fields:{name:'Fictional recognized'}}})}});
+  await f.state.open('intake-a');assert.equal(f.state.editable.value,false);assert.equal(f.state.draft.value.name,undefined);
+  await f.state.save();await f.state.confirm('candidate_only');assert.equal(f.calls.length,0);
+});
+
 test('a phone check error belongs only to the checked number; confirmation retries before writing', async t => {
   const checked = [];
   let rejectFirst;

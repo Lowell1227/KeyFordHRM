@@ -19,6 +19,11 @@ const enabledLabel = (row: SystemConfigurationView) => {
   return !entry ? '状态待核实' : entry.enabled ? '已启用' : '未启用';
 };
 const hasPendingDraft = (row: SystemConfigurationView) => row.revision > 0 && row.revision !== row.appliedRevision;
+function verificationLabel(row:SystemConfigurationView){
+  if(row.verification==='passed')return row.testKind==='connection'?'收信连接通过':'配置已核对，收信未测试';
+  if(row.verification==='failed')return row.testKind==='connection'?'收信连接未通过':'配置检查未通过';
+  return row.verification==='unknown'?'尚无收信核验记录':'待测试收信';
+}
 function lastRead(row: SystemConfigurationView) {
   const entry = status.value.find(item => item.id === row.id);
   return entry?.lastSyncedAt ? new Date(entry.lastSyncedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : entry ? '尚未读取' : '状态待核实';
@@ -66,7 +71,7 @@ onBeforeUnmount(() => { version++; });
       <el-table :data="rows" height="100%" class="app-table" :empty-text="error ? '邮箱读取失败' : '尚未添加招聘邮箱'">
         <el-table-column label="邮箱名称 / 账号" min-width="220"><template #default="{ row }"><strong>{{ mailboxName(row as SystemConfigurationView) }}</strong><div>{{ field(row as SystemConfigurationView, 'RECRUITMENT_MAIL_ACCOUNT') || '账号待填写' }}</div><div v-if="hasPendingDraft(row as SystemConfigurationView)">以上为草稿，尚未应用</div></template></el-table-column>
         <el-table-column label="保存的文件夹" min-width="150"><template #default="{ row }">{{ field(row as SystemConfigurationView, 'RECRUITMENT_MAIL_FOLDER') || '目录待填写' }}<div v-if="hasPendingDraft(row as SystemConfigurationView)">草稿目录尚未应用</div></template></el-table-column>
-        <el-table-column label="保存 / 应用" min-width="150"><template #default="{ row }">{{ row.revision ? '已保存版本 ' + row.revision : row.source === 'deployment' ? '使用部署配置' : '尚未保存' }} · {{ row.appliedRevision ? '已应用版本 ' + row.appliedRevision : '系统内版本未应用' }}<div>{{ row.verification === 'passed' ? '当前保存版本核验通过' : row.verification === 'failed' ? '当前保存版本核验失败' : row.verification === 'unknown' ? '本页面尚无核验记录' : '当前保存版本待核验' }}</div></template></el-table-column>
+        <el-table-column label="保存 / 应用" min-width="150"><template #default="{ row }">{{ row.revision ? '已保存版本 ' + row.revision : row.source === 'deployment' ? '使用部署配置' : '尚未保存' }} · {{ row.appliedRevision ? '已应用版本 ' + row.appliedRevision : '系统内版本未应用' }}<div>{{ verificationLabel(row as SystemConfigurationView) }}</div></template></el-table-column>
         <el-table-column label="当前读取开关" width="125"><template #default="{ row }">{{ enabledLabel(row as SystemConfigurationView) }}</template></el-table-column>
         <el-table-column label="上次读取" min-width="165"><template #default="{ row }">{{ lastRead(row as SystemConfigurationView) }}</template></el-table-column>
         <el-table-column label="操作" width="90" fixed="right"><template #default="{ row }"><RouterLink :to="destination(row as SystemConfigurationView)" :aria-label="'维护' + mailboxName(row as SystemConfigurationView)">维护邮箱</RouterLink></template></el-table-column>
@@ -77,7 +82,7 @@ onBeforeUnmount(() => { version++; });
         <el-empty v-if="!loading && !rows.length" :description="error ? '邮箱读取失败' : '尚未添加招聘邮箱'" />
         <MobileResultCard v-for="row in rows" :key="row.id">
           <template #title>{{ mailboxName(row) }}</template><template #status>{{ enabledLabel(row) }}</template>
-          <dl><dt>账号</dt><dd>{{ field(row, 'RECRUITMENT_MAIL_ACCOUNT') || '待填写' }}</dd><dt>保存的文件夹</dt><dd>{{ field(row, 'RECRUITMENT_MAIL_FOLDER') || '待填写' }}</dd><dt>保存 / 应用</dt><dd>{{ row.revision ? '已保存版本 ' + row.revision : row.source === 'deployment' ? '使用部署配置' : '尚未保存' }} / {{ row.appliedRevision ? '已应用版本 ' + row.appliedRevision : '系统内版本未应用' }}</dd><dt>核验</dt><dd>{{ row.verification === 'passed' ? '当前保存版本核验通过' : row.verification === 'failed' ? '当前保存版本核验失败' : row.verification === 'unknown' ? '本页面尚无核验记录' : '当前保存版本待核验' }}</dd><dt>上次读取</dt><dd>{{ lastRead(row) }}</dd></dl>
+          <dl><dt>账号</dt><dd>{{ field(row, 'RECRUITMENT_MAIL_ACCOUNT') || '待填写' }}</dd><dt>保存的文件夹</dt><dd>{{ field(row, 'RECRUITMENT_MAIL_FOLDER') || '待填写' }}</dd><dt>保存 / 应用</dt><dd>{{ row.revision ? '已保存版本 ' + row.revision : row.source === 'deployment' ? '使用部署配置' : '尚未保存' }} / {{ row.appliedRevision ? '已应用版本 ' + row.appliedRevision : '系统内版本未应用' }}</dd><dt>核验</dt><dd>{{ verificationLabel(row) }}</dd><dt>上次读取</dt><dd>{{ lastRead(row) }}</dd></dl>
           <p v-if="hasPendingDraft(row)">账号和文件夹为草稿，尚未应用。</p>
           <template #actions><RouterLink :to="destination(row)" :aria-label="'维护' + mailboxName(row)">维护邮箱</RouterLink></template>
         </MobileResultCard>

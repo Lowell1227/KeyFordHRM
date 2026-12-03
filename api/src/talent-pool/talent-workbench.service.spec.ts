@@ -364,7 +364,7 @@ describe('recruitment workbench read projection', () => {
     const calls = tx.recruitmentIntake.findMany.mock.calls as any[];
     expect(calls).toHaveLength(2);
     for (const [index, [query]] of calls.entries()) {
-      expect(query.where).toEqual({ ownerId: user.id, associatedToId: null,
+      expect(query.where).toEqual({ ownerId: user.id, associatedToId: null, deletedAt:null,
         state: { in: index === 0 ? ['awaiting_resume', 'pending_review', 'needs_material'] : ['pending_review', 'needs_material'] },
         demandId: index === 0 ? null : { not: null },
       });

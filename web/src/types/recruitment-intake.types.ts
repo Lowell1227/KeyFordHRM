@@ -4,6 +4,7 @@ export type IntakeState = 'awaiting_resume' | 'pending_review' | 'needs_material
 export interface IntakeFile { id: string; fileName: string; mimeType: string; fileSize: number; url: string; createdAt: string }
 export interface IntakeEvent { id: string; action: string; revision: number; createdAt: string; actorName?: string | null; reason?: string | null; metadata?: Record<string, unknown>; snapshot?: Record<string, unknown> }
 export interface RecruitmentIntake {
+  deletedAt?:string|null;
   followUpSources?: Array<{ intakeId: string; nextFollowUpAt: string; primary: boolean }>;
   id: string; revision: number; state: IntakeState; transport: 'manual' | 'email'; sourceChannel: TalentSourceChannel | null;
   ownerId: string; ownerName?: string | null; postingId: string | null; demandId: string | null;
@@ -23,7 +24,7 @@ export interface IntakeFields {
 }
 export interface IntakeCreate extends IntakeFields { requestId: string }
 export interface IntakeUpdate extends IntakeFields { expectedRevision: number }
-export interface IntakeQuery { state?: IntakeState; ownerId?: string; workQueue?: 'review' | 'assignment'; sourceChannel?: string; demandId?: string; postingId?: string; keyword?: string; page?: number; pageSize?: number }
+export interface IntakeQuery { recordScope?:'current'|'deleted';state?: IntakeState; ownerId?: string; workQueue?: 'review' | 'assignment'; sourceChannel?: string; demandId?: string; postingId?: string; keyword?: string; page?: number; pageSize?: number }
 export interface IntakeApplication { deptId?: string | null; positionName?: string; ownerId?: string; recruitmentBatch?: string | null; expectedEntryDate?: string | null; intentDemandId?: string | null; sourceChannel?: TalentSourceChannel | null }
 export interface IntakeConfirm {
   followUpPlanAction?: 'keep' | 'replace'; expectedFollowUpPlanId?: string | null;
@@ -39,7 +40,12 @@ export interface RecruitmentPosting {
 }
 export interface PostingFields { demandId: string; channel: string; name: string; url: string; externalId?: string | null; verifiedIdentity: boolean; evidence?: string | null; ownerId?: string; active?: boolean }
 export interface PostingQuery { demandId?: string; keyword?: string; page?: number; pageSize?: number }
-export interface MailboxStatus { configured: boolean; issue?: string | null }
+export interface MailboxReadProgress {
+  requestId?:string;status:'running'|'completed'|'partial'|'failed'|'interrupted';phase:'reading'|'importing'|'done';
+  startedAt:string;finishedAt:string|null;limit:number;processed:number;total:number|null;
+  synced:number;skipped:number;failed:number;pendingConfirmation:number;ignored:number;hasMore:boolean;
+}
+export interface MailboxStatus { configured: boolean; issue?: string | null;lastSyncedAt?:string|null;progress?:MailboxReadProgress|null }
 export interface MailboxChoice { id: string; name: string; enabled: boolean; configured: boolean; lastSyncedAt: string | null }
-export interface MailboxSyncResult { configured: boolean; synced: number; skipped: number; failed: number; complete: boolean; hasMore: boolean; lastSyncedAt: string | null; pendingConfirmation?:number;ignored?:number }
+export interface MailboxSyncResult { progress?:MailboxReadProgress;configured: boolean; synced: number; skipped: number; failed: number; complete: boolean; hasMore: boolean; lastSyncedAt: string | null; pendingConfirmation?:number;ignored?:number }
 export interface RecruitmentMailReview { id:string;revision:number;mailboxId:string;mailboxName:string|null;messageId:string;subject:string;sender:string;attachmentNames:string[];receivedAt:string;classification:'uncertain'|'other';classificationReason:string }

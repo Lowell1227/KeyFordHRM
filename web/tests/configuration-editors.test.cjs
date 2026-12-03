@@ -276,4 +276,7 @@ test('mailbox status distinguishes an unavailable runtime from a disabled mailbo
   assert.equal(state.enabledLabel(row), '未启用');
   assert.equal(state.lastRead(row), '尚未读取');
   assert.equal(state.hasPendingDraft({ ...row, appliedRevision: row.revision }), false);
+  assert.equal(state.verificationLabel({...row,verification:'passed',testKind:'configuration'}),'配置已核对，收信未测试');
+  assert.equal(state.verificationLabel({...row,verification:'passed',testKind:'connection'}),'收信连接通过');
+  assert.equal(state.verificationLabel({...row,verification:'failed',testKind:'connection'}),'收信连接未通过');
 });

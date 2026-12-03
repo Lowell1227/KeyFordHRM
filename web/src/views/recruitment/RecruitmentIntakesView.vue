@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ConfigurationLink from '@/components/common/ConfigurationLink.vue';
+import RecruitmentMailboxProgress from './components/RecruitmentMailboxProgress.vue';
 import RecruitmentMailReviewPanel from './components/RecruitmentMailReviewPanel.vue';
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
@@ -49,14 +50,15 @@ async function openClassifiedIntake(id:string){await loadList();await open(id);}
 const { page, pageSize, total, pageSizeOptions } = usePagination();
 function routeState(): IntakeState | '' { const value = route.query.state; return typeof value === 'string' && Object.prototype.hasOwnProperty.call(INTAKE_STATE_LABELS, value) ? value as IntakeState : ''; }
 function routeWorkQueue(): 'review' | 'assignment' | '' { return route.query.workQueue === 'review' || route.query.workQueue === 'assignment' ? route.query.workQueue : ''; }
-const filters = reactive({ state: routeState(), workQueue: routeWorkQueue(), keyword: '', ownerId: typeof route.query.ownerId === 'string' ? route.query.ownerId : '', sourceChannel: '' });
+const filters = reactive({ state: routeState(), workQueue: routeWorkQueue(), keyword: '', ownerId: typeof route.query.ownerId === 'string' ? route.query.ownerId : '', sourceChannel: '', recordScope:route.query.recordScope==='deleted'?'deleted' as const:'current' as const });
 const workQueueLabel = computed(() => filters.workQueue === 'assignment' ? '待归岗位' : filters.workQueue === 'review' ? '待核对简历' : '');
 const contextScopeName = ref('');
 const hasContextScope = computed(() => typeof route.query.demandId === 'string' || typeof route.query.postingId === 'string');
 const { mailboxes, selectedMailboxId, mailboxConfigured, mailboxError, syncing, mailMessage, mailboxesLoading,
-  loadMailboxes, syncMailbox } = useRecruitmentMailbox(canEdit, afterMailSynced);
+  loadMailboxes, syncMailbox,readMailboxStatus,progress,lastSyncedAt,reading } = useRecruitmentMailbox(canEdit, afterMailSynced);
 const hasUsableMailbox = computed(() => mailboxes.value.some(row => row.enabled && row.configured));
-const resumeConfigurationMissing = ref(false);
+const resumeConfigurationMissing = ref(false),rowActionBusy=ref(''),rowNotice=ref('');
+let trashEpoch=0;
 const owners = ref<TalentRecruitmentOwner[]>([]), postings = ref<RecruitmentPosting[]>([]), demands = ref<RecruitmentDemandView[]>([]);
 const directories = ref<RecruitmentDemandDirectories>({ departments: [], positions: [] });
 let listEpoch = 0, refsEpoch = 0;
@@ -66,10 +68,10 @@ async function loadList() {
   const token = ++listEpoch; loading.value = true; listError.value = '';
   try {
     const result = await recruitmentIntakesApi.list({ page: page.value, pageSize: pageSize.value, state: filters.state || undefined,
-      workQueue: filters.workQueue || undefined,
+      recordScope:filters.recordScope,workQueue: filters.workQueue || undefined,
       keyword: filters.keyword.trim() || undefined, ownerId: filters.ownerId || undefined, sourceChannel: filters.sourceChannel || undefined,
       ...(typeof route.query.demandId === 'string' ? { demandId: route.query.demandId } : {}), ...(typeof route.query.postingId === 'string' ? { postingId: route.query.postingId } : {}) });
-    if (token !== listEpoch || !canEdit.value) return; rows.value = result.items; total.value = result.total;
+    if (token !== listEpoch || !canEdit.value) return; const lastPage=Math.max(1,Math.ceil(result.total/pageSize.value));if(page.value>lastPage){page.value=lastPage;await loadList();return;}rows.value = result.items; total.value = result.total;
   } catch (cause) { if (token === listEpoch) { rows.value = []; total.value = 0; listError.value = intakeError(cause); } }
   finally { if (token === listEpoch) loading.value = false; }
 }
@@ -79,9 +81,9 @@ async function clearWorkQueue() {
   await router.replace({ query });
 }
 async function resetFilters() {
-  Object.assign(filters, { state: '', workQueue: '', keyword: '', ownerId: '', sourceChannel: '' }); page.value = 1;
-  const query = { ...route.query }; delete query.state; delete query.workQueue; delete query.ownerId;
-  if (route.query.state || route.query.workQueue || route.query.ownerId) await router.replace({ query }); else await loadList();
+  Object.assign(filters, { state: '', workQueue: '', keyword: '', ownerId: '', sourceChannel: '',recordScope:'current' }); page.value = 1;
+  const query = { ...route.query }; delete query.state; delete query.workQueue; delete query.ownerId;delete query.recordScope;
+  if (route.query.state || route.query.workQueue || route.query.ownerId || route.query.recordScope) await router.replace({ query }); else await loadList();
 }
 async function loadContextScope() {
   const demandId = route.query.demandId, postingId = route.query.postingId;
@@ -96,7 +98,7 @@ async function clearContextScope() {
   await router.replace({ query });
 }
 async function viewAllIntakes() {
-  Object.assign(filters, { state: '', workQueue: '', keyword: '', ownerId: '', sourceChannel: '' }); page.value = 1;
+  Object.assign(filters, { state: '', workQueue: '', keyword: '', ownerId: '', sourceChannel: '',recordScope:'current' }); page.value = 1;
   const query = { ...route.query }; for (const key of ['state', 'workQueue', 'ownerId', 'demandId', 'postingId']) delete query[key];
   await router.replace({ query }); await loadList();
 }
@@ -105,9 +107,9 @@ const { current, opened, loading: detailLoading, busy, editable, error, result, 
   fieldErrors, phone, reuseExisting, existingProfile, existingApplications, existingApplicationId, existingLoading, existingError,
   chosenSuggestions, closeReason, followUpPlanAction, existingFollowUpPlan,
   followUpSources, followUpSourceIntakeId, selectedFollowUpSource, followUpSourceError } = review;
-const leave = useRecruitmentLeaveGuard({ dirty: () => (opened.value && review.dirty.value) || unknown.value, busy: () => busy.value || syncing.value,
+const leave = useRecruitmentLeaveGuard({ dirty: () => (opened.value && review.dirty.value) || unknown.value, busy: () => busy.value || syncing.value || !!rowActionBusy.value,
   discard: () => { if (!unknown.value) review.reset(); } });
-const completedTarget = computed(() => intakeResultTarget(current.value));
+const completedTarget = computed(() => current.value?.deletedAt?null:intakeResultTarget(current.value));
 const selectedExistingApplication = computed(() => existingApplications.value.find(item => item.id === existingApplicationId.value));
 const existingTarget = computed(() => intakeResultTarget({ candidateId: existingProfile.value?.id, applicationId: selectedExistingApplication.value?.id }));
 const existingSourceLabel = computed(() => selectedExistingApplication.value?.sourceChannel ? TALENT_SOURCE_LABELS[selectedExistingApplication.value.sourceChannel] : '待核对');
@@ -131,7 +133,22 @@ const finalLabel = computed(() => {
   if (finalMode.value === 'candidate_only') return '存入人才库';
   return existingApplicationId.value ? '关联已有应聘' : '入库并建立应聘';
 });
-function handleRow(row: RecruitmentIntake) { const target = row.state === 'completed' ? intakeResultTarget(row) : null; if (target) void router.push(target); else void open(row.associatedToId || row.id); }
+function handleRow(row: RecruitmentIntake) { if(row.deletedAt){void open(row.id);return;}const target = row.state === 'completed' ? intakeResultTarget(row) : null; if (target) void router.push(target); else void open(row.associatedToId || row.id); }
+
+async function changeTrash(row:RecruitmentIntake,restore=false){
+  if(!canEdit.value||busy.value||rowActionBusy.value)return;
+  if(opened.value&&!await leave.prepareToLeave())return;
+  const epoch=++trashEpoch,actor=auth.user?.id;rowActionBusy.value=row.id;rowNotice.value='';
+  try{
+    if(!restore)await ElMessageBox.confirm('仅删除HRM收件记录，可在已删除中恢复；不会删除原邮件、人才或应聘。','删除收件',{confirmButtonText:'删除',cancelButtonText:'取消',type:'warning',closeOnClickModal:false});
+    if(epoch!==trashEpoch||actor!==auth.user?.id||!canEdit.value)return;
+    const result=await (restore?recruitmentIntakesApi.restore(row.id,row.revision):recruitmentIntakesApi.remove(row.id,row.revision));
+    if(epoch!==trashEpoch||actor!==auth.user?.id||!canEdit.value)return;
+    if(opened.value&&current.value?.id===row.id){await review.open(result.id);detailMode.value=restore?'review':'resume';}
+    await loadList();rowNotice.value=restore?'收件已恢复。':'收件已删除，可在已删除中恢复。';
+  }catch(cause){if(epoch===trashEpoch&&cause!=='cancel'&&cause!=='close')listError.value=intakeError(cause)+' 请刷新列表核对结果，不会自动重试删除或恢复。';}
+  finally{if(epoch===trashEpoch)rowActionBusy.value='';}
+}
 
 async function references(keyword = '') {
   if (!canEdit.value) return;
@@ -263,12 +280,12 @@ watch([() => current.value?.parseStatus, () => current.value?.id, opened, canEdi
   }
 });
 watch([canEdit, () => auth.user?.id], () => {
-  ++mailCountEpoch;pendingMailCount.value=null;pendingMailError.value=false;mailReviewTab.value='';
+  ++trashEpoch;rowActionBusy.value='';rowNotice.value='';++mailCountEpoch;pendingMailCount.value=null;pendingMailError.value=false;mailReviewTab.value='';
   ++listEpoch; ++refsEpoch; ++selectionEpoch; ++ownerQuery; ++postingQuery; ++demandQuery; ++awaitingQuery; rows.value = []; total.value = 0; owners.value = []; postings.value = []; demands.value = []; awaitingRows.value = [];
   page.value = 1;
   if (canEdit.value) { void refreshIntakes(); void references(); }
 }, { immediate: true });
-watch(() => route.query, () => { ++selectionEpoch; filters.state = routeState(); filters.workQueue = routeWorkQueue(); filters.ownerId = typeof route.query.ownerId === 'string' ? route.query.ownerId : ''; page.value = 1; if (canEdit.value) { void loadList(); void loadContextScope(); } });
+watch(() => route.query, () => { ++selectionEpoch; filters.recordScope=route.query.recordScope==='deleted'?'deleted':'current';filters.state = routeState(); filters.workQueue = routeWorkQueue(); filters.ownerId = typeof route.query.ownerId === 'string' ? route.query.ownerId : ''; page.value = 1; if (canEdit.value) { void loadList(); void loadContextScope(); } });
 watch(canEdit, allowed => { if (allowed) void loadContextScope(); }, { immediate: true });
 watch([() => route.query.action, canEdit, () => auth.user?.id], async ([action, allowed]) => {
   if (action !== 'receive' || !allowed || route.query.intakeId) return;
@@ -281,7 +298,7 @@ watch([() => route.query.intakeId, canEdit, () => auth.user?.id], ([id, allowed]
 }, { immediate: true });
 watch(opened, value => { if (!value) ++selectionEpoch; });
 watch(fieldErrors, value => { if (Object.keys(value).length) detailMode.value = 'review'; });
-onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountEpoch; });
+onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountEpoch;++trashEpoch; });
 </script>
 
 <template>
@@ -291,13 +308,14 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountE
         <el-select :fit-input-width="true" v-if="hasUsableMailbox && mailboxes.length > 1" v-model="selectedMailboxId" aria-label="选择招聘邮箱" placeholder="选择招聘邮箱" :loading="mailboxesLoading" :disabled="syncing || mailboxesLoading" class="intake-mailbox-select">
           <el-option v-for="mailbox in mailboxes" :key="mailbox.id" :value="mailbox.id" :label="mailbox.name + (!mailbox.enabled ? '（未启用）' : !mailbox.configured ? '（未就绪）' : '')" :disabled="!mailbox.enabled || !mailbox.configured" />
         </el-select>
-        <el-button v-if="hasUsableMailbox" :disabled="!selectedMailboxId || !mailboxConfigured || syncing" :loading="syncing" @click="syncMailbox">读取招聘邮箱</el-button>
+        <el-button v-if="hasUsableMailbox" :disabled="!selectedMailboxId || !mailboxConfigured || reading" :loading="reading" @click="syncMailbox">读取招聘邮箱</el-button>
         <el-button aria-label="待确认邮件" :disabled="busy||syncing||mailReviewBusy" @click="mailReviewTab=mailReviewTab==='uncertain'?'':'uncertain'"><span>待确认邮件</span><span class="mail-count" aria-hidden="true">{{ pendingMailError ? '数量未读取' : pendingMailCount ?? '…' }}</span></el-button>
         <el-button v-if="mailReviewTab" link :disabled="busy||syncing||mailReviewBusy" @click="mailReviewTab='other'">其他邮件</el-button>
       </template>
       <el-tooltip content="刷新收件列表"><el-button :icon="Refresh" aria-label="刷新收件列表" :disabled="!canEdit" @click="refreshIntakes" /></el-tooltip>
     </template>
     <template #filters><QueryFilterPanel><el-form inline @submit.prevent="page = 1; loadList()">
+      <el-form-item label="记录"><el-select :fit-input-width="true" v-model="filters.recordScope" aria-label="收件记录范围" @change="page=1;loadList()"><el-option label="当前收件" value="current" /><el-option label="已删除" value="deleted" /></el-select></el-form-item>
       <el-form-item label="状态"><el-select :fit-input-width="true" v-model="filters.state" clearable aria-label="收件状态"><el-option v-for="(label, state) in INTAKE_STATE_LABELS" :key="state" :value="state" :label="label" /></el-select></el-form-item>
       <el-form-item label="关键词"><el-input v-model="filters.keyword" clearable maxlength="100" placeholder="姓名、手机号、岗位或来源" aria-label="姓名、手机号、岗位或来源线索" /></el-form-item>
       <el-form-item label="负责人"><el-select :fit-input-width="true" v-model="filters.ownerId" clearable filterable remote :remote-method="searchOwners" aria-label="筛选负责人"><el-option v-if="filters.ownerId && !owners.some(owner => owner.id === filters.ownerId)" :value="filters.ownerId" :label="filters.ownerId === auth.user?.id ? '当前经办' : '指定经办'" /><el-option v-for="owner in owners" :key="owner.id" :value="owner.id" :label="`${owner.name}${owner.employeeNo ? ` · ${owner.employeeNo}` : ''}`" /></el-select></el-form-item>
@@ -305,13 +323,15 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountE
       <el-form-item><el-button type="primary" @click="page = 1; loadList()">查询</el-button><el-button @click="resetFilters">重置条件</el-button></el-form-item>
     </el-form><div v-if="hasContextScope || workQueueLabel" class="inline-actions" aria-label="当前收件范围" data-testid="intake-context-scope"><el-tag v-if="hasContextScope" closable @close="clearContextScope">{{ contextScopeName }}</el-tag><el-tag v-if="workQueueLabel" closable aria-label="工作台收件筛选" @close="clearWorkQueue">{{ workQueueLabel }}{{ filters.ownerId === auth.user?.id ? ' · 由我经办' : '' }}</el-tag><el-button link type="primary" @click="viewAllIntakes">查看全部收件</el-button></div></QueryFilterPanel></template>
     <template #feedback>
+      <RecruitmentMailboxProgress v-if="canEdit && selectedMailboxId && (reading || progress || lastSyncedAt)" :name="mailboxes.find(row=>row.id===selectedMailboxId)?.name || '招聘邮箱'" :reading="reading" :progress="progress" :last-synced-at="lastSyncedAt" @read="syncMailbox" @refresh="readMailboxStatus" />
+      <el-alert v-if="rowNotice" :title="rowNotice" type="success" :closable="false" />
       <RecruitmentMailReviewPanel v-if="canEdit&&mailReviewTab" :classification="mailReviewTab" :refresh-key="mailReviewRefresh" @close="mailReviewTab=''" @busy="mailReviewBusy=$event" @changed="loadPendingMailCount" @open-intake="openClassifiedIntake" />
       <el-alert v-if="!canEdit" title="简历收件仅供招聘经办办理" type="error" :closable="false" />
       <el-alert v-else-if="mailboxConfigured === false" title="招聘邮箱未配置，可手工收简历。" type="info" :closable="false">
         <ConfigurationLink setting="recruitment-mail" />
       </el-alert>
       <el-alert v-if="mailboxError" :title="mailboxError" type="warning" :closable="false"><el-button link @click="loadMailboxes">重试邮箱检查</el-button></el-alert>
-      <el-alert v-if="mailMessage" :title="mailMessage" type="info" :closable="false" />
+      <el-alert v-if="mailMessage && !progress" :title="mailMessage" type="info" :closable="false" />
       <el-alert v-if="contextError" :title="contextError" type="error" :closable="false" />
       <el-alert v-if="listError" :title="listError" type="error" :closable="false"><el-button link @click="loadList">重试列表</el-button></el-alert>
     </template>
@@ -320,18 +340,19 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountE
       <el-table-column label="岗位 / 需求" min-width="135"><template #default="{ row }"><span>{{ intakeListDemand(row as RecruitmentIntake).position }}</span><div class="row-secondary">{{ intakeListDemand(row as RecruitmentIntake).context }}</div></template></el-table-column>
       <el-table-column label="收件时间（北京时间）" width="170"><template #default="{ row }"><div>{{ intakeListTime(row as RecruitmentIntake).text }}</div><small v-if="row.transport !== 'email'" class="muted">登记时间</small></template></el-table-column>
       <el-table-column label="办理状态" min-width="135"><template #default="{ row }"><el-tag :type="intakeListState(row as RecruitmentIntake).type" effect="plain">{{ intakeListState(row as RecruitmentIntake).label }}</el-tag><div v-if="row.parseStatus === 'failed' && ['pending_review', 'needs_material'].includes(row.state) && intakeListMaterial(row as RecruitmentIntake) !== '缺少简历材料'" class="row-secondary">可重试解析或手工核对</div><div v-if="row.nextFollowUpAt" class="row-secondary">跟进 {{ formatFollowUpTime(row.nextFollowUpAt).slice(0, 16) }}</div></template></el-table-column>
-      <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><div class="row-actions"><el-button link type="primary" @click="handleRow(row as RecruitmentIntake)">{{ intakeListAction(row as RecruitmentIntake) }}</el-button><el-button v-if="row.state === 'completed' && intakeResultTarget(row as RecruitmentIntake)" link @click="open(row.id)">查看简历</el-button></div></template></el-table-column>
+      <el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><div class="row-actions"><el-button link type="primary" @click="handleRow(row as RecruitmentIntake)">{{ intakeListAction(row as RecruitmentIntake) }}</el-button><el-button v-if="!row.deletedAt && row.state === 'completed' && intakeResultTarget(row as RecruitmentIntake)" link @click="open(row.id)">查看简历</el-button><el-button v-if="row.deletedAt" link type="primary" :disabled="!!rowActionBusy" @click="changeTrash(row as RecruitmentIntake,true)">恢复</el-button><el-dropdown v-else trigger="click"><el-button link :disabled="!!rowActionBusy || busy">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item :disabled="row.parseStatus==='processing' || !!rowActionBusy" @click="changeTrash(row as RecruitmentIntake)">删除</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div></template></el-table-column>
     </el-table></template>
-    <template #mobile-list><div class="intake-mobile"><el-empty v-if="!loading && !rows.length" :description="listError ? '列表读取失败' : '暂无收件'" /><MobileResultCard v-for="row in rows" :key="row.id"><template #title><span>{{ intakeListName(row).text }}</span><small v-if="intakeListName(row).identified" class="identified">识别待核对</small></template><template #status><el-tag :type="intakeListState(row).type" effect="plain">{{ intakeListState(row).label }}</el-tag></template><dl><dt>岗位 / 需求</dt><dd>{{ intakeListDemand(row).position }}<div class="row-secondary">{{ intakeListDemand(row).context }}</div></dd><dt>{{ intakeListTime(row).label }}</dt><dd>{{ intakeListTime(row).text }}</dd><dt>简历</dt><dd>{{ intakeListMaterial(row) }} · {{ intakeListParse(row) }}<div v-if="row.parseStatus === 'failed' && ['pending_review', 'needs_material'].includes(row.state) && intakeListMaterial(row) !== '缺少简历材料'" class="row-secondary">可重试解析或手工核对</div></dd><dt>来源</dt><dd>{{ TALENT_SOURCE_LABELS[row.sourceChannel as keyof typeof TALENT_SOURCE_LABELS] || '待核实' }} · {{ row.transport === 'email' ? row.mail?.mailboxName || '邮件' : '手工登记' }}</dd><template v-if="row.nextFollowUpAt"><dt>跟进</dt><dd>{{ formatFollowUpTime(row.nextFollowUpAt).slice(0, 16) }}</dd></template></dl><template #actions><el-button link type="primary" @click="handleRow(row)">{{ intakeListAction(row) }}</el-button><el-button v-if="row.state === 'completed' && intakeResultTarget(row)" link @click="open(row.id)">查看简历</el-button></template></MobileResultCard></div></template>
+    <template #mobile-list><div class="intake-mobile"><el-empty v-if="!loading && !rows.length" :description="listError ? '列表读取失败' : '暂无收件'" /><MobileResultCard v-for="row in rows" :key="row.id"><template #title><span>{{ intakeListName(row).text }}</span><small v-if="intakeListName(row).identified" class="identified">识别待核对</small></template><template #status><el-tag :type="intakeListState(row).type" effect="plain">{{ intakeListState(row).label }}</el-tag></template><dl><dt>岗位 / 需求</dt><dd>{{ intakeListDemand(row).position }}<div class="row-secondary">{{ intakeListDemand(row).context }}</div></dd><dt>{{ intakeListTime(row).label }}</dt><dd>{{ intakeListTime(row).text }}</dd><dt>简历</dt><dd>{{ intakeListMaterial(row) }} · {{ intakeListParse(row) }}<div v-if="row.parseStatus === 'failed' && ['pending_review', 'needs_material'].includes(row.state) && intakeListMaterial(row) !== '缺少简历材料'" class="row-secondary">可重试解析或手工核对</div></dd><dt>来源</dt><dd>{{ TALENT_SOURCE_LABELS[row.sourceChannel as keyof typeof TALENT_SOURCE_LABELS] || '待核实' }} · {{ row.transport === 'email' ? row.mail?.mailboxName || '邮件' : '手工登记' }}</dd><template v-if="row.nextFollowUpAt"><dt>跟进</dt><dd>{{ formatFollowUpTime(row.nextFollowUpAt).slice(0, 16) }}</dd></template></dl><template #actions><el-button link type="primary" @click="handleRow(row)">{{ intakeListAction(row) }}</el-button><el-button v-if="!row.deletedAt && row.state === 'completed' && intakeResultTarget(row)" link @click="open(row.id)">查看简历</el-button><el-button v-if="row.deletedAt" link type="primary" :disabled="!!rowActionBusy" @click="changeTrash(row,true)">恢复</el-button><el-dropdown v-else trigger="click"><el-button link :disabled="!!rowActionBusy || busy">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item :disabled="row.parseStatus==='processing' || !!rowActionBusy" @click="changeTrash(row)">删除</el-dropdown-item></el-dropdown-menu></template></el-dropdown></template></MobileResultCard></div></template>
     <template #pagination><ListPagination v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="loadList" /></template>
     <template #detail><BusinessDetailDrawer v-model="opened" :title="current ? '简历收件详情' : form.state === 'awaiting_resume' ? '登记待收' : '收简历'" variant="wide" :loading="detailLoading" :saving="busy" :before-close="closeDrawer">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
+      <el-alert v-if="current?.deletedAt" title="收件已删除，可恢复后继续办理" type="info" :closable="false" />
       <el-alert v-if="result" :title="result" type="success" :closable="false" />
       <div v-if="blocked" class="inline-actions"><el-button :disabled="busy || detailLoading" @click="review.refresh">刷新记录</el-button><el-button v-if="review.canReconfirmVersion.value" :disabled="busy || detailLoading" @click="review.reconfirm">{{ review.reconfirmLabel.value }}</el-button></div>
       <el-alert v-if="referenceError" :title="referenceError" type="error" :closable="false"><el-button link @click="references()">重试目录</el-button></el-alert>
-      <header v-if="current" class="intake-summary" role="region" aria-label="收件摘要"><div><strong>{{ draft.name || current.mail?.subject || '待核对简历' }}</strong><p>{{ current.mail?.mailboxName || (current.transport === 'email' ? '邮件收件' : '手工收件') }} · {{ formatDate(current.mail?.receivedAt || current.createdAt) }}</p></div><el-tag effect="plain">{{ INTAKE_STATE_LABELS[current.state] }}</el-tag></header>
+      <header v-if="current" class="intake-summary" role="region" aria-label="收件摘要"><div><strong>{{ draft.name || current.mail?.subject || '待核对简历' }}</strong><p>{{ current.mail?.mailboxName || (current.transport === 'email' ? '邮件收件' : '手工收件') }} · {{ formatDate(current.mail?.receivedAt || current.createdAt) }}</p></div><el-tag effect="plain">{{ intakeListState(current).label }}</el-tag></header>
       <el-alert v-for="issue in materialIssues" :key="issue" :title="intakeIssueLabel(issue)" type="warning" :closable="false" />
-      <section v-if="terminal && current" aria-label="收件办理结果" data-testid="intake-terminal-result"><h3>{{ current.state === 'completed' ? '已完成入库' : current.associatedToId ? '已关联原收件' : '收件已关闭' }}</h3><dl><dt>候选人</dt><dd>{{ current.candidateDraft?.name || '姓名待核对' }}</dd><dt>岗位</dt><dd>{{ current.positionName || '未指定' }}</dd><dt>负责人</dt><dd>{{ current.ownerName || '未指定' }}</dd><template v-if="current.closeReason"><dt>关闭原因</dt><dd>{{ current.closeReason }}</dd></template></dl><el-button v-if="current.associatedToId" type="primary" @click="open(current.associatedToId)">查看原待收简历</el-button></section>
+      <section v-if="terminal && current" aria-label="收件办理结果" data-testid="intake-terminal-result"><h3>{{ current.deletedAt ? '收件已删除' : current.state === 'completed' ? '已完成入库' : current.associatedToId ? '已关联原收件' : '收件已关闭' }}</h3><dl><dt>候选人</dt><dd>{{ current.candidateDraft?.name || '姓名待核对' }}</dd><dt>岗位</dt><dd>{{ current.positionName || '未指定' }}</dd><dt>负责人</dt><dd>{{ current.ownerName || '未指定' }}</dd><template v-if="current.closeReason"><dt>关闭原因</dt><dd>{{ current.closeReason }}</dd></template></dl><el-button v-if="current.associatedToId" type="primary" @click="open(current.associatedToId)">查看原待收简历</el-button></section>
       <nav v-if="editable && hasMaterialPane" class="intake-detail-tabs" aria-label="收件办理步骤"><el-button :type="detailMode === 'resume' ? 'primary' : 'default'" plain @click="detailMode = 'resume'">简历</el-button><el-button :type="detailMode === 'review' ? 'primary' : 'default'" plain @click="detailMode = 'review'">核对</el-button></nav>
       <div class="intake-layout" :class="{ 'is-single': !hasMaterialPane || !editable }">
       <section v-if="hasMaterialPane" class="intake-source" :class="{ 'is-active': detailMode === 'resume' || !editable }" aria-label="原简历资料"><h3>简历资料</h3>
@@ -390,6 +411,7 @@ onBeforeUnmount(() => { ++listEpoch; ++refsEpoch; ++selectionEpoch; ++mailCountE
         <el-button v-if="editable && hasMaterialPane && detailMode === 'resume'" class="intake-next-step" type="primary" :disabled="busy" @click="detailMode = 'review'">去核对</el-button>
         <el-button v-if="editable" :class="{ 'intake-review-action': detailMode === 'resume' && hasMaterialPane }" :type="form.state === 'awaiting_resume' || (unknown && !current) ? 'primary' : 'default'" :loading="busy" :disabled="blocked || (unknown && !!review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.save">{{ unknown && !current ? '核对保存结果' : form.state === 'awaiting_resume' && !current ? '登记待收' : '存草稿' }}</el-button>
         <el-button v-if="editable && form.state !== 'awaiting_resume'" :class="{ 'intake-review-action': detailMode === 'resume' }" type="primary" :loading="busy" :disabled="blocked || (unknown && !review.confirmIntent.value) || current?.parseStatus === 'processing'" @click="review.confirm(finalMode)">{{ finalLabel }}</el-button>
+        <el-button v-if="current?.deletedAt" type="primary" :loading="!!rowActionBusy" :disabled="!!rowActionBusy" @click="changeTrash(current,true)">恢复</el-button>
         <el-button v-if="completedTarget" type="primary" :disabled="busy || syncing" @click="router.push(completedTarget)">{{ current?.applicationId ? '查看应聘' : '查看人才' }}</el-button>
       </template>
     </BusinessDetailDrawer></template>

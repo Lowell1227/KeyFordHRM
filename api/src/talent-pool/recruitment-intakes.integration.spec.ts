@@ -17,6 +17,8 @@ import { RecruitmentPostingsService } from './recruitment-postings.service';
 import { RecruitmentIntakesController } from './recruitment-intakes.controller';
 import { RecruitmentPostingsController } from './recruitment-postings.controller';
 import { backfillStateId, encodeBackfillCursor } from './recruitment-mail-backfill';
+import { recruitmentIntakeWorkbenchWhere } from './talent-workbench.service';
+import { RecruitmentDemandApplicationsService } from './recruitment-demand-applications.service';
 
 describe('resume intake isolated PostgreSQL and HTTP',()=>{
   let container:StartedPostgreSqlContainer|undefined,db:PrismaService,other:PrismaService,app:INestApplication;
@@ -220,6 +222,75 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     expect(item).toMatchObject({id:target.id,transport:'manual',demand:{positionName:'Synthetic intake role',departmentName:'Synthetic intake department',deleted:false}});
     expect(item.files).toHaveLength(1);expect(item.associatedFromIds).toEqual([source.id]);
   });
+  it('soft deletes and restores only the intake, protects completed content and keeps its talent and files',async()=>{
+    const tag=`Synthetic trash ${randomUUID()}`,draft=await uploaded({sourceNotes:tag});
+    const completed=await intakes.confirm(draft.id,{requestId:randomUUID(),expectedRevision:draft.revision,mode:'candidate_only',candidate:candidate()},editor);
+    const talent=await db.talentCandidate.findUniqueOrThrow({where:{id:completed.candidateId!}}),fileCount=await db.recruitmentIntakeFile.count();
+    const deleted=(await post(editor,`/recruitment-intakes/${completed.id}/delete`,{expectedRevision:completed.revision}).expect(200)).body;
+    expect(deleted).toMatchObject({id:completed.id,state:'completed',deletedAt:expect.any(String),revision:completed.revision+1,candidateId:talent.id});
+    expect((await intakes.list({page:1,pageSize:20,keyword:tag} as never,editor)).total).toBe(0);
+    expect((await intakes.list({page:1,pageSize:20,keyword:tag,recordScope:'deleted'} as never,editor)).items.map(row=>row.id)).toEqual([completed.id]);
+    await expect(db.recruitmentIntake.update({where:{id:completed.id},data:{sourceNotes:'forbidden terminal edit'}})).rejects.toThrow('immutable');
+    await get(editor,`/recruitment-intakes/${completed.id}/files/${completed.files[0].id}`).expect(200);
+    await post(editor,`/recruitment-intakes/${completed.id}/delete`,{expectedRevision:completed.revision}).expect(200);
+    const restored=(await post(editor,`/recruitment-intakes/${completed.id}/restore`,{expectedRevision:deleted.revision}).expect(200)).body;
+    expect(restored).toMatchObject({deletedAt:null,revision:deleted.revision+1,state:'completed',candidateId:talent.id});
+    expect(await db.talentCandidate.findUniqueOrThrow({where:{id:talent.id}})).toEqual(talent);expect(await db.recruitmentIntakeFile.count()).toBe(fileCount);
+    expect((await intakes.list({page:1,pageSize:20,keyword:tag} as never,editor)).total).toBe(1);
+    expect((await intakes.detail(completed.id,editor)).events?.map(event=>event.action)).toEqual(expect.arrayContaining(['delete_intake','restore_intake']));
+  });
+  it('denies unauthorized trash actions, stale versions and edits to deleted or processing records',async()=>{
+    const row=await manual();
+    for(const actor of [reader,confirmer,reviewer])for(const action of ['delete','restore'])await post(actor,`/recruitment-intakes/${row.id}/${action}`,{expectedRevision:row.revision}).expect(403);
+    await post(editor,`/recruitment-intakes/${row.id}/delete`,{expectedRevision:99}).expect(409);
+    await db.recruitmentIntake.update({where:{id:row.id},data:{parseStatus:'processing',parseToken:randomUUID(),parseDeadlineAt:new Date(Date.now()+60000)}});
+    await post(editor,`/recruitment-intakes/${row.id}/delete`,{expectedRevision:row.revision}).expect(409);
+    await db.recruitmentIntake.update({where:{id:row.id},data:{parseStatus:'idle',parseToken:null}});
+    const deleted=(await post(editor,`/recruitment-intakes/${row.id}/delete`,{expectedRevision:row.revision}).expect(200)).body;
+    await expect(intakes.update(row.id,{expectedRevision:deleted.revision,sourceNotes:'not allowed'},editor)).rejects.toMatchObject({status:409});
+    await expect(intakes.parse(row.id,{expectedRevision:deleted.revision},editor)).rejects.toMatchObject({status:409});
+    expect(await db.recruitmentIntake.count({where:{...recruitmentIntakeWorkbenchWhere('intake_assignment',editor.id),id:row.id}})).toBe(0);
+    await post(editor,`/recruitment-intakes/${row.id}/restore`,{expectedRevision:row.revision}).expect(409);
+    await get(editor,'/recruitment-intakes?recordScope=invalid').expect(400);
+  });
+  it('keeps deleted email sources as deduplication tombstones on retries',async()=>{
+    mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();
+    const page=mailPage(`Synthetic-deleted-source-${randomUUID()}`);mailbox.readPage.mockResolvedValue(page);
+    await intakes.syncMailbox({limit:10},editor);const row=await db.recruitmentIntake.findFirstOrThrow({where:{messageId:page.messages[0].id}});
+    await post(editor,`/recruitment-intakes/${row.id}/delete`,{expectedRevision:row.revision}).expect(200);
+    expect(await intakes.syncMailbox({limit:10},editor)).toMatchObject({synced:0,skipped:1,failed:0});
+    expect(await db.recruitmentIntake.count({where:{messageId:page.messages[0].id}})).toBe(1);
+    expect((await intakes.list({page:1,pageSize:20,recordScope:'deleted',keyword:row.subject!} as never,editor)).items.map(item=>item.id)).toContain(row.id);
+  });
+  it('exposes real reading and finished counts without advancing a failed-page checkpoint',async()=>{
+    mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();
+    let release!:(value:ReturnType<typeof mailPage>)=>void;mailbox.readPage.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+    const running=intakes.syncMailbox({limit:10},editor);for(let i=0;i<100&&!release;i++)await new Promise(r=>setTimeout(r,5));expect(release).toBeDefined();
+    const status=await intakes.mailboxStatus(editor);release(mailPage(`Synthetic-progress-${randomUUID()}`));await running;
+    expect(status).toMatchObject({progress:{status:'running',phase:'reading',processed:0,total:null,limit:10}});
+    const done=await intakes.mailboxStatus(editor);expect(done).toMatchObject({progress:{status:'completed',processed:1,total:1,synced:1,failed:0,hasMore:false,finishedAt:expect.any(String)}});
+    mailbox.readPage.mockRejectedValueOnce(new Error('Synthetic mailbox interruption'));await expect(intakes.syncMailbox({limit:10},editor)).rejects.toThrow();
+    expect(await intakes.mailboxStatus(editor)).toMatchObject({progress:{status:'failed',processed:0,finishedAt:expect.any(String)}});
+  });
+  it('returns its own finished progress even when the next actor has acquired the mailbox',async()=>{
+    mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();mailbox.readPage.mockResolvedValue(mailPage(`Synthetic-own-result-${randomUUID()}`));
+    const requestId=randomUUID(),nextId=randomUUID(),original=db.recruitmentMailboxState.findUnique.bind(db.recruitmentMailboxState);
+    const spy=jest.spyOn(db.recruitmentMailboxState,'findUnique').mockImplementationOnce((async(args:unknown)=>{
+      const state=await original(args as never);const prior=state!.readProgress as Record<string,unknown>;
+      await db.recruitmentMailboxState.update({where:{id:'primary'},data:{leaseToken:randomUUID(),leaseUntil:new Date(Date.now()+60000),readProgress:{...prior,requestId:nextId,status:'running',finishedAt:null,processed:0}}});
+      return original(args as never);
+    }) as never);
+    try{expect(await intakes.syncMailbox({limit:10,requestId},editor)).toMatchObject({progress:{requestId,status:'completed',processed:1}});}
+    finally{spy.mockRestore();await db.recruitmentMailboxState.update({where:{id:'primary'},data:{leaseToken:null,leaseUntil:null}});}
+  });
+  it('removes deleted receipts from demand progress and restores their counts consistently',async()=>{
+    const progress=new RecruitmentDemandApplicationsService(db),before=(await progress.progress(demandId,editor)).intakes!.pending_review;
+    const row=await manual({demandId});expect((await progress.progress(demandId,editor)).intakes!.pending_review).toBe(before+1);
+    const deleted=(await post(editor,`/recruitment-intakes/${row.id}/delete`,{expectedRevision:row.revision}).expect(200)).body;
+    expect((await progress.progress(demandId,editor)).intakes!.pending_review).toBe(before);
+    await post(editor,`/recruitment-intakes/${row.id}/restore`,{expectedRevision:deleted.revision}).expect(200);
+    expect((await progress.progress(demandId,editor)).intakes!.pending_review).toBe(before+1);
+  });
   it('binds a previously unassigned reused application only at its displayed revision',async()=>{
     const original=await new TalentsService(db).create(candidate(),editor);
     const existing=await new TalentRecruitmentService(db,demands).create(original.id,{deptId,positionName:'Synthetic intake role'},editor);
@@ -346,6 +417,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const id=`Synthetic-${randomUUID()}`,file=pdf(),page=mailPage(id,[{id:'one',fileName:'one.pdf',mimeType:file.mimetype,bytes:file.buffer},{id:'two',fileName:'two.pdf',mimeType:file.mimetype,bytes:file.buffer}]);page.nextCursor='synthetic-next' as never;
     mailbox.readPage.mockResolvedValue(page);storage.uploadIntakeFile.mockRejectedValueOnce(new Error('Synthetic transient storage failure'));
     const partial=await intakes.syncMailbox({limit:10},editor);expect(partial).toMatchObject({synced:1,failed:1,complete:false});
+    expect(await intakes.mailboxStatus(editor)).toMatchObject({progress:{status:'partial',processed:1,total:1,synced:1,failed:1}});
     expect((await db.recruitmentMailboxState.findUniqueOrThrow({where:{id:'primary'}})).cursor).toBeNull();
     const recovered=await intakes.syncMailbox({limit:10},editor);expect(recovered).toMatchObject({synced:1,skipped:1,failed:0,complete:true});
     expect(await db.recruitmentIntake.count({where:{messageId:id}})).toBe(2);

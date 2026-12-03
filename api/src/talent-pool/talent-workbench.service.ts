@@ -37,7 +37,7 @@ export function recruitmentDemandWorkbenchWhere(key: 'review' | 'returned', acto
 }
 
 export function recruitmentIntakeWorkbenchWhere(key: 'intake_review' | 'intake_assignment', actorId: string): Prisma.RecruitmentIntakeWhereInput {
-  return { ownerId: actorId, associatedToId: null,
+  return { ownerId: actorId, associatedToId: null, deletedAt:null,
     state: { in: key === 'intake_assignment' ? ['awaiting_resume', 'pending_review', 'needs_material'] : ['pending_review', 'needs_material'] },
     demandId: key === 'intake_assignment' ? null : { not: null } };
 }
