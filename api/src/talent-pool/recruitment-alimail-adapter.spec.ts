@@ -34,6 +34,7 @@ class FakeClient extends EventEmitter {
   streams: Readable[] = [];
   connect = jest.fn(async () => undefined);
   close = jest.fn(() => { for (const stream of this.streams) stream.destroy(); });
+  search = jest.fn(async()=>this.rows.map(row=>row.uid));
   mailboxOpen = jest.fn(async (_path: string, _options: unknown) => ({ ...this.mailbox }));
   fetch = jest.fn((range: string, _query: unknown, _options: unknown) => {
     const [start, end] = range.split(':').map(Number);
@@ -69,6 +70,21 @@ function setup(client = new FakeClient(), override: Record<string, unknown> = {}
 const cursorData = (value: string | undefined | null) => JSON.parse(Buffer.from(value!, 'base64url').toString());
 
 describe('AlimailRecruitmentAdapter (no real network)', () => {
+  it('plans and reads a bounded historical window without changing the live starting point',async()=>{
+    const client=new FakeClient().add(1,plain('Too old'),new Date('2026-11-24')).add(2,plain('Name: In scope'),received).add(3,plain('Future'),new Date('2026-11-27'));
+    client.mailbox.path='INBOX';const live=setup(client,{folder:'INBOX'}).adapter;
+    const range=await live.planBackfill('2026-11-25T00:00:00.000Z','2026-11-26T00:00:00.000Z');
+    expect(client.download).not.toHaveBeenCalled();
+    const history=live.historical({...range,maxUid:2});
+    const page=await history.readPage({limit:20});expect(page.messages).toHaveLength(1);expect(client.download.mock.calls.map(c=>c[0])).toEqual(['2']);
+    await expect(history.readMessage(page.messages[0].id.replace(/:2$/,':3'))).rejects.toMatchObject({code:'invalid_request'});
+    client.download.mockClear();
+    const timeBounded=live.historical(range);
+    expect((await timeBounded.readPage({limit:20})).messages.map(row=>row.id.split(':').at(-1))).toEqual(['2']);
+    await expect(timeBounded.readMessage(page.messages[0].id.replace(/:2$/,':3'))).rejects.toMatchObject({code:'invalid_response'});
+    expect(client.download.mock.calls.map(call=>call[0])).toEqual(['2']);
+    await expect(live.readPage({limit:10})).rejects.toMatchObject({code:'invalid_config'});
+  });
   it('starts INBOX strictly after its cutover UID and never downloads historical mail', async () => {
     const client=new FakeClient().add(1,plain('Historical'));
     client.mailbox.path='INBOX';

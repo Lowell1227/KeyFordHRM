@@ -16,6 +16,7 @@ import { RecruitmentIntakesService } from './recruitment-intakes.service';
 import { RecruitmentPostingsService } from './recruitment-postings.service';
 import { RecruitmentIntakesController } from './recruitment-intakes.controller';
 import { RecruitmentPostingsController } from './recruitment-postings.controller';
+import { backfillStateId, encodeBackfillCursor } from './recruitment-mail-backfill';
 
 describe('resume intake isolated PostgreSQL and HTTP',()=>{
   let container:StartedPostgreSqlContainer|undefined,db:PrismaService,other:PrismaService,app:INestApplication;
@@ -261,6 +262,24 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     mailbox.readPage.mockClear();
     mailbox.status.mockReturnValue({configured:false});const count=await db.recruitmentIntake.count();
     await post(editor,'/recruitment-intakes/mailbox/sync',{}).expect(503);expect(await db.recruitmentIntake.count()).toBe(count);expect(mailbox.readPage).not.toHaveBeenCalled();
+  });
+  it('requires admin approval for an independent seven-day job and allows bounded historical review recovery',async()=>{
+    const requestId=randomUUID(),key='recruitment-mail|alimail:'+'a'.repeat(64),normalBefore=await db.recruitmentMailboxState.findUnique({where:{id:'primary'}});
+    const adminRow=await db.user.create({data:{name:'Synthetic historical intake administrator',sysRole:'system_admin',status:'active'}}),admin={...editor,id:adminRow.id,sysRole:'system_admin'} as AuthUser;
+    const source={id:'recruitment-mail',name:'Synthetic inbox',stateId:'primary',sourceKey:key,planBackfill:jest.fn(async(f:string,u:string)=>({from:f,until:u,after:1,maxUid:20,validity:'2'}))};
+    (mailbox as any).select=jest.fn(()=>source);(mailbox as any).selectBackfill=jest.fn(scope=>({...source,stateId:backfillStateId(scope.j),readPage:jest.fn(async()=>({mailboxKey:key,authorizedFrom:scope.f,messages:[{...mailPage('alimail:'+'a'.repeat(64)+':2:2').messages[0],receivedAt:new Date(Date.now()-86400000).toISOString(),classification:'uncertain',classificationReason:'Synthetic uncertain history',sender:'fixture@example.invalid',attachmentNames:[]}],nextCursor:null,checkpointCursor:encodeBackfillCursor(scope,'done')})),readMessage:jest.fn(async()=>({mailboxKey:key,authorizedFrom:scope.f,messages:[{...mailPage('alimail:'+'a'.repeat(64)+':2:2').messages[0],receivedAt:new Date(Date.now()-86400000).toISOString()}],nextCursor:null}))}));
+    mailbox.status.mockReturnValue({configured:true});
+    try{
+      await expect(intakes.startBackfill({requestId,mailboxId:'recruitment-mail'},editor)).rejects.toMatchObject({status:403});
+      const job=await intakes.startBackfill({requestId,mailboxId:'recruitment-mail'},admin);
+      expect(job.id).toMatch(/^h[a-f0-9]{19}$/);expect(Date.parse(job.until)-Date.parse(job.from)).toBe(7*86400000);
+      expect((await intakes.startBackfill({requestId,mailboxId:'recruitment-mail'},admin)).id).toBe(job.id);expect(source.planBackfill).toHaveBeenCalledTimes(1);
+      await intakes.syncMailbox({backfillId:job.id,limit:10},editor);await intakes.syncMailbox({backfillId:job.id,limit:10},editor);
+      const review=await db.recruitmentMailReview.findUniqueOrThrow({where:{mailboxKey_messageId:{mailboxKey:key,messageId:'alimail:'+'a'.repeat(64)+':2:2'}}});
+      const result=await intakes.classifyMail(review.id,{expectedRevision:review.revision,classification:'resume'},editor);expect(result.intakeId).toBeTruthy();
+      expect(await db.recruitmentMailboxState.findUnique({where:{id:'primary'}})).toEqual(normalBefore);
+      expect(await db.auditLog.count({where:{entityType:'recruitment_mail_backfill',entityId:requestId}})).toBe(1);
+    }finally{delete(mailbox as any).select;delete(mailbox as any).selectBackfill;}
   });
   it('quarantines ambiguous/other metadata, corrects once and never creates a talent automatically',async()=>{
     mailbox.status.mockReturnValue({configured:true});await db.recruitmentMailboxState.deleteMany();

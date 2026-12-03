@@ -1,6 +1,6 @@
 import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { IsIn, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { PaginationDto } from '@/common/dto/pagination.dto';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { CreateTalentApplicationDto } from './dto/talent-recruitment.dto';
@@ -69,6 +69,11 @@ export class AssociateRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsInt() @Min(1) @Max(2147483646) expectedTargetRevision!: number;
 }
 export class SyncRecruitmentMailboxDto {
+  @IsOptional() @IsString() @Matches(/^h[a-f0-9]{19}$/) backfillId?:string;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(20) limit = 10;
   @IsOptional() @IsString() @MaxLength(80) mailboxId?: string;
+}
+export class StartRecruitmentBackfillDto {
+  @IsUUID() requestId!:string;
+  @IsString() @MaxLength(80) mailboxId!:string;
 }

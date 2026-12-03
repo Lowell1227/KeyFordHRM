@@ -17,9 +17,11 @@ export interface AlimailRecruitmentConfig {
   folder: string;
   authorizedFrom: string;
   startCursor?: string;
+  authorizedUntil?: string;
+  upperUid?: number;
 }
 
-export type AlimailRecruitmentClient = Pick<ImapFlow, 'connect' | 'mailboxOpen' | 'fetch' | 'download' | 'close' | 'on'>;
+export type AlimailRecruitmentClient = Pick<ImapFlow, 'connect' | 'mailboxOpen' | 'fetch' | 'search' | 'download' | 'close' | 'on'>;
 export type AlimailRecruitmentClientFactory = (options: ImapFlowOptions) => AlimailRecruitmentClient;
 type ErrorCode = 'invalid_config' | 'invalid_request' | 'invalid_cursor' | 'invalid_response' | 'connection_failed' | 'timeout';
 export class AlimailRecruitmentError extends Error {
@@ -73,12 +75,32 @@ export class AlimailRecruitmentAdapter {
       typeof config.authorizedFrom !== 'string' || !config.authorizedFrom.endsWith('Z') ||
       !isISO8601(config.authorizedFrom, { strict: true, strictSeparator: true }) || !Number.isFinite(Date.parse(config.authorizedFrom))) fail('invalid_config');
     this.config = Object.freeze({ ...config, provider: config.provider ?? 'alimail', authorizedFrom: new Date(config.authorizedFrom).toISOString() });
+    if(config.authorizedUntil!==undefined&&(!isISO8601(config.authorizedUntil,{strict:true,strictSeparator:true})||!config.authorizedUntil.endsWith('Z')||Date.parse(config.authorizedUntil)<Date.parse(config.authorizedFrom)||!integer(config.upperUid)))fail('invalid_config');
     this.scope = createHash('sha256').update(JSON.stringify([
       ...(this.config.provider === 'alimail' ? [] : [this.config.provider]), this.config.account, this.config.folder, this.config.authorizedFrom,
     ])).digest('hex');
   }
 
   status(): { configured: boolean } { return { configured: true }; }
+  sourceKey(){return `${this.config.provider}:${this.scope}`;}
+
+  async planBackfill(from:string,until:string){
+    if(this.config.folder!=='INBOX'||![from,until].every(v=>typeof v==='string'&&v.endsWith('Z')&&isISO8601(v,{strict:true,strictSeparator:true}))||Date.parse(until)<Date.parse(from)||Date.parse(until)-Date.parse(from)>7*86400000)fail('invalid_request');
+    return this.withMailbox(async(session,mailbox)=>{
+      const maxUid=mailbox.uidNext-1;
+      // SINCE is day-precision. Exact INTERNALDATE bounds are checked before every raw download.
+      const found=await session.client.search({since:new Date(Date.parse(from)-86400000)},{uid:true});session.check();
+      if(!Array.isArray(found)||found.some(uid=>!integer(uid)||uid<1))fail('invalid_response');
+      const uids=found.filter(uid=>uid<=maxUid),after=uids.length?uids.reduce((a,b)=>Math.min(a,b))-1:maxUid;
+      return {from,until,validity:mailbox.uidValidity.toString(),after,maxUid};
+    });
+  }
+  historical(range:{from:string;until:string;validity:string;after:number;maxUid:number}){
+    if(this.config.folder!=='INBOX'||!integer(range.after)||!integer(range.maxUid)||range.after>range.maxUid||!/^[1-9]\d{0,19}$/.test(range.validity)||Date.parse(range.until)-Date.parse(range.from)>7*86400000)fail('invalid_request');
+    const settings={...this.config,authorizedFrom:range.from,authorizedUntil:range.until,upperUid:range.maxUid,startCursor:undefined};
+    const draft=new AlimailRecruitmentAdapter(settings,this.factory);
+    return new AlimailRecruitmentAdapter({...settings,startCursor:draft.encodeCursor(range.validity,range.after)},this.factory);
+  }
 
   async probe(): Promise<{ readOnly: true; messages: number }> {
     return this.withMailbox(async (_session, mailbox) => ({ readOnly: true, messages: mailbox.exists }));
@@ -99,7 +121,7 @@ export class AlimailRecruitmentAdapter {
     const parts=messageId.slice(prefix.length).split(':');
     if(parts.length!==2||!/^\d+$/.test(parts[0])||!/^\d+$/.test(parts[1]))fail('invalid_request');
     const uid=Number(parts[1]),start=this.config.startCursor?this.decodeCursor(this.config.startCursor):undefined;
-    if(!integer(uid)||!uid||!start||uid<=start.after||parts[0]!==start.validity)fail('invalid_request');
+    if(!integer(uid)||!uid||!start||uid<=start.after||uid>(this.config.upperUid??UID_MAX)||parts[0]!==start.validity)fail('invalid_request');
     const page=await this.readPage({cursor:this.encodeCursor(parts[0],uid-1),limit:1},uid,true);
     if(page.messages.length!==1||page.messages[0].id!==messageId)fail('invalid_response');
     return page;
@@ -113,7 +135,7 @@ export class AlimailRecruitmentAdapter {
     if(start&&previous&&(previous.after<start.after||previous.validity!==start.validity))fail('invalid_cursor');
     return this.withMailbox(async (session, mailbox) => {
       const validity = mailbox.uidValidity.toString();
-      const highwater = mailbox.uidNext - 1;
+      const highwater = Math.min(mailbox.uidNext - 1,this.config.upperUid??UID_MAX);
       if (previous && (previous.validity !== validity || previous.after > highwater)) fail('invalid_cursor');
       let after = previous?.after ?? 0;
       const end = Math.min(onlyUid??after + 100, highwater);
@@ -136,7 +158,7 @@ export class AlimailRecruitmentAdapter {
       let stopped = false;
       for (const row of rows) {
         session.check();
-        if (row.internalDate.toISOString() < this.config.authorizedFrom) { after = row.uid; continue; }
+        if (row.internalDate.toISOString() < this.config.authorizedFrom || this.config.authorizedUntil&&row.internalDate.toISOString()>this.config.authorizedUntil) { after = row.uid; continue; }
         if (messages.length === input.limit) { stopped = true; break; }
         const message: RecruitmentMailMessage = {
           id: `${this.config.provider}:${this.scope}:${validity}:${row.uid}`, receivedAt: row.internalDate.toISOString(),

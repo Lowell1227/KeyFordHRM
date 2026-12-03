@@ -14,6 +14,8 @@ import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { RecruitmentMailboxGateway, normalizeRecruitmentMailboxPage, recruitmentMailUnits } from './recruitment-mail-gateway';
 import { ClassifyRecruitmentMailDto, RecruitmentMailReviewQueryDto } from './recruitment-intakes.dto';
+import { StartRecruitmentBackfillDto } from './recruitment-intakes.dto';
+import { ApprovedMailBackfill, backfillStateId, decodeBackfillCursor, encodeBackfillCursor } from './recruitment-mail-backfill';
 import { lockRecruitmentSources, recruitmentSourceTx, sourceFingerprint, sourceOwner } from './recruitment-postings.service';
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
 import type { RecruitmentIntakeView, RecruitmentMailboxSyncView } from './recruitment-intakes.types';
@@ -424,7 +426,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   async syncMailbox(input:SyncRecruitmentMailboxDto,user:AuthUser):Promise<RecruitmentMailboxSyncView> {
     await assertRecruitmentEditor(this.db,user);
     if(!this.mailbox.status().configured)throw new ServiceUnavailableException('招聘邮箱未配置，请先手工上传');
-    const selected=typeof this.mailbox.select==='function'?this.mailbox.select(input.mailboxId):{id:'recruitment-mail',name:'招聘邮箱',stateId:'primary',readPage:(request:{cursor?:string;limit:number})=>this.mailbox.readPage(request)};
+    const selected=input.backfillId?await this.approvedBackfill(input.backfillId,input.mailboxId):typeof this.mailbox.select==='function'?this.mailbox.select(input.mailboxId):{id:'recruitment-mail',name:'招聘邮箱',stateId:'primary',readPage:(request:{cursor?:string;limit:number})=>this.mailbox.readPage(request)};
     const stateId=selected.stateId;
     const limit=input.limit??10;if(!Number.isInteger(limit)||limit<1||limit>20)throw new BadRequestException('每次最多读取20封邮件');
     const token=randomUUID();
@@ -505,6 +507,36 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const [rows,total]=await this.db.$transaction([this.db.recruitmentMailReview.findMany({where,orderBy:[{receivedAt:'desc'},{id:'asc'}],skip:(query.page-1)*query.pageSize,take:query.pageSize}),this.db.recruitmentMailReview.count({where})]);
     return {items:rows.map(row=>({...row,mailboxKey:undefined,authorizedFrom:undefined,classifiedById:undefined,receivedAt:row.receivedAt.toISOString(),createdAt:row.createdAt.toISOString(),updatedAt:row.updatedAt.toISOString(),mailboxName:typeof this.mailbox.sourceForKey==='function'?this.mailbox.sourceForKey(row.mailboxKey).mailboxName:null})),total,page:query.page,pageSize:query.pageSize};
   }
+  private async approvedBackfill(id:string,mailboxId?:string){
+    if(!/^h[a-f0-9]{19}$/.test(id))throw new BadRequestException('请选择已批准的历史补读任务');
+    const state=await this.db.recruitmentMailboxState.findUnique({where:{id}});
+    if(!state?.cursor||!state.authorizedFrom)throw new NotFoundException('历史补读任务不存在');
+    const {scope}=decodeBackfillCursor(state.cursor);
+    if(backfillStateId(scope.j)!==id||scope.k!==state.mailboxKey||scope.f!==state.authorizedFrom.toISOString()||mailboxId&&mailboxId!==scope.m)throw new ConflictException('历史补读来源已变化，请核对任务');
+    return this.mailbox.selectBackfill(scope);
+  }
+  async startBackfill(input:StartRecruitmentBackfillDto,user:AuthUser){
+    const assertAdmin=async(tx:Prisma.TransactionClient)=>{
+      const current=await tx.user.findUnique({where:{id:user.id},select:{sysRole:true,status:true,deletedAt:true,archivedAt:true}});
+      if(current?.sysRole!=='system_admin'||current.status!=='active'||current.deletedAt||current.archivedAt)throw new ForbiddenException('仅系统管理员可批准最近七天的历史补读');
+    };
+    await assertAdmin(this.db);
+    const id=backfillStateId(input.requestId),existing=await this.db.recruitmentMailboxState.findUnique({where:{id}});
+    const view=(scope:ApprovedMailBackfill)=>{if(scope.m!==input.mailboxId)throw new ConflictException('该请求已用于另一邮箱');return {id,mailboxId:scope.m,from:scope.f,until:scope.u,maxUid:scope.z};};
+    if(existing?.cursor){const {scope}=decodeBackfillCursor(existing.cursor);if(scope.m!==input.mailboxId)throw new ConflictException('该请求已用于另一邮箱');return view(scope);}
+    const selected=this.mailbox.select(input.mailboxId),until=new Date().toISOString(),from=new Date(Date.parse(until)-7*86400000).toISOString();
+    const range=await selected.planBackfill(from,until);
+    const scope:ApprovedMailBackfill={v:1,j:input.requestId,m:input.mailboxId,k:selected.sourceKey,f:from,u:until,valid:range.validity,a:range.after,z:range.maxUid};
+    const cursor=encodeBackfillCursor(scope);
+    return this.db.$transaction(async tx=>{
+      await this.lock(tx,user);await assertAdmin(tx);
+      if(this.mailbox.select(input.mailboxId).sourceKey!==scope.k)throw new ConflictException('邮箱配置已变化，请重新核对');
+      const prior=await tx.recruitmentMailboxState.findUnique({where:{id}});if(prior?.cursor)return view(decodeBackfillCursor(prior.cursor).scope);
+      await tx.recruitmentMailboxState.create({data:{id,mailboxKey:scope.k,authorizedFrom:new Date(from),cursor}});
+      await tx.auditLog.create({data:{userId:user.id,entityType:'recruitment_mail_backfill',entityId:input.requestId,action:'authorize_week_mail_backfill',newValue:json({mailboxId:scope.m,from,until,uidValidity:scope.valid,afterUid:scope.a,maxUid:scope.z,readOnly:true})}});
+      return view(scope);
+    },recruitmentSourceTx);
+  }
   async classifyMail(id:string,input:ClassifyRecruitmentMailDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user);
     const old=await this.db.recruitmentMailReview.findUnique({where:{id}});
@@ -521,7 +553,9 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       },recruitmentSourceTx);
       return {intakeId:null};
     }
-    const selected=this.mailbox.select(old.mailboxId);
+    const historical=await this.db.recruitmentMailboxState.findMany({where:{id:{startsWith:'h'},mailboxKey:old.mailboxKey,authorizedFrom:old.authorizedFrom},orderBy:{id:'asc'},take:100});
+    let selected:ReturnType<RecruitmentMailboxGateway['select']>|ReturnType<RecruitmentMailboxGateway['selectBackfill']>=this.mailbox.select(old.mailboxId);
+    for(const state of historical){if(!state.cursor)continue;const {scope}=decodeBackfillCursor(state.cursor);const uid=Number(old.messageId.split(':').at(-1));if(scope.m===old.mailboxId&&backfillStateId(scope.j)===state.id&&uid>scope.a&&uid<=scope.z&&old.receivedAt.toISOString()>=scope.f&&old.receivedAt.toISOString()<=scope.u){selected=this.mailbox.selectBackfill(scope);break;}}
     const page=normalizeRecruitmentMailboxPage(await selected.readMessage(old.messageId));
     if(page.mailboxKey!==old.mailboxKey||page.authorizedFrom!==old.authorizedFrom.toISOString()||page.messages.length!==1||page.messages[0].id!==old.messageId)throw new ConflictException('邮箱读取范围已变化，请核对原邮箱配置；可手工收简历');
     const message=page.messages[0],prepared:Array<{unit:ReturnType<typeof recruitmentMailUnits>[number];stored?:StoredFileMeta}>=[];

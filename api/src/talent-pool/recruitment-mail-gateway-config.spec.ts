@@ -18,7 +18,7 @@ describe('Recruitment mailbox private configuration', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     settings.mockReturnValue(null);
-    Adapter.mockImplementation(() => ({ readPage }) as unknown as AlimailRecruitmentAdapter);
+    Adapter.mockImplementation(() => ({ readPage,sourceKey:()=> 'alimail:'+'a'.repeat(64) }) as unknown as AlimailRecruitmentAdapter);
   });
 
   it('does not construct a mailbox client when explicitly disabled or unconfigured', async () => {

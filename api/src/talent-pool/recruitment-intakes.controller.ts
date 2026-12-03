@@ -8,7 +8,7 @@ import { TalentManagementGuard } from './talent-management.guard';
 import type { AuthUser } from '@/common/types/auth.types';
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, RecruitmentIntakeVersionDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
 import { RecruitmentIntakesService } from './recruitment-intakes.service';
-import { RecruitmentMailReviewQueryDto, ClassifyRecruitmentMailDto } from './recruitment-intakes.dto';
+import { RecruitmentMailReviewQueryDto, ClassifyRecruitmentMailDto, StartRecruitmentBackfillDto } from './recruitment-intakes.dto';
 
 @Controller('recruitment-intakes')
 @Roles(SysRole.hr,SysRole.system_admin)
@@ -21,6 +21,7 @@ export class RecruitmentIntakesController {
   @Get('mailboxes') @Header('Cache-Control','no-store, private') mailboxes(@CurrentUser() user:AuthUser){return this.intakes.mailboxes(user);}
   @Get('mailbox/status') @Header('Cache-Control','no-store, private') mailboxStatus(@CurrentUser() user:AuthUser,@Query('mailboxId') mailboxId?:string){return this.intakes.mailboxStatus(user,mailboxId);}
   @Post('mailbox/sync') sync(@Body() input:SyncRecruitmentMailboxDto,@CurrentUser() user:AuthUser){return this.intakes.syncMailbox(input,user);}
+  @Post('mailbox/backfill') @Roles(SysRole.system_admin) startBackfill(@Body() input:StartRecruitmentBackfillDto,@CurrentUser() user:AuthUser){return this.intakes.startBackfill(input,user);}
   @Get('mail-reviews') @Header('Cache-Control','no-store, private') mailReviews(@Query() query:RecruitmentMailReviewQueryDto,@CurrentUser() user:AuthUser){return this.intakes.mailReviews(query,user);}
   @Post('mail-reviews/:id/classify') classifyMail(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ClassifyRecruitmentMailDto,@CurrentUser() user:AuthUser){return this.intakes.classifyMail(id,input,user);}
   @Get(':id') @Header('Cache-Control','no-store, private') detail(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.detail(id,user);}

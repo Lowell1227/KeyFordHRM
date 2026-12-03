@@ -9,6 +9,7 @@ import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { RESUME_LIMITS } from './talent-resume-client';
 import { RecruitmentMailProvider } from './recruitment-mail-providers';
 import type { RecruitmentMailClassification } from './recruitment-mail-classification';
+import { ApprovedMailBackfill, backfillStateId, decodeBackfillCursor, encodeBackfillCursor } from './recruitment-mail-backfill';
 
 export interface RecruitmentMailAttachment {
   id: string;
@@ -122,13 +123,31 @@ export class RecruitmentMailboxGateway {
     if (!item?.enabled || !item.adapter) throw new ServiceUnavailableException('招聘邮箱未配置，请先手工上传；专用邮箱授权后再开启读取');
     const adapter = item.adapter;
     const key=(raw:string)=>item.stateId==='primary'?raw:`${item.id}|${raw}`;
-    return { id: item.id, name: item.name, stateId: item.stateId, readMessage: async (messageId:string) => {
+    return { id: item.id, name: item.name, stateId: item.stateId, sourceKey:key(adapter.sourceKey()),planBackfill:(from:string,until:string)=>adapter.planBackfill(from,until),readMessage: async (messageId:string) => {
       try { const page=await adapter.readMessage(messageId);return {...page,mailboxKey:key(page.mailboxKey)}; }
       catch { throw new ServiceUnavailableException('原邮件暂不可读取，请核对邮箱配置或邮件是否仍在原位置；可重试或手工收简历'); }
     }, readPage: async (input: { cursor?: string; limit: number }) => {
       try { const page = await adapter.readPage(input); return item.stateId === 'primary' ? page : { ...page, mailboxKey: `${item.id}|${page.mailboxKey}` }; }
       catch { throw new ServiceUnavailableException('招聘邮箱读取未完成，本页未完成；请核对授权和指定文件夹后重试'); }
     } };
+  }
+  selectBackfill(scope:ApprovedMailBackfill){
+    const current=this.select(scope.m),entry=this.entries().find(item=>item.id===scope.m);
+    if(current.sourceKey!==scope.k||!entry?.adapter)throw new BadRequestException('邮箱配置已变化，不能继续原历史补读');
+    const adapter=entry.adapter.historical({from:scope.f,until:scope.u,validity:scope.valid,after:scope.a,maxUid:scope.z});
+    const canonical=scope.k.split('|').at(-1)!,raw=adapter.sourceKey();
+    const map=(page:RecruitmentMailboxPage):RecruitmentMailboxPage=>({...page,mailboxKey:scope.k,messages:page.messages.map(message=>{
+      if(!message.id.startsWith(raw+':'))throw new BadRequestException('历史邮件来源无效');return {...message,id:canonical+message.id.slice(raw.length)};
+    })});
+    return {id:current.id,name:current.name,stateId:backfillStateId(scope.j),readPage:async(input:{cursor?:string;limit:number})=>{
+      const parsed=input.cursor?decodeBackfillCursor(input.cursor):{scope};
+      if(JSON.stringify(parsed.scope)!==JSON.stringify(scope))throw new BadRequestException('历史补读范围不匹配');
+      const page=map(await adapter.readPage({cursor:parsed.inner,limit:input.limit}));
+      return {...page,nextCursor:page.nextCursor?encodeBackfillCursor(scope,page.nextCursor):null,...(page.nextCursor===null?{checkpointCursor:encodeBackfillCursor(scope,page.checkpointCursor)}:{})};
+    },readMessage:async(messageId:string)=>{
+      if(!messageId.startsWith(canonical+':'))throw new BadRequestException('历史邮件不属于批准范围');
+      return map(await adapter.readMessage(raw+messageId.slice(canonical.length)));
+    }};
   }
   async readPage(input: { cursor?: string; limit: number }): Promise<RecruitmentMailboxPage> { return this.select().readPage(input); }
 }
