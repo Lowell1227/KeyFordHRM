@@ -6,7 +6,7 @@ import {formatInterviewTime} from '@/views/talent/interview-time';
 const props=defineProps<{name:string;reading:boolean;progress:MailboxReadProgress|null;lastSyncedAt:string|null}>();
 const emit=defineEmits<{read:[];refresh:[]}>();
 const title=computed(()=>props.reading ? props.progress?.phase==='importing'?'正在处理邮件':'正在读取邮件'
-  : props.progress?.status==='completed'?'本批读取完成':props.progress?.status==='partial'?'本批部分失败':props.progress?.status==='interrupted'?'上次读取已中断':props.progress?.status==='failed'?'读取未完成':'尚未读取');
+  : props.progress?.status==='completed'?'本批读取完成':props.progress?.status==='partial'?'本批部分失败':props.progress?.status==='interrupted'?'上次读取已中断':props.progress?.status==='failed'?'读取未完成':props.lastSyncedAt?'已有读取记录':'尚未读取');
 const retry=computed(()=>!!props.progress&&['partial','failed','interrupted'].includes(props.progress.status));
 </script>
 

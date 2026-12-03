@@ -10,7 +10,7 @@ for(const width of [1440,1024,390])test(`receipt trash and real read progress re
     if(path==='/auth/me')data={id:'editor',name:'虚构经办',sysRole:'employee',hrCapabilities:['recruitment_edit'],businessCapabilities:{}};
     if(path==='/recruitment-demands/directories')data={departments:[],positions:[]};
     if(path==='/recruitment-intakes/mailboxes')data=[{id:'mailbox',name:'虚构邮箱',enabled:true,configured:true,lastSyncedAt:null}];
-    if(path==='/recruitment-intakes/mailbox/status')data={configured:true,lastSyncedAt:null,progress};
+    if(path==='/recruitment-intakes/mailbox/status')data={configured:true,lastSyncedAt:'2036-12-31T00:00:00Z',progress};
     if(path==='/recruitment-intakes/mailbox/sync'){
       progress={requestId:request.postDataJSON().requestId,status:'running',phase:'importing',processed:1,total:2,limit:10,synced:1,skipped:0,failed:0,pendingConfirmation:0,ignored:0,hasMore:true,startedAt:'2037-01-01T00:00:00Z',finishedAt:null};
       await new Promise<void>(resolve=>{finishRead=resolve;});progress={...progress,status:'completed',phase:'done',processed:2,ignored:1,finishedAt:'2037-01-01T00:01:00Z'};data={configured:true,synced:1,skipped:0,failed:0,ignored:1,complete:true,hasMore:true,progress};
@@ -23,7 +23,7 @@ for(const width of [1440,1024,390])test(`receipt trash and real read progress re
     if(path==='/recruitment-intakes/receipt')data={...row,events:[{id:'event',action:'delete_intake',actorName:'虚构经办',createdAt:'2037-01-02T00:00:00Z'}]};
     await route.fulfill({json:{code:0,data}});
   });
-  await page.goto('/recruitment/intakes');await page.getByRole('button',{name:'读取招聘邮箱',exact:true}).click();
+  await page.goto('/recruitment/intakes');await expect(page.getByRole('region',{name:'邮箱读取进度',exact:true})).toContainText('已有读取记录');await page.getByRole('button',{name:'读取招聘邮箱',exact:true}).click();
   const status=page.getByRole('region',{name:'邮箱读取进度',exact:true});await expect(status).toContainText('已处理 1 / 2 封');await expect(page.getByRole('button',{name:'读取招聘邮箱',exact:true})).toBeDisabled();
   finishRead();await expect(status).toContainText('本批读取完成');await expect(status).toContainText('新增简历 1 份');await expect(status).toContainText('其他邮件 1 封');await expect(status.getByRole('button',{name:'继续读取',exact:true})).toBeVisible();
   const surface=width===390?page.locator('.intake-mobile'):page.locator('.el-table__body-wrapper');await surface.getByRole('button',{name:'更多',exact:true}).click();await page.getByRole('menuitem',{name:'删除',exact:true}).click();
