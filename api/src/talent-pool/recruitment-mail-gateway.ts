@@ -65,7 +65,7 @@ export class RecruitmentMailboxGateway {
   private entries() {
     const runtime = this.config as unknown as RuntimeSettingsService | undefined;
     const saved = typeof runtime?.mailboxConfigurations === 'function' ? runtime.mailboxConfigurations() : [];
-    const entries: Array<{ id: string; name: string; enabled: boolean; configured: boolean; stateId: string; adapter?: AlimailRecruitmentAdapter; invalid?: boolean }> = [];
+    const entries: Array<{ id: string; name: string; account?:string; enabled: boolean; configured: boolean; stateId: string; adapter?: AlimailRecruitmentAdapter; invalid?: boolean }> = [];
     for (const row of saved) {
       const value = row.values, enabled = value?.RECRUITMENT_MAIL_ENABLED === true;
       const item = { id: row.id, name: String(value?.RECRUITMENT_MAIL_NAME || '招聘邮箱'), enabled, configured: false, stateId: '', invalid: value === null };
@@ -82,7 +82,7 @@ export class RecruitmentMailboxGateway {
               legacy ||= !!old && old.account === settings.account && old.folder === settings.folder && new Date(old.authorizedFrom).toISOString() === settings.authorizedFrom;
             } catch { /* An unavailable old file cannot override a valid saved account. */ }
           }
-          entries.push({ ...item, configured: true, stateId: legacy ? 'primary' : 'm' + createHash('sha256').update(row.id + ':' + scope).digest('hex').slice(0, 19), adapter });
+          entries.push({ ...item, account:settings.account, configured: true, stateId: legacy ? 'primary' : 'm' + createHash('sha256').update(row.id + ':' + scope).digest('hex').slice(0, 19), adapter });
           continue;
         }
       } catch { item.invalid = true; }
@@ -91,7 +91,7 @@ export class RecruitmentMailboxGateway {
     if (!saved.some(row => row.id === 'recruitment-mail')) {
       try {
         const settings = readRecruitmentMailSettings(this.config);
-        if (settings) entries.unshift({ id: 'recruitment-mail', name: '招聘邮箱', enabled: true, configured: true, stateId: 'primary', adapter: this.adapter('recruitment-mail', settings) });
+        if (settings) entries.unshift({ id: 'recruitment-mail', name: '招聘邮箱', account:settings.account, enabled: true, configured: true, stateId: 'primary', adapter: this.adapter('recruitment-mail', settings) });
       } catch { entries.unshift({ id: 'recruitment-mail', name: '招聘邮箱', enabled: true, configured: false, stateId: 'primary', invalid: true }); }
     }
     if (this.config?.get('HRM_PREVIEW') === 'true') return entries.map(item => ({ ...item, enabled: false, configured: false, adapter: undefined }));
@@ -109,9 +109,11 @@ export class RecruitmentMailboxGateway {
   stateId(mailboxId: string) { return this.entries().find(item => item.id === mailboxId)?.stateId ?? null; }
   sourceForKey(key: string | null) {
     const id = key?.match(/^(recruitment-mail(?::[0-9a-f-]{36})?)\|(?:alimail|qq|netease163|netease126):[a-f0-9]{64}$/i)?.[1];
-    if (!id) return { mailboxId: null, mailboxName: null };
-    const entry = this.entries().find(item => item.id === id);
-    return { mailboxId: id, mailboxName: entry?.name ?? null };
+    const entries=this.entries(),raw=id?key!.split('|')[1]:key;
+    const exact=/^(?:alimail|qq|netease163|netease126):[a-f0-9]{64}$/.test(raw??'')?entries.filter(item=>(!id||item.id===id)&&item.adapter?.sourceKey()===raw):[];
+    // A changed account must not be presented as the address of an old receipt.
+    const match=exact.length===1?exact[0]:undefined,entry=match??entries.find(item=>item.id===id);
+    return { mailboxId: id??match?.id??null, mailboxName: entry?.name ?? null, mailboxAccount:match?.account??null };
   }
   status(): { configured: boolean } { return { configured: this.entries().some(item => item.enabled && item.configured) }; }
   select(mailboxId?: string) {

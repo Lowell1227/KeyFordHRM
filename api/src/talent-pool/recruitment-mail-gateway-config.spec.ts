@@ -97,8 +97,11 @@ describe('Recruitment mailbox private configuration', () => {
     const selected = gateway.select(id);
     readPage.mockResolvedValue({ mailboxKey: 'alimail:' + 'a'.repeat(64), authorizedFrom: value.authorizedFrom, messages: [], nextCursor: null });
     const page = await selected.readPage({ limit: 1 });
-    expect(gateway.sourceForKey(page.mailboxKey)).toEqual({ mailboxId: id, mailboxName: 'Synthetic inbox' });
-    expect(gateway.sourceForKey('alimail:' + 'a'.repeat(64))).toEqual({ mailboxId: null, mailboxName: null });
+    expect(gateway.sourceForKey(page.mailboxKey)).toEqual({ mailboxId: id, mailboxName: 'Synthetic inbox', mailboxAccount: value.account });
+    expect(gateway.sourceForKey('alimail:' + 'a'.repeat(64))).toEqual({ mailboxId: id, mailboxName: 'Synthetic inbox', mailboxAccount: value.account });
+    expect(gateway.sourceForKey(id+'|alimail:' + 'b'.repeat(64))).toEqual({ mailboxId: id, mailboxName: 'Synthetic inbox', mailboxAccount: null });
+    expect(gateway.sourceForKey('alimail:' + 'b'.repeat(64))).toEqual({ mailboxId: null, mailboxName: null, mailboxAccount: null });
+    expect(gateway.sourceForKey(null)).toEqual({ mailboxId: null, mailboxName: null, mailboxAccount: null });
   });
 
   it('does not let applied mailbox switches bypass the preview external-side-effect gate', () => {

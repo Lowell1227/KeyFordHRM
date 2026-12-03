@@ -41,8 +41,8 @@ async function editor(t, options = {}) {
     get: async () => options.get?.() ?? structuredClone(current),
     save: async (id, body) => { writes.push({ id, body }); if (options.save) return options.save(id, body);
       current = saved({ revision: 5, fields: current.fields.map(f => ({ ...f, ...(f.type !== 'secret' ? { value: body.values[f.key] } : {}) })) }); return structuredClone(current); },
-    test: async (id, body) => { tests.push({ id, body }); return saved({ verification: 'passed' }); },
-    apply: async (id, body) => { applications.push({ id, body }); return saved({ verification: 'passed', appliedRevision: 4 }); },
+    test: async (id, body) => { tests.push({ id, body }); return options.test ? options.test(id, body) : saved({ verification: 'passed' }); },
+    apply: async (id, body) => { applications.push({ id, body }); return options.apply ? options.apply(id, body) : saved({ verification: 'passed', appliedRevision: 4 }); },
   };
   const state = mount(t, 'views/system/SystemConfigurationView.vue', { vue,
     'vue-router': { useRoute: () => route, onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
@@ -94,6 +94,37 @@ test('saved secrets start empty and blank secrets are omitted while explicit fal
   assert.equal(f.writes[0].body.values.enabled, false);
   assert.equal(f.state.config.value.revision, 5);
   assert.equal(f.tests.length, 0); assert.equal(f.applications.length, 0);
+});
+
+const mailboxFields = () => [
+  {key:'RECRUITMENT_MAIL_ENABLED',label:'启用招聘邮箱',type:'boolean',value:false},
+  {key:'RECRUITMENT_MAIL_ACCOUNT',label:'邮箱账号',type:'text',required:true,value:'fictional@example.invalid'},
+  {key:'RECRUITMENT_MAIL_PASSWORD',label:'客户端授权码',type:'secret',required:true,configured:true},
+  {key:'RECRUITMENT_MAIL_FOLDER',label:'指定文件夹',type:'text',required:true,value:''},
+  {key:'RECRUITMENT_MAIL_AUTHORIZED_FROM',label:'允许读取起始时间',type:'datetime',required:true,value:''},
+];
+test('one mailbox action saves the client credential then tests and applies exactly that saved revision', async t => {
+  const fields=mailboxFields();
+  const f=await editor(t,{view:{fields},test:async()=>saved({revision:5,fields,testKind:'connection',verification:'passed'}),apply:async()=>saved({revision:5,appliedRevision:5,fields,testKind:'connection',verification:'passed'})});
+  f.state.draft.RECRUITMENT_MAIL_PASSWORD='fictional-client-only';const before=Date.now();await f.state.save(true);
+  assert.equal(f.writes[0].body.values.RECRUITMENT_MAIL_ENABLED,true);assert.equal(f.writes[0].body.values.RECRUITMENT_MAIL_FOLDER,'INBOX');
+  assert.ok(Date.parse(f.writes[0].body.values.RECRUITMENT_MAIL_AUTHORIZED_FROM)>=before);
+  assert.equal(f.writes[0].body.values.RECRUITMENT_MAIL_PASSWORD,'fictional-client-only');assert.equal(f.state.draft.RECRUITMENT_MAIL_PASSWORD,'');
+  assert.deepEqual(f.tests,[{id:'recruitment-mail',body:{expectedRevision:5}}]);assert.deepEqual(f.applications,[{id:'recruitment-mail',body:{expectedRevision:5}}]);
+  assert.match(f.state.feedback.value,/邮箱已启用/);
+});
+test('mailbox activation stops on failed or configuration-only verification without applying', async t => {
+  for(const result of [{verification:'failed',testKind:'connection'},{verification:'passed',testKind:'configuration'}]){
+    const fields=mailboxFields();const f=await editor(t,{view:{fields},test:async()=>saved({revision:5,fields,...result})});
+    await f.state.save(true);assert.equal(f.tests.length,1);assert.equal(f.applications.length,0);assert.equal(f.state.feedbackError.value,true);
+  }
+});
+test('mailbox activation does not continue after a save conflict or leave the page during connection testing', async t => {
+  const f=await editor(t,{view:{fields:mailboxFields()},save:async()=>{throw {response:{status:409}}}});
+  await f.state.save(true);assert.equal(f.tests.length,0);assert.equal(f.applications.length,0);assert.equal(f.state.conflict.value,true);
+  let release;const g=await editor(t,{view:{fields:mailboxFields()},test:()=>new Promise(resolve=>{release=resolve})});
+  const activation=g.state.save(true);await flush();assert.equal(await g.state.allowNavigation(),false);await g.state.save(true);assert.equal(g.writes.length,1);
+  release(saved({revision:5,fields:mailboxFields(),testKind:'connection',verification:'failed'}));await activation;
 });
 
 test('a replacement secret is sent once, cleared after saving and never exposed by the response', async t => {

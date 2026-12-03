@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 
 for(const width of [1440,1024,390])test(`receipt trash and real read progress remain recoverable at ${width}px`,async({page})=>{
   await page.setViewportSize({width,height:width===1024?768:900});await page.addInitScript(()=>{localStorage.setItem('token','fictional-trash');localStorage.setItem('expiresAt',String(Date.now()+600000));});
-  let row={id:'receipt',revision:1,state:'pending_review',transport:'manual',ownerId:'editor',candidateDraft:{name:'虚构可恢复收件'},sourceChannel:'referral',positionName:'虚构设计师',files:[],associatedFromIds:[],parseStatus:'idle',issues:[],createdAt:'2037-01-01T00:00:00Z',updatedAt:'2037-01-01T00:00:00Z',deletedAt:null as string|null};
+  let row={id:'receipt',revision:1,state:'pending_review',transport:'manual',mail:{mailboxName:'虚构招聘邮箱',mailboxAccount:'fictional@example.invalid',subject:'虚构简历',receivedAt:'2037-01-03T00:00:00Z',bodyText:'虚构简历正文'},ownerId:'editor',candidateDraft:{name:'虚构可恢复收件'},sourceChannel:'referral',positionName:'虚构设计师',files:[],associatedFromIds:[],parseStatus:'idle',issues:[],createdAt:'2037-01-01T00:00:00Z',updatedAt:'2037-01-01T00:00:00Z',deletedAt:null as string|null};
   let progress:Record<string,unknown>|null=null,finishRead!:()=>void;const writes:string[]=[];
   await page.route('**/api/v1/**',async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname.replace('/api/v1','');let data:unknown={items:[],total:0};
@@ -30,6 +30,8 @@ for(const width of [1440,1024,390])test(`receipt trash and real read progress re
   const confirm=page.getByRole('dialog',{name:'删除收件',exact:true});await expect(confirm).toContainText('不会删除原邮件、人才或应聘');await confirm.getByRole('button',{name:'删除',exact:true}).click();await expect(surface.getByText('虚构可恢复收件',{exact:true})).toHaveCount(0);
   const scope=page.getByRole('combobox',{name:'收件记录范围',exact:true});await scope.press('Enter');await page.getByRole('option',{name:'已删除',exact:true}).click();await expect(surface.getByText('虚构可恢复收件',{exact:true})).toBeVisible();
   await surface.getByRole('button',{name:'查看详情',exact:true}).click();const drawer=page.getByRole('dialog',{name:'简历收件详情',exact:true});await expect(drawer.getByText('收件已删除，可恢复后继续办理',{exact:true})).toBeVisible();await expect(drawer.getByRole('textbox',{name:'候选人姓名',exact:true})).toHaveCount(0);
+  await expect(drawer.getByTestId('intake-source-mailbox')).toHaveText('来源邮箱：虚构招聘邮箱 · fictional@example.invalid');
+  await expect(drawer.getByRole('region',{name:'收件摘要',exact:true})).toContainText('登记时间 · 2037-01-01');
   await drawer.getByRole('button',{name:'恢复',exact:true}).click();await expect(drawer.getByRole('textbox',{name:'候选人姓名',exact:true})).toHaveValue('虚构可恢复收件');
   expect(writes.filter(path=>path!=='/recruitment-intakes/mailbox/sync')).toEqual(['/recruitment-intakes/receipt/delete','/recruitment-intakes/receipt/restore']);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });

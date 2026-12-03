@@ -14,7 +14,7 @@ export interface RecruitmentIntake {
   parseStatus: 'idle' | 'processing' | 'succeeded' | 'failed'; parseResult: ResumeParseResult | null; parseMessage: string | null; issues: string[];
   candidateId: string | null; applicationId: string | null; candidateUrl: string | null; applicationUrl: string | null;
   associatedToId: string | null; associatedFromIds: string[]; closeReason: string | null; events?: IntakeEvent[];
-  mail: { messageId: string; receivedAt: string; subject: string; bodyText: string; sourcePartId: string; mailboxId?: string | null; mailboxName?: string | null } | null;
+  mail: { messageId: string; receivedAt: string; subject: string; bodyText: string; sourcePartId: string; mailboxId?: string | null; mailboxName?: string | null; mailboxAccount?:string|null } | null;
   createdAt: string; updatedAt: string;
 }
 export interface IntakeFields {

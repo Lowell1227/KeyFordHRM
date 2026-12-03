@@ -71,7 +71,7 @@ const fieldGuidance: Record<string, string> = {
   RECRUITMENT_MAIL_NAME: '自行填写便于识别的名称，用于收件时选择邮箱和追溯来源；不会修改邮箱账号。',
   RECRUITMENT_MAIL_PROVIDER: '选择该账号所属的邮箱服务商；系统使用对应的安全 IMAP 预设接收简历，无需填写 SMTP 发信参数。',
   RECRUITMENT_MAIL_ACCOUNT: '填写完整邮箱地址，须是已获准用于接收简历的邮箱账号。',
-  RECRUITMENT_MAIL_ENABLED: '开启后仍需保存、测试并应用；实际读取时，在简历收件页选择该邮箱再点击读取。',
+  RECRUITMENT_MAIL_ENABLED: '点击“保存并启用”会自动测试连接，通过后启用。读取邮件时，在简历收件页选择该邮箱再点击读取。',
   RECRUITMENT_MAIL_FOLDER: '普通收件箱通常为 INBOX，可选用下方收件箱入口或手工填写专用目录的准确 IMAP 路径。仅填写已获准读取的文件夹，显示名称与 IMAP 路径可能不同。',
   RECRUITMENT_MAIL_AUTHORIZED_FROM: '选择获准开始接收简历的时间，只读取此后收到的邮件。按本机时区选择，保存时自动换算为 UTC；不会因保存或应用自动导入历史邮件。',
 };
@@ -137,13 +137,20 @@ function handleFailure(error: unknown, action: string) {
     feedback.value = '配置版本或依赖已变化，输入已保留。请读取最新版本，核对后再保存和核验。';
   } else feedback.value = `${action}失败，输入已保留。请核对配置及管理员资格后重试。`;
 }
-async function save() {
+async function save(enableMailbox = false) {
   if (!config.value || disabled.value || conflict.value || secretBlocked.value) return;
+  enableMailbox=enableMailbox===true&&isMailbox.value;
+  if(enableMailbox){
+    draft.RECRUITMENT_MAIL_ENABLED=true;
+    if(!String(draft.RECRUITMENT_MAIL_FOLDER||'').trim())draft.RECRUITMENT_MAIL_FOLDER='INBOX';
+    if(!draft.RECRUITMENT_MAIL_AUTHORIZED_FROM)draft.RECRUITMENT_MAIL_AUTHORIZED_FROM=new Date().toISOString();
+  }
   clearErrors(); feedback.value = '';
   const values: Record<string, string | boolean> = {};
   for (const field of config.value.fields) {
     const value = draft[field.key] ?? (field.type === 'boolean' ? false : '');
     if (field.type === 'select' && !field.options?.some(option => option.value === value)) errors[field.key] = `请选择${field.label}`;
+    if(enableMailbox&&field.required&&field.type!=='boolean'&&!String(value).trim()&&!(field.type==='secret'&&field.configured))errors[field.key]=`请填写${field.label}`;
     if (field.type === 'datetime' && value) {
       if (!Number.isFinite(Date.parse(String(value)))) errors[field.key] = `请选择有效的${field.label}`;
       else values[field.key] = new Date(String(value)).toISOString();
@@ -155,7 +162,17 @@ async function save() {
     config.value = await systemConfigurationApi.save(setting.value, { expectedRevision: config.value.revision, values });
     hydrate(config.value); retainedInputs.value = false; feedbackError.value = false;
     feedback.value = '配置已保存，运行设置尚未改变。请核验当前版本后应用配置。';
-  } catch (error) { handleFailure(error, '保存配置'); }
+    if(enableMailbox){
+      busy.value='test';feedback.value='正在测试收信连接，请稍候。';
+      config.value=await systemConfigurationApi.test(setting.value,{expectedRevision:config.value.revision});
+      if(config.value.verification!=='passed'||config.value.testKind!=='connection'){
+        feedbackError.value=true;feedback.value=`收信连接未通过，尚未应用新配置。${config.value.verificationMessage||'请核对三方客户端安全密码和邮箱IMAP设置后重试。'}`;return;
+      }
+      busy.value='apply';feedback.value='连接通过，正在启用邮箱。';
+      config.value=await systemConfigurationApi.apply(setting.value,{expectedRevision:config.value.revision});hydrate(config.value);
+      feedback.value='邮箱已启用。到简历收件选择该邮箱，再点击“读取招聘邮箱”。本次未读取邮件。';
+    }
+  } catch (error) { const phase=busy.value;handleFailure(error, phase==='save'?'保存配置':'启用邮箱');if(enableMailbox&&phase!=='save'&&!conflict.value)feedback.value='启用未完成或结果尚未确认，请刷新核对当前生效状态。已保存的授权码无需重复填写。'; }
   finally { busy.value = ''; }
 }
 async function testConfiguration() {
@@ -236,7 +253,7 @@ onBeforeUnmount(() => { requestVersion++; });
       <p v-if="setting === 'payroll-access'" class="related-link"><RouterLink to="/system/payroll-grants">维护发薪主体授权</RouterLink>。启用开关不授予工资访问或发放权限。</p>
       <p v-if="setting === 'dingtalk-notifications'" class="related-link"><RouterLink to="/cycles?configuration=dingtalk-notifications">维护绩效通知业务总开关</RouterLink>。</p>
       <el-alert v-if="secretBlocked" title="凭据加密尚未就绪，请联系部署管理员配置主密钥后再保存。" type="warning" :closable="false" />
-      <el-form class="configuration-form" label-position="top" :disabled="disabled" @submit.prevent="save">
+      <el-form class="configuration-form" label-position="top" :disabled="disabled" @submit.prevent="save(isMailbox)">
         <el-form-item v-for="field in config.fields" :key="field.key" :label="field.label" :required="field.required" :error="errors[field.key]">
           <el-select v-if="field.type === 'select'" :fit-input-width="true" :model-value="String(draft[field.key] ?? '')" :aria-label="field.label" :placeholder="'选择' + field.label" @update:model-value="value => { draft[field.key] = value; errors[field.key] = ''; }">
             <el-option v-for="option in field.options" :key="option.value" :value="option.value" :label="option.label" />
@@ -253,7 +270,8 @@ onBeforeUnmount(() => { requestVersion++; });
           <p class="field-hint">仅核验明确获准的已知审批样本，不导入招聘需求。</p>
         </el-form-item>
         <div class="configuration-actions">
-          <el-button type="primary" native-type="submit" data-testid="configuration-save" :loading="busy === 'save'" :disabled="disabled || conflict || secretBlocked">保存配置</el-button>
+          <el-button v-if="isMailbox" type="primary" native-type="submit" data-testid="mailbox-enable" :loading="!!busy" :disabled="disabled || conflict || secretBlocked">保存并启用</el-button>
+          <el-button :type="isMailbox ? undefined : 'primary'" :native-type="isMailbox ? 'button' : 'submit'" data-testid="configuration-save" :loading="busy === 'save'" :disabled="disabled || conflict || secretBlocked" @click="isMailbox && save()">{{ isMailbox ? '存草稿' : '保存配置' }}</el-button>
           <el-button data-testid="configuration-test" :loading="busy === 'test'" :disabled="disabled || dirty || conflict" @click="testConfiguration">{{ testLabel }}</el-button>
           <el-button data-testid="configuration-apply" :loading="busy === 'apply'" :disabled="!canApply" @click="apply">应用配置</el-button>
         </div>
@@ -261,7 +279,8 @@ onBeforeUnmount(() => { requestVersion++; });
       <p v-if="nextAction" class="hint" role="status">{{ nextAction }}</p>
       <p v-if="feedback" :class="['configuration-feedback', { 'is-error': feedbackError }]" :role="feedbackError ? 'alert' : 'status'">{{ feedback }}</p>
       <el-button v-if="conflict" :disabled="disabled" @click="syncRevision">读取最新版本并保留输入</el-button>
-      <p class="hint">保存只保留草稿；核验只检查当前版本；应用后才供后续业务使用。应用不会自动读取邮件、同步审批、发送消息、创建日程或获取考勤。</p>
+      <p v-if="isMailbox" class="hint">填写三方客户端安全密码后点击“保存并启用”，连接通过才会生效。首次启用收件箱只接收启用后的新邮件；启用不会自动读取邮件。要停用时关闭开关，存草稿、核对并应用。</p>
+      <p v-else class="hint">保存只保留草稿；核验只检查当前版本；应用后才供后续业务使用。应用不会自动读取邮件、同步审批、发送消息、创建日程或获取考勤。</p>
       <p v-if="config.testKind === 'configuration'" class="hint">本项仅核对配置完整性，不代表第三方连接或业务权限已验收。</p>
     </template>
   </main>
