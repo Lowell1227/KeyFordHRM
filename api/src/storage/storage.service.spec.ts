@@ -49,6 +49,19 @@ describe('StorageService contract material policies', () => {
       expect.any(Buffer), 4, expect.objectContaining({ 'X-Amz-Meta-Hrm-Uploader': 'uploader-1' }));
   });
 
+  it('reserves intake quota before storing and releases it only after physical deletion', async () => {
+    const tx={ $queryRaw:jest.fn().mockResolvedValue([{bytes:0n}]),recruitmentMaterialObject:{create:jest.fn().mockResolvedValue({})} };
+    const db={$transaction:jest.fn(fn=>fn(tx)),recruitmentMaterialObject:{updateMany:jest.fn().mockResolvedValue({count:1})}};
+    const service=new StorageService(config as any,db as any),client=(Minio.Client as unknown as jest.Mock).mock.results[0].value;
+    client.putObject.mockImplementation(async()=>{expect(tx.recruitmentMaterialObject.create).toHaveBeenCalledTimes(1);});
+    const result=await service.uploadIntakeFile(file('synthetic.pdf','application/pdf',5,Buffer.from('%PDF-')));
+    expect(result.objectKey).toMatch(/^recruitment-intake\//);
+    client.removeObject.mockRejectedValueOnce(new Error('synthetic failure'));
+    await expect(service.removeObject(result.objectKey)).rejects.toThrow();expect(db.recruitmentMaterialObject.updateMany).not.toHaveBeenCalled();
+    await service.removeObject(result.objectKey);expect(db.recruitmentMaterialObject.updateMany).toHaveBeenCalledTimes(1);
+    await expect(new StorageService(config as any).uploadIntakeFile(file('synthetic.pdf','application/pdf',5,Buffer.from('%PDF-')))).rejects.toMatchObject({status:503});
+  });
+
   it('合同图片上传限制为 JPG/PNG/WEBP 且单张不超过 2MB', async () => {
     const service = new StorageService(config as any);
 

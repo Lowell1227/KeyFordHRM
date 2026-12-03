@@ -73,7 +73,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   function sourceVersion(row: RecruitmentIntake, includeState = true) {
     return JSON.stringify([row.id, row.ownerId, includeState ? row.state : null, row.sourceChannel, row.postingId, row.demandId, row.positionName, row.sourceNotes,
       row.nextFollowUpAt, [...(row.followUpSources || [])].sort((a, b) => a.intakeId.localeCompare(b.intakeId)), row.candidateDraft, row.applicationDraft, row.files, row.associatedFromIds, row.associatedToId,
-      row.candidateId, row.applicationId, row.transport, row.mail, row.deletedAt]);
+      row.candidateId, row.applicationId, row.transport, row.mail, row.deletedAt,row.materialExpiredAt,row.materialRemovedAt]);
   }
   function pollParsing(row: RecruitmentIntake) {
     stopPolling(); if (row.parseStatus !== 'processing' || !canEdit.value || !opened.value) return;
@@ -102,7 +102,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     }
     parseTimer = setTimeout(next, 2000);
   }
-  const editable = computed(() => canEdit.value && (!requestedIntakeId.value || !!current.value) && !current.value?.deletedAt && !['completed', 'closed'].includes(current.value?.state || '') && !current.value?.associatedToId);
+  const editable = computed(() => canEdit.value && (!requestedIntakeId.value || !!current.value) && !current.value?.deletedAt && !current.value?.materialExpiredAt && !['completed', 'closed'].includes(current.value?.state || '') && !current.value?.associatedToId);
   let filledParseKey = '';
   watch([() => current.value?.id, () => current.value?.parseStatus, () => current.value?.parseResult, blocked, unknown, editable], () => {
     if (!current.value || current.value.parseStatus === 'processing') filledParseKey = '';

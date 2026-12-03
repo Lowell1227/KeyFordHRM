@@ -1,9 +1,11 @@
-import { BadRequestException, Injectable, OnModuleInit } from '@nestjs/common';
+import { BadRequestException, Injectable, OnModuleInit, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as Minio from 'minio';
 import { randomUUID } from 'crypto';
 import type { BucketItemStat } from 'minio';
 import JSZip from 'jszip';
+import {PrismaService} from '@/prisma/prisma.service';
+import {reserveIntakeObject} from './intake-storage-quota';
 
 export interface UploadedFileMeta {
   name: string;
@@ -56,7 +58,7 @@ export class StorageService implements OnModuleInit {
   private readonly client: Minio.Client;
   private readonly bucket: string;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(private readonly config: ConfigService,@Optional() private readonly db?:PrismaService) {
     const endPoint = this.config.getOrThrow<string>('MINIO_ENDPOINT');
     const port = parseInt(this.config.get<string>('MINIO_PORT', '9000'), 10);
     const useSSL = this.config.get<string>('MINIO_USE_SSL', 'false') === 'true';
@@ -86,8 +88,8 @@ export class StorageService implements OnModuleInit {
   }
 
   /** Intake objects never use the generally readable talent-resume prefix. */
-  async uploadIntakeFile(file: Express.Multer.File): Promise<StoredFileMeta> {
-    return this.uploadStoredFile(file, 'talent-resume', undefined, 'recruitment-intake');
+  async uploadIntakeFile(file: Express.Multer.File,scopeKey?:string|null): Promise<StoredFileMeta> {
+    return this.uploadStoredFile(file, 'talent-resume', undefined, 'recruitment-intake',scopeKey);
   }
 
   async readIntakeFile(objectKey: string): Promise<Buffer> {
@@ -105,7 +107,7 @@ export class StorageService implements OnModuleInit {
     return Buffer.concat(chunks);
   }
 
-  private async uploadStoredFile(file: Express.Multer.File, purpose: UploadPurpose, uploaderId?: string, privatePrefix?: 'recruitment-intake'): Promise<StoredFileMeta> {
+  private async uploadStoredFile(file: Express.Multer.File, purpose: UploadPurpose, uploaderId?: string, privatePrefix?: 'recruitment-intake',scopeKey?:string|null): Promise<StoredFileMeta> {
     const safeMimeType = await this.assertFileValid(file, purpose);
 
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, '/');
@@ -122,6 +124,11 @@ export class StorageService implements OnModuleInit {
               : 'uploads';
     const safeOriginalName = file.originalname.replace(/[\\/]/g, '_');
     const objectName = `${privatePrefix ?? prefix}/${today}/${randomUUID()}-${safeOriginalName}`;
+
+    if(privatePrefix==='recruitment-intake'){
+      if(!this.db)throw new ServiceUnavailableException('收件容量保护暂不可用，请稍后重试');
+      await reserveIntakeObject(this.db,objectName,file.size,scopeKey);
+    }
 
     await this.client.putObject(this.bucket, objectName, file.buffer, file.size, {
       'Content-Type': safeMimeType,
@@ -149,6 +156,7 @@ export class StorageService implements OnModuleInit {
 
   async removeObject(objectName: string): Promise<void> {
     await this.client.removeObject(this.bucket, objectName);
+    if(objectName.startsWith('recruitment-intake/')&&this.db)await this.db.recruitmentMaterialObject.updateMany({where:{objectKey:objectName,removedAt:null},data:{removedAt:new Date()}});
   }
 
   /** 流式返回对象内容到响应。 */

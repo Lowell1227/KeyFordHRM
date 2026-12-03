@@ -31,12 +31,14 @@ import { RecruitmentIntakesController } from './recruitment-intakes.controller';
 import { RecruitmentLifecycleController, RecruitmentAnalyticsController } from './recruitment-lifecycle.controller';
 import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 import { RecruitmentAnalyticsService } from './recruitment-analytics.service';
+import {RecruitmentMailAutomationService} from './recruitment-mail-automation.service';
+import {RecruitmentMailAutomationController} from './recruitment-mail-automation.controller';
 
 /** 人才库（MVP）：候选人录入 / 检索 / 跟进 / 转员工 / 单条只读转发。 */
 @Module({
   imports: [StorageModule, AiProgressModule, AuthModule],
-  controllers: [TalentsController, TalentSharesController, TalentInterviewsController, TalentRecruitmentController, TalentResumeController, TalentResumeTasksController, TalentWorkbenchController, RecruitmentDemandsController, RecruitmentPostingsController, RecruitmentIntakesController, RecruitmentLifecycleController, RecruitmentAnalyticsController],
-  providers: [TalentsService, TalentFilesService, TalentFollowUpsService, TalentSharesService, TalentShareSessionGuard, TalentInterviewsService, TalentRecruitmentService, TalentResumeService, TalentResumeClient, TalentResumeTasksService, TalentWorkbenchService, RecruitmentDemandsService, RecruitmentDemandApplicationsService, RecruitmentMailboxGateway, RecruitmentPostingsService, RecruitmentIntakesService, RecruitmentLifecycleService, RecruitmentAnalyticsService],
+  controllers: [RecruitmentMailAutomationController,TalentsController, TalentSharesController, TalentInterviewsController, TalentRecruitmentController, TalentResumeController, TalentResumeTasksController, TalentWorkbenchController, RecruitmentDemandsController, RecruitmentPostingsController, RecruitmentIntakesController, RecruitmentLifecycleController, RecruitmentAnalyticsController],
+  providers: [RecruitmentMailAutomationService,TalentsService, TalentFilesService, TalentFollowUpsService, TalentSharesService, TalentShareSessionGuard, TalentInterviewsService, TalentRecruitmentService, TalentResumeService, TalentResumeClient, TalentResumeTasksService, TalentWorkbenchService, RecruitmentDemandsService, RecruitmentDemandApplicationsService, RecruitmentMailboxGateway, RecruitmentPostingsService, RecruitmentIntakesService, RecruitmentLifecycleService, RecruitmentAnalyticsService],
   exports: [TalentsService, TalentInterviewsService, RecruitmentMailboxGateway],
 })
 export class TalentPoolModule {}

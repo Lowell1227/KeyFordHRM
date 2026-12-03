@@ -18,12 +18,12 @@ function load(file, dependencies = {}) {
   m._compile(ts.transpileModule(code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
   return m.exports;
 }
-function mount(t, file, dependencies) {
+function mount(t, file, dependencies, props = {}) {
   const component = load(path.join(root, file), dependencies).default;
   const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
     insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
   let state;
-  const app = renderer.createApp({ setup() { state = component.setup({}, { expose() {} }); return () => null; } });
+  const app = renderer.createApp({ setup() { state = component.setup(props, { expose() {} }); return () => null; } });
   app.mount({}); t.after(() => app.unmount()); return state;
 }
 const saved = (overrides = {}) => ({ id: 'recruitment-mail', title: '招聘邮箱', description: '只读指定文件夹',
@@ -49,6 +49,7 @@ async function editor(t, options = {}) {
     'element-plus': { ElMessageBox: { confirm: async () => {} } },
     '@/api/system-configuration.api': { systemConfigurationApi: api },
     './RecruitmentMailboxesPanel.vue': {},
+    './MailboxAutomationPanel.vue': {},
   });
   await flush(); return { state, writes, tests, applications, route };
 }
@@ -63,6 +64,14 @@ test('every platform configuration opens a real editor and business maintenance 
   assert.equal(targets['ai-progress-deepseek'].query.provider, 'deepseek');
   assert.equal(targets['payroll-rules'].path, '/payroll/standards');
   assert.equal(targets['personnel-manager'].path, '/users');
+});
+
+test('changing automation context cancels busy state and discards stale preview payloads',async t=>{
+  const props=vue.reactive({mailboxId:'recruitment-mail',appliedRevision:1}),auth=vue.reactive({user:{id:'admin',sysRole:'system_admin'}});let resolve;
+  const pending=new Promise(r=>resolve=r),status={revision:0,ready:true,readEnabled:false,cleanupEnabled:false,usage:{bytes:0,limitBytes:2147483648}};
+  const state=mount(t,'views/system/MailboxAutomationPanel.vue',{vue,'vue-router':{onBeforeRouteLeave(){},onBeforeRouteUpdate(){}},'element-plus':{ElMessageBox:{confirm:async()=>{}}},'@/stores/auth.store':{useAuthStore:()=>auth},'@/api/recruitment-intakes.api':{recruitmentIntakesApi:{automationStatus:async()=>status,automationPreview:()=>pending}},'@/views/recruitment/components/MailboxRunHistory.vue':{},'@/views/talent/interview-time':{formatInterviewTime:v=>v}},props);
+  await flush();state.form.cleanupEnabled=true;const saving=state.save();await flush();assert.equal(state.busy.value,true);props.appliedRevision=2;await flush();assert.equal(state.busy.value,false);
+  resolve({eligible:1,protected:0,token:'old'});await saving;assert.equal(state.preview.value,null);assert.equal(state.showPreview.value,false);
 });
 
 test('default overview includes a fully verified DeepSeek rather than hiding it in pending', async t => {

@@ -5,6 +5,7 @@ export interface IntakeFile { id: string; fileName: string; mimeType: string; fi
 export interface IntakeEvent { id: string; action: string; revision: number; createdAt: string; actorName?: string | null; reason?: string | null; metadata?: Record<string, unknown>; snapshot?: Record<string, unknown> }
 export interface RecruitmentIntake {
   deletedAt?:string|null;
+  materialExpiredAt?:string|null;materialRemovedAt?:string|null;materialRetainUntil?:string|null;materialProtected?:boolean;
   followUpSources?: Array<{ intakeId: string; nextFollowUpAt: string; primary: boolean }>;
   id: string; revision: number; state: IntakeState; transport: 'manual' | 'email'; sourceChannel: TalentSourceChannel | null;
   ownerId: string; ownerName?: string | null; postingId: string | null; demandId: string | null;

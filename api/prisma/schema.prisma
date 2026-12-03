@@ -2378,6 +2378,8 @@ model RecruitmentIntake {
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
   deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
   deletedById String? @map("deleted_by_id") @db.Uuid
+  materialExpiredAt DateTime? @map("material_expired_at") @db.Timestamptz(6)
+  materialRemovedAt DateTime? @map("material_removed_at") @db.Timestamptz(6)
   files RecruitmentIntakeFile[]
   events RecruitmentIntakeEvent[]
   @@unique([mailboxKey, messageId, sourcePartId])
@@ -2448,6 +2450,50 @@ model RecruitmentMailboxState {
   lastSyncedAt DateTime? @map("last_synced_at") @db.Timestamptz(6)
   readProgress Json? @map("read_progress")
   @@map("recruitment_mailbox_states")
+}
+
+model RecruitmentMailboxAutomation {
+  mailboxId String @id @map("mailbox_id") @db.VarChar(80)
+  revision Int @default(1)
+  readEnabled Boolean @default(false) @map("read_enabled")
+  cleanupEnabled Boolean @default(false) @map("cleanup_enabled")
+  authorizedById String @map("authorized_by_id") @db.Uuid
+  scopeKey String @map("scope_key") @db.VarChar(200)
+  stateId String @map("state_id") @db.VarChar(20)
+  nextReadAt DateTime? @map("next_read_at") @db.Timestamptz(6)
+  nextCleanupAt DateTime? @map("next_cleanup_at") @db.Timestamptz(6)
+  cleanupApprovedAt DateTime? @map("cleanup_approved_at") @db.Timestamptz(6)
+  pausedReason String? @map("paused_reason") @db.VarChar(200)
+  leaseToken String? @map("lease_token") @db.Uuid
+  leaseUntil DateTime? @map("lease_until") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  @@map("recruitment_mailbox_automations")
+}
+
+model RecruitmentMailboxRun {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId String @map("mailbox_id") @db.VarChar(80)
+  kind String @db.VarChar(16)
+  trigger String @db.VarChar(16)
+  status String @db.VarChar(16)
+  actorId String @map("actor_id") @db.Uuid
+  startedAt DateTime @default(now()) @map("started_at") @db.Timestamptz(6)
+  finishedAt DateTime? @map("finished_at") @db.Timestamptz(6)
+  counts Json @default("{}")
+  message String? @db.VarChar(200)
+  @@index([mailboxId,startedAt])
+  @@map("recruitment_mailbox_runs")
+}
+
+model RecruitmentMaterialObject {
+  objectKey String @id @map("object_key") @db.VarChar(500)
+  fileSize Int @map("file_size")
+  scopeKey String? @map("scope_key") @db.VarChar(200)
+  expiredAt DateTime? @map("expired_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  removedAt DateTime? @map("removed_at") @db.Timestamptz(6)
+  @@index([createdAt,removedAt])
+  @@map("recruitment_material_objects")
 }
 
 model TalentResumeTask {

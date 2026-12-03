@@ -24,8 +24,14 @@ export function intakeListTime(row: RecruitmentIntake) {
   return { label: row.transport === 'email' ? '收件时间' : '登记时间', text: value ? formatInterviewTime(value).slice(0, 16) : '—' };
 }
 export function intakeListMaterial(row: RecruitmentIntake) {
+  if(row.materialExpiredAt)return row.materialRemovedAt?'原材料已清理':'原材料清理中';
   if (row.files.length) return `附件 ${row.files.length} 份`;
+  if(row.issues.includes('file_too_large'))return '邮件材料超出接收限制';
+  if(row.issues.includes('unsupported_attachment'))return '附件格式不支持，未收取';
   return row.mail?.bodyText?.trim() && !row.issues.some(issue => ['link_only', 'notification_only', 'missing_material', 'unsupported_attachment', 'file_too_large', 'body_too_large'].includes(issue)) ? '仅正文' : '缺少简历材料';
+}
+export function intakeHasMaterial(row: RecruitmentIntake) {
+  return !row.materialExpiredAt && (row.files.length > 0 || !!row.mail?.bodyText?.trim() && !row.issues.some(issue => ['link_only','notification_only','missing_material','unsupported_attachment','file_too_large','body_too_large'].includes(issue)));
 }
 export function intakeListParse(row: RecruitmentIntake) {
   if (row.parseStatus === 'succeeded') {
@@ -42,10 +48,11 @@ export function intakeListState(row: RecruitmentIntake): { label: string; type: 
   return { label: INTAKE_STATE_LABELS[row.state], type: types[row.state] };
 }
 export function intakeListAction(row: RecruitmentIntake) {
+  if(row.materialExpiredAt)return '查看详情';
   if(row.deletedAt)return '查看详情';
   if (row.associatedToId) return '查看原收件';
   if (row.state === 'completed') return row.applicationId ? '查看应聘' : row.candidateId ? '查看人才' : '查看简历';
-  if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeListMaterial(row) !== '缺少简历材料') return '核对入库';
+  if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeHasMaterial(row)) return '核对入库';
   return { awaiting_resume: '补充简历', pending_review: '核对入库', needs_material: '补充资料', closed: '查看详情' }[row.state];
 }
 export function intakeListDemand(row: RecruitmentIntake) {
@@ -115,14 +122,14 @@ export function validatePosting(value: PostingFields): Record<string, string> {
   return errors;
 }
 export function intakeEventLabel(action: string): string {
-  return ({ delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
+  return ({ expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
     start_intake_parse: '开始解析', finish_intake_parse: '解析完成', fail_intake_parse: '解析未完成', confirm_intake: '确认入库',
     create_posting: '登记外部职位', update_posting: '修改职位归属', remap_posting: '更换职位归属', receive_mail_intake: '收到邮件简历', associate_intake_source: '关联邮件来源' } as Record<string, string>)[action] || '资料更新';
 }
 export function intakeIssueLabel(issue: string): string {
   return ({ source_unverified: '请选择实际资料来源后再入库。', posting_unverified: '外部职位尚未核实，请核对职位及内部需求。',
     link_only: '只有链接，请补充简历文件或人工核对资料。', notification_only: '仅收到通知，请补充简历材料。',
-    body_too_large: '正文过长，请补充简历文件或人工核对资料。', file_too_large: '附件过大，请重新上传10MB以内的简历。',
+    body_too_large: '正文过长，请补充简历文件或人工核对资料。', file_too_large: '邮件材料超出接收限制，请补充10MB以内的独立简历文件；原邮件仍保留。',
     unsupported_attachment: '附件无法读取，请补充PDF、Word或图片简历。', missing_material: '缺少简历材料，请补充文件或人工填写。',
   } as Record<string, string>)[issue] || '来源资料待核对，请补充或人工确认。';
 }

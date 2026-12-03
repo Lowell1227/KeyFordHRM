@@ -18,6 +18,7 @@ function setup(t, options = {}) {
     if (name === '@/api/recruitment-intakes.api') return { recruitmentIntakesApi: {
       mailboxes: async () => options.mailboxes ?? [mailbox('A'), mailbox('B')],
       mailStatus: async id => { reads.push(id); return options.status?.(id) ?? { configured: true }; },
+      automationStatus:async()=>({readEnabled:false,cleanupEnabled:false}),
       syncMail: async (limit, id,requestId) => { syncs.push({ limit, id }); return options.sync?.(limit,id,requestId) ?? { synced: 2, skipped: 0, failed: 0, complete: true, hasMore: false }; },
     } };
     if (name === '@/stores/auth.store') return { useAuthStore: () => auth };

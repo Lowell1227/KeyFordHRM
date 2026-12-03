@@ -1,9 +1,14 @@
 import http from './http';
+import type {MailboxAutomationStatus,MailboxAutomationUpdate,MailboxCleanupPreview,MailboxRun} from '@/types/mailbox-automation.types';
 import type { RecruitmentMailReview } from '@/types/recruitment-intake.types';
 import type { Paginated } from '@/types/api.types';
 import type { IntakeConfirm, IntakeCreate, IntakeQuery, IntakeUpdate, MailboxChoice, MailboxStatus, MailboxSyncResult, RecruitmentIntake } from '@/types/recruitment-intake.types';
 const base = '/recruitment-intakes', silent = { skipErrorMessage: true };
 export const recruitmentIntakesApi = {
+  automationStatus(id:string):Promise<MailboxAutomationStatus>{return http.get(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation`,silent) as unknown as Promise<MailboxAutomationStatus>;},
+  automationPreview(id:string):Promise<MailboxCleanupPreview>{return http.post(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation/preview`,{},silent) as unknown as Promise<MailboxCleanupPreview>;},
+  saveAutomation(id:string,body:MailboxAutomationUpdate):Promise<MailboxAutomationStatus>{return http.put(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation`,body,silent) as unknown as Promise<MailboxAutomationStatus>;},
+  automationRuns(id:string,page:number):Promise<Paginated<MailboxRun>>{return http.get(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation/runs`,{...silent,params:{page}}) as unknown as Promise<Paginated<MailboxRun>>;},
   mailReviews(query:{page:number;pageSize:number;classification:'uncertain'|'other'}):Promise<Paginated<RecruitmentMailReview>> { return http.get(`${base}/mail-reviews`,{params:query,...silent}) as unknown as Promise<Paginated<RecruitmentMailReview>>; },
   classifyMail(id:string,expectedRevision:number,classification:'resume'|'other'):Promise<{intakeId:string|null}> { return http.post(`${base}/mail-reviews/${encodeURIComponent(id)}/classify`,{expectedRevision,classification},{...silent,timeout:60000}) as unknown as Promise<{intakeId:string|null}>; },
   list(query: IntakeQuery): Promise<Paginated<RecruitmentIntake>> { return http.get(base, { params: query, ...silent }) as unknown as Promise<Paginated<RecruitmentIntake>>; },

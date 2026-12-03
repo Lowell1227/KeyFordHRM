@@ -55,7 +55,7 @@ test('list presentation separates received and registered times, identified name
   assert.equal(intakeListMaterial({...row,issues:['link_only']}),'缺少简历材料');
   for(const issue of ['unsupported_attachment','file_too_large','body_too_large']){
     const quarantined={...row,state:'needs_material',parseStatus:'failed',issues:[issue]};
-    assert.equal(intakeListMaterial(quarantined),'缺少简历材料');assert.equal(intakeListAction(quarantined),'补充资料');
+    assert.equal(intakeListMaterial(quarantined),{unsupported_attachment:'附件格式不支持，未收取',file_too_large:'邮件材料超出接收限制',body_too_large:'缺少简历材料'}[issue]);assert.equal(intakeListAction(quarantined),'补充资料');
     assert.equal(intakeListMaterial({...quarantined,files:[{}]}),'附件 1 份');
   }
   assert.equal(intakeListParse(row),'已识别 2 项');assert.equal(intakeListParse({...row,parseStatus:'failed'}),'解析未完成');
@@ -711,7 +711,7 @@ test('source issue codes give a short business next step without leaking unknown
   const expected = {
     source_unverified: '请选择实际资料来源后再入库。', posting_unverified: '外部职位尚未核实，请核对职位及内部需求。',
     link_only: '只有链接，请补充简历文件或人工核对资料。', notification_only: '仅收到通知，请补充简历材料。',
-    body_too_large: '正文过长，请补充简历文件或人工核对资料。', file_too_large: '附件过大，请重新上传10MB以内的简历。',
+    body_too_large: '正文过长，请补充简历文件或人工核对资料。', file_too_large: '邮件材料超出接收限制，请补充10MB以内的独立简历文件；原邮件仍保留。',
     unsupported_attachment: '附件无法读取，请补充PDF、Word或图片简历。', missing_material: '缺少简历材料，请补充文件或人工填写。',
   };
   for (const [code, text] of Object.entries(expected)) assert.equal(intakeIssueLabel(code), text);

@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
 import { systemConfigurationApi, type SystemConfigurationField, type SystemConfigurationView } from '@/api/system-configuration.api';
 import RecruitmentMailboxesPanel from './RecruitmentMailboxesPanel.vue';
+import MailboxAutomationPanel from './MailboxAutomationPanel.vue';
 
 const route = useRoute();
 const setting = computed(() => String(route.params.setting ?? ''));
@@ -282,6 +283,7 @@ onBeforeUnmount(() => { requestVersion++; });
       <p v-if="isMailbox" class="hint">填写三方客户端安全密码后点击“保存并启用”，连接通过才会生效。首次启用收件箱只接收启用后的新邮件；启用不会自动读取邮件。要停用时关闭开关，存草稿、核对并应用。</p>
       <p v-else class="hint">保存只保留草稿；核验只检查当前版本；应用后才供后续业务使用。应用不会自动读取邮件、同步审批、发送消息、创建日程或获取考勤。</p>
       <p v-if="config.testKind === 'configuration'" class="hint">本项仅核对配置完整性，不代表第三方连接或业务权限已验收。</p>
+      <MailboxAutomationPanel v-if="isMailbox" :key="setting" :mailbox-id="setting" :applied-revision="config.appliedRevision"/>
     </template>
   </main>
 </template>

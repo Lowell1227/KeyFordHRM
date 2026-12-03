@@ -2,6 +2,7 @@ import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
 import { recruitmentIntakesApi } from '@/api/recruitment-intakes.api';
 import { useAuthStore } from '@/stores/auth.store';
 import type { MailboxChoice, MailboxReadProgress } from '@/types/recruitment-intake.types';
+import type {MailboxAutomationStatus} from '@/types/mailbox-automation.types';
 import { intakeError } from './intake-presentation';
 
 export function useRecruitmentMailbox(canEdit: Readonly<Ref<boolean>>, onSynced: () => Promise<void>) {
@@ -10,12 +11,14 @@ export function useRecruitmentMailbox(canEdit: Readonly<Ref<boolean>>, onSynced:
   const mailboxConfigured = ref<boolean | null>(null), mailboxError = ref(''), mailMessage = ref('');
   const syncing = ref(false), mailboxesLoading = ref(false);
   const progress=ref<MailboxReadProgress|null>(null),lastSyncedAt=ref<string|null>(null);
+  const automation=ref<MailboxAutomationStatus|null>(null),automationError=ref('');
+  async function readAutomationStatus(){const version=context,id=selectedMailboxId.value,actor=auth.user?.id;if(!id||!canEdit.value)return;try{const result=await recruitmentIntakesApi.automationStatus(id);if(version!==context||actor!==auth.user?.id||id!==selectedMailboxId.value)return;if(typeof result?.readEnabled!=='boolean')throw Error('Invalid automation status');automation.value=result;automationError.value='';}catch{if(version===context&&actor===auth.user?.id){automation.value=null;automationError.value='自动收信状态待核实，请刷新规则状态。';}}}
   const reading=computed(()=>syncing.value||progress.value?.status==='running');
   let context = 0, statusVersion = 0, choicesVersion = 0;
   let activeRequestId='',notifiedRunId='';
   async function notifySynced(id:string){
     if(notifiedRunId===id)return;notifiedRunId=id;
-    try{await onSynced();}catch(cause){if(notifiedRunId===id)notifiedRunId='';throw cause;}
+    try{await onSynced();await readAutomationStatus();}catch(cause){if(notifiedRunId===id)notifiedRunId='';throw cause;}
   }
   let pollTimer:ReturnType<typeof setTimeout>|undefined;
   function stopPolling(){if(pollTimer!==undefined)clearTimeout(pollTimer);pollTimer=undefined;}
@@ -49,7 +52,7 @@ export function useRecruitmentMailbox(canEdit: Readonly<Ref<boolean>>, onSynced:
       const previous = selectedMailboxId.value;
       if (!usable.some(row => row.id === previous)) selectedMailboxId.value = usable.length === 1 ? usable[0]!.id : '';
       if (!selectedMailboxId.value) mailboxConfigured.value = usable.length ? null : false;
-      else if (previous === selectedMailboxId.value) await readMailboxStatus();
+      else if (previous === selectedMailboxId.value){await readMailboxStatus();await readAutomationStatus();}
     } catch (cause) {
       if (token === choicesVersion && canEdit.value && actor === auth.user?.id) { mailboxes.value = []; mailboxConfigured.value = null; mailboxError.value = intakeError(cause); }
     } finally { if (token === choicesVersion) mailboxesLoading.value = false; }
@@ -77,16 +80,17 @@ export function useRecruitmentMailbox(canEdit: Readonly<Ref<boolean>>, onSynced:
     }
     finally { if(token===context&&actor===auth.user?.id){syncing.value=false;activeRequestId='';pollStatus();} }
   }
-  watch(selectedMailboxId, () => { context++;stopPolling();activeRequestId='';notifiedRunId='';syncing.value=false;progress.value=null;lastSyncedAt.value=null;mailMessage.value = ''; void readMailboxStatus(); });
+  watch(selectedMailboxId, () => { context++;stopPolling();activeRequestId='';notifiedRunId='';syncing.value=false;progress.value=null;lastSyncedAt.value=null;automation.value=null;automationError.value='';mailMessage.value = ''; void readMailboxStatus();void readAutomationStatus(); });
   watch([canEdit, () => auth.user?.id], () => {
     context++; statusVersion++; choicesVersion++;
     stopPolling();progress.value=null;lastSyncedAt.value=null;syncing.value=false;
+    automation.value=null;automationError.value='';
     activeRequestId='';notifiedRunId='';
     mailboxes.value = []; selectedMailboxId.value = ''; mailboxConfigured.value = null;
     mailboxError.value = ''; mailMessage.value = ''; mailboxesLoading.value = false;
     if (canEdit.value) void loadMailboxes();
   }, { immediate: true });
   onScopeDispose(() => { context++; statusVersion++; choicesVersion++;stopPolling(); });
-  return { mailboxes, selectedMailboxId, mailboxConfigured, mailboxError, mailMessage, syncing, mailboxesLoading,progress,lastSyncedAt,reading,
-    readMailboxStatus, loadMailboxes, syncMailbox };
+  return { mailboxes, selectedMailboxId, mailboxConfigured, mailboxError, mailMessage, syncing, mailboxesLoading,progress,lastSyncedAt,reading,automation,automationError,
+    readMailboxStatus,readAutomationStatus, loadMailboxes, syncMailbox };
 }

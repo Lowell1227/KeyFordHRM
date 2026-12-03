@@ -16,6 +16,7 @@ export interface RecruitmentIntakeFileView {
 }
 export interface RecruitmentIntakeView {
   deletedAt: string|null;
+  materialExpiredAt?:string|null;materialRemovedAt?:string|null;materialRetainUntil?:string|null;materialProtected?:boolean;
   id: string; revision: number; state: RecruitmentIntakeState; transport: 'manual' | 'email';
   ownerId: string; ownerName: string | null; sourceChannel: string | null;
   postingId: string | null; demandId: string | null; positionName: string | null;

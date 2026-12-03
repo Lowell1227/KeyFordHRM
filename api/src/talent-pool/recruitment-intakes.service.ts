@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException, StreamableFile } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException, StreamableFile } from '@nestjs/common';
 import { Prisma, RecruitmentIntake } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
@@ -9,7 +9,7 @@ import { StorageService, StoredFileMeta } from '@/storage/storage.service';
 import { TalentsService } from './talents.service';
 import { TalentRecruitmentService } from './talent-recruitment.service';
 import { TalentResumeService, validateResumeFile } from './talent-resume.service';
-import { assertRecruitmentEditor } from './talent-recruitment-policy';
+import { assertRecruitmentEditor,isCurrentRecruitmentActor,recruitmentActorSelect } from './talent-recruitment-policy';
 import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { RecruitmentMailboxGateway, normalizeRecruitmentMailboxPage, recruitmentMailUnits } from './recruitment-mail-gateway';
@@ -20,6 +20,7 @@ import { lockRecruitmentSources, recruitmentSourceTx, sourceFingerprint, sourceO
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
 import type { RecruitmentIntakeView, RecruitmentMailboxSyncView, RecruitmentMailboxReadProgress } from './recruitment-intakes.types';
 import { intakeFollowUpSources, selectIntakeFollowUpSource, transferIntakeFollowUpPlan } from './talent-follow-up-transfer';
+import {INTAKE_BATCH_RESERVE,INTAKE_MATERIAL_LIMIT,materialUsage,requireMaterialSpace} from '@/storage/intake-storage-quota';
 
 const include = { files: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.RecruitmentIntakeInclude;
 type Intake = Prisma.RecruitmentIntakeGetPayload<{ include: typeof include }>;
@@ -58,6 +59,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     if (!Number.isInteger(expected) || row.revision !== expected) throw new ConflictException('收件资料已更新，请保留输入并刷新后重试');
   }
   private open(row: RecruitmentIntake) {
+    if(row.materialExpiredAt)throw new ConflictException('原收件材料已按30天规则清理，记录保留；新材料请重新登记收件');
     if(row.deletedAt)throw new ConflictException('收件已删除，请先恢复后办理');
     if (!OPEN.includes(row.state) || row.associatedToId) throw new ConflictException('该来源待办已办结或关闭，不能继续修改');
   }
@@ -120,10 +122,14 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   }
   private async view(row: Intake, detail=false, summary?: { related: Intake[]; ownerName: string|null; demand: RecruitmentIntakeView['demand'] }): Promise<RecruitmentIntakeView> {
     const related=summary?.related ?? (detail ? await this.related(this.db,row.id) : []);
-    const files=[...row.files,...related.flatMap(source=>source.files)];
+    const files=[...(row.materialExpiredAt?[]:row.files),...related.filter(source=>!source.materialExpiredAt).flatMap(source=>source.files)];
     const ownerName=summary ? summary.ownerName : (await this.db.user.findUnique({where:{id:row.ownerId},select:{name:true}}))?.name ?? null;
     const mailRow=row.transport==='email' ? row : related.find(source=>source.transport==='email');
-    const result: RecruitmentIntakeView={id:row.id,revision:row.revision,deletedAt:row.deletedAt?.toISOString()??null,state:row.state as RecruitmentIntakeView['state'],transport:row.transport as 'manual'|'email',
+    const protectedMaterial=!!(row.candidateId||row.applicationId||row.associatedToId||related.length||detail&&await this.db.talentResumeFile.count({where:{objectKey:{in:files.map(file=>file.objectKey)}}}));
+    let retentionActive=false;
+    if(detail&&row.transport==='email'&&row.mailboxKey&&!protectedMaterial){const policy=await this.db.recruitmentMailboxAutomation.findFirst({where:{scopeKey:row.mailboxKey,cleanupEnabled:true}});if(policy){try{const actor=await this.db.user.findUnique({where:{id:policy.authorizedById},select:recruitmentActorSelect});retentionActive=!!actor&&isCurrentRecruitmentActor(actor)&&actor.sysRole==='system_admin'&&this.mailbox.select(policy.mailboxId).sourceKey===row.mailboxKey;}catch{/* Unknown source does not promise a deletion deadline. */}}}
+    const result: RecruitmentIntakeView={id:row.id,revision:row.revision,deletedAt:row.deletedAt?.toISOString()??null,materialExpiredAt:row.materialExpiredAt?.toISOString()??null,materialRemovedAt:row.materialRemovedAt?.toISOString()??null,
+      materialRetainUntil:retentionActive?new Date(row.createdAt.getTime()+30*86400000).toISOString():null,materialProtected:protectedMaterial,state:row.state as RecruitmentIntakeView['state'],transport:row.transport as 'manual'|'email',
       ownerId:row.ownerId,ownerName,sourceChannel:row.sourceChannel,postingId:row.postingId,demandId:row.demandId,
       ...(summary ? {demand:summary.demand} : {}),
       positionName:row.positionName,sourceNotes:row.sourceNotes,nextFollowUpAt:row.nextFollowUpAt?.toISOString() ?? null,
@@ -172,7 +178,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         OR EXISTS (SELECT 1 FROM recruitment_demands d LEFT JOIN positions p ON p.id=d.position_id LEFT JOIN departments dep ON dep.id=d.dept_id
           WHERE d.id=i.demand_id AND (COALESCE(p.name,d.raw_position) ILIKE ${pattern} OR COALESCE(dep.name,d.raw_department) ILIKE ${pattern})))`);
     }
-    if(query.workQueue)clauses.push(Prisma.sql`i.associated_to_id IS NULL`,query.workQueue==='assignment'
+    if(query.workQueue)clauses.push(Prisma.sql`i.material_expired_at IS NULL`,Prisma.sql`i.associated_to_id IS NULL`,query.workQueue==='assignment'
       ? Prisma.sql`i.demand_id IS NULL AND i.state IN (${Prisma.join(OPEN)})`
       : Prisma.sql`i.demand_id IS NOT NULL AND i.state IN ('pending_review','needs_material')`);
     const where=Prisma.join(clauses,' AND ');
@@ -272,7 +278,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const before=await this.row(this.db,id);this.open(before);this.revision(before,expectedRevision);
     await validateResumeFile(file);
     const fingerprint=createHash('sha256').update(file!.buffer).update(file!.originalname).digest('hex');
-    const stored=await this.storage.uploadIntakeFile(file!);
+    const stored=await this.storage.uploadIntakeFile(file!,before.mailboxKey);
     let used=false;
     try {
       await this.db.$transaction(async tx=>{
@@ -305,8 +311,10 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   }
   private async accessibleFile(tx:Prisma.TransactionClient,id:string,fileId:string) {
     const row=await this.row(tx,id);
+    if(row.materialExpiredAt)throw new GoneException('原收件材料已按保留规则清理，原邮箱邮件不受影响');
     const file=await tx.recruitmentIntakeFile.findUnique({where:{id:fileId}});
     if(!file)throw new NotFoundException('收件附件不存在');
+    if(file.intakeId!==id&&(await this.row(tx,file.intakeId)).materialExpiredAt)throw new GoneException('原收件材料已按保留规则清理');
     if(file.intakeId!==id&&!await tx.recruitmentIntake.findFirst({where:{id:file.intakeId,associatedToId:id},select:{id:true}}))throw new NotFoundException('收件附件不属于此待办');
     const resultRow=row.associatedToId ? await this.row(tx,row.associatedToId) : row;
     if(resultRow.candidateId&&!await tx.talentCandidate.findFirst({where:{id:resultRow.candidateId,deletedAt:null},select:{id:true}}))throw new NotFoundException('关联人才已删除，不能读取附件');
@@ -470,18 +478,26 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const state=await this.db.recruitmentMailboxState.findUnique({where:{id:selected?.stateId??'primary'}});
     return {configured:this.mailbox.status().configured,lastSyncedAt:state?.lastSyncedAt?.toISOString()??null,progress:this.mailboxProgress(state)};
   }
-  async syncMailbox(input:SyncRecruitmentMailboxDto,user:AuthUser):Promise<RecruitmentMailboxSyncView> {
+  async syncMailbox(input:SyncRecruitmentMailboxDto,user:AuthUser,execution?:{trigger:'scheduled';scopeKey:string;policyRevision:number;policyLeaseToken:string}):Promise<RecruitmentMailboxSyncView> {
     await assertRecruitmentEditor(this.db,user);
     if(!this.mailbox.status().configured)throw new ServiceUnavailableException('招聘邮箱未配置，请先手工上传');
     const selected=input.backfillId?await this.approvedBackfill(input.backfillId,input.mailboxId):typeof this.mailbox.select==='function'?this.mailbox.select(input.mailboxId):{id:'recruitment-mail',name:'招聘邮箱',stateId:'primary',readPage:(request:{cursor?:string;limit:number})=>this.mailbox.readPage(request)};
     const stateId=selected.stateId;
+    const selectedScope='sourceKey' in selected?selected.sourceKey:undefined;
+    const assertScope=async(client:Prisma.TransactionClient|PrismaService=this.db)=>{if(typeof this.mailbox.select==='function'&&!input.backfillId){const active=this.mailbox.select(selected.id);if(active.sourceKey!==selectedScope||active.stateId!==selected.stateId||execution&&execution.scopeKey!==active.sourceKey)throw new ConflictException('邮箱范围已变化，本批已停止；请管理员核对');}
+      if(execution){await client.$queryRaw`SELECT mailbox_id FROM recruitment_mailbox_automations WHERE mailbox_id=${selected.id} FOR SHARE`;const policy=await client.recruitmentMailboxAutomation.findUnique({where:{mailboxId:selected.id}}),actor=await client.user.findUnique({where:{id:user.id},select:recruitmentActorSelect});if(!policy?.readEnabled||policy.revision!==execution.policyRevision||policy.leaseToken!==execution.policyLeaseToken||!policy.leaseUntil||policy.leaseUntil<=new Date()||policy.authorizedById!==user.id||policy.scopeKey!==execution.scopeKey||!actor||!isCurrentRecruitmentActor(actor)||actor.sysRole!=='system_admin')throw new ConflictException('自动收信规则或授权已变化，本批停止');}
+    };
+    await assertScope();
     const limit=input.limit??10;if(!Number.isInteger(limit)||limit<1||limit>20)throw new BadRequestException('每次最多读取20封邮件');
-    const token=randomUUID();
+    const token=randomUUID(),runId=randomUUID();
     const progress:RecruitmentMailboxReadProgress={requestId:input.requestId??randomUUID(),status:'running',phase:'reading',startedAt:new Date().toISOString(),finishedAt:null,limit,processed:0,total:null,synced:0,skipped:0,failed:0,pendingConfirmation:0,ignored:0,hasMore:false};
     const before=await this.db.$transaction(async tx=>{
       await this.lock(tx,user);
+      await assertScope(tx);
       const old=await tx.recruitmentMailboxState.upsert({where:{id:stateId},create:{id:stateId},update:{}});
       if(old.leaseToken&&old.leaseUntil&&old.leaseUntil.getTime()>Date.now())throw new ConflictException('已有邮箱同步正在进行，请稍后查看或重试');
+      if((await materialUsage(tx)).bytes+INTAKE_BATCH_RESERVE>INTAKE_MATERIAL_LIMIT)throw new ServiceUnavailableException('收件材料已达2GB保护上限，请核对清理或联系管理员');
+      await tx.recruitmentMailboxRun.create({data:{id:runId,mailboxId:selected.id??input.mailboxId??'recruitment-mail',kind:'read',trigger:execution?.trigger??'manual',status:'running',actorId:user.id}});
       await tx.recruitmentMailboxState.update({where:{id:stateId},data:{leaseToken:token,leaseUntil:new Date(Date.now()+LEASE_MS),readProgress:json(progress)}});return old;
     },recruitmentSourceTx);
     let synced=0,skipped=0,failed=0,hasMore=false,pendingConfirmation=0,ignored=0;
@@ -489,14 +505,17 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     const saveProgress=()=>this.db.recruitmentMailboxState.updateMany({where:{id:stateId,leaseToken:token},data:{readProgress:json(snapshot())}});
     try {
       const page=normalizeRecruitmentMailboxPage(await selected.readPage({...(before.cursor?{cursor:before.cursor}:{}),limit}));
+      await assertScope();
       if(page.messages.length>limit||page.nextCursor!==null&&page.nextCursor===before.cursor)throw new ServiceUnavailableException('邮箱分页返回无效，本页未完成');
       if(before.mailboxKey&&(before.mailboxKey!==page.mailboxKey||before.authorizedFrom?.toISOString()!==page.authorizedFrom))throw new ConflictException('邮箱或授权范围已变化，须由受控接入流程核对同步位置');
       hasMore=page.nextCursor!==null;progress.total=page.messages.length;progress.phase='importing';await saveProgress();
       await this.db.$transaction(async tx=>{await this.lease(tx,user,token,stateId);await tx.recruitmentMailboxState.update({where:{id:stateId},data:{mailboxKey:page.mailboxKey,authorizedFrom:new Date(page.authorizedFrom)}});},recruitmentSourceTx);
       for(const message of page.messages) {
+        await assertScope();
         if(message.classification&&message.classification!=='resume') {
           try {
             const created=await this.db.$transaction(async tx=>{
+              await assertScope(tx);
               await this.lease(tx,user,token,stateId);
               const old=await tx.recruitmentMailReview.findUnique({where:{mailboxKey_messageId:{mailboxKey:page.mailboxKey,messageId:message.id}}});
               if(old)return false;
@@ -516,9 +535,10 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
           if(unit.attachment&&!issue) {
             const file=this.multer(unit.attachment);
             try {await validateResumeFile(file);}catch{issue='unsupported_attachment';}
-            if(!issue)stored=await this.storage.uploadIntakeFile(file);
+            if(!issue)stored=await this.storage.uploadIntakeFile(file,page.mailboxKey);
           }
           const outcome=await this.db.$transaction(async tx=>{
+            await assertScope(tx);
             await this.lease(tx,user,token,stateId);
             const prior=await tx.recruitmentIntake.findUnique({where:{mailboxKey_messageId_sourcePartId:{mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId}}});
             if(prior)return 'skipped';
@@ -531,12 +551,13 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
             }
             // An email hint never verifies a platform identity or guesses by a job name.
             const issues=[...message.issues,...(issue?[issue]:[]),...(!posting?['posting_unverified']:[]),...(!message.sourceChannel?['source_unverified']:[])];
+            await requireMaterialSpace(tx,Buffer.byteLength(unit.bodyText));
             const row=await tx.recruitmentIntake.create({data:{transport:'email',state:issue?'needs_material':unit.state,createdById:user.id,ownerId:user.id,
               mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId,receivedAt:new Date(message.receivedAt),subject:message.subject,bodyText:unit.bodyText,
               sourceChannel:message.sourceChannel,postingId:posting?.id??null,demandId:posting?.demandId??null,positionName:posting?.name.slice(0,100)??null,
               postingSnapshot:posting?json({postingId:posting.id,revision:posting.revision,demandId:posting.demandId,channel:posting.channel,name:posting.name,url:posting.url}):Prisma.DbNull,issues}});
             if(stored&&unit.attachment)await this.storeFile(tx,row.id,stored,createHash('sha256').update(unit.attachment.bytes).update(unit.attachment.fileName).digest('hex'),user);
-            await this.event(tx,row,user,'receive_mail_intake',null,{mapping:{before:null,after:this.mapping(row)},mailbox:{id:selected.id,name:selected.name}});
+            await this.event(tx,row,user,'receive_mail_intake',null,{trigger:execution?.trigger??'manual',mapping:{before:null,after:this.mapping(row)},mailbox:{id:selected.id,name:selected.name}});
             return 'created';
           },recruitmentSourceTx);
           if(outcome==='created'){used=Boolean(stored);synced++;}else skipped++;
@@ -554,6 +575,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       await saveProgress().catch(()=>{});throw cause;
     }finally{
       await this.db.recruitmentMailboxState.updateMany({where:{id:stateId,leaseToken:token},data:{leaseToken:null,leaseUntil:null}});
+      await this.db.recruitmentMailboxRun.update({where:{id:runId},data:{status:progress.status==='running'?'failed':progress.status,finishedAt:new Date(),counts:{synced,skipped,failed,pendingConfirmation,ignored,hasMore},message:progress.status==='failed'?'读取未完成，断点及已收资料保留':null}});
     }
     const state=await this.db.recruitmentMailboxState.findUnique({where:{id:stateId}});
     return {configured:true,synced,skipped,failed,pendingConfirmation,ignored,complete:failed===0,hasMore,progress:snapshot(),lastSyncedAt:state?.lastSyncedAt?.toISOString()??null};
@@ -622,7 +644,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         if(unit.attachment&&!unit.issue) {
           const file=this.multer(unit.attachment);
           try{await validateResumeFile(file);}catch{unit.issue='unsupported_attachment';unit.state='needs_material';}
-          if(!unit.issue)item.stored=await this.storage.uploadIntakeFile(file);
+          if(!unit.issue)item.stored=await this.storage.uploadIntakeFile(file,page.mailboxKey);
         }
       }
       return await this.db.$transaction(async tx=>{
@@ -633,6 +655,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         for(const {unit,stored} of prepared) {
           const prior=await tx.recruitmentIntake.findUnique({where:{mailboxKey_messageId_sourcePartId:{mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId}}});
           if(prior){intakeId??=prior.id;continue;}
+          await requireMaterialSpace(tx,Buffer.byteLength(unit.bodyText));
           const row=await tx.recruitmentIntake.create({data:{transport:'email',state:unit.issue?'needs_material':unit.state,createdById:user.id,ownerId:user.id,mailboxKey:page.mailboxKey,messageId:message.id,sourcePartId:unit.sourcePartId,receivedAt:new Date(message.receivedAt),subject:message.subject,bodyText:unit.bodyText,sourceChannel:message.sourceChannel,issues:[...message.issues,...(unit.issue?[unit.issue]:[]),'posting_unverified',...(!message.sourceChannel?['source_unverified']:[])]}});
           if(stored&&unit.attachment)await this.storeFile(tx,row.id,stored,createHash('sha256').update(unit.attachment.bytes).update(unit.attachment.fileName).digest('hex'),user);
           await this.event(tx,row,user,'receive_mail_intake',null,{mailbox:{id:selected.id,name:selected.name},classification:'manual_resume'});intakeId??=row.id;
