@@ -5,6 +5,8 @@ import type { Paginated } from '@/types/api.types';
 import type { IntakeConfirm, IntakeCreate, IntakeQuery, IntakeUpdate, MailboxChoice, MailboxStatus, MailboxSyncResult, RecruitmentIntake } from '@/types/recruitment-intake.types';
 const base = '/recruitment-intakes', silent = { skipErrorMessage: true };
 export const recruitmentIntakesApi = {
+  mailAttachments(id:string):Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>{return http.get(`${base}/${encodeURIComponent(id)}/mail-attachments`,{...silent,timeout:60000}) as unknown as Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>;},
+  extractAttachment(id:string,expectedRevision:number,partId:string):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/extract`,{expectedRevision,partId},{...silent,timeout:60000}) as unknown as Promise<RecruitmentIntake>;},
   automationStatus(id:string):Promise<MailboxAutomationStatus>{return http.get(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation`,silent) as unknown as Promise<MailboxAutomationStatus>;},
   automationPreview(id:string):Promise<MailboxCleanupPreview>{return http.post(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation/preview`,{},silent) as unknown as Promise<MailboxCleanupPreview>;},
   saveAutomation(id:string,body:MailboxAutomationUpdate):Promise<MailboxAutomationStatus>{return http.put(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation`,body,silent) as unknown as Promise<MailboxAutomationStatus>;},
@@ -19,7 +21,7 @@ export const recruitmentIntakesApi = {
   update(id: string, body: IntakeUpdate): Promise<RecruitmentIntake> { return http.patch(`${base}/${encodeURIComponent(id)}`, body, silent) as unknown as Promise<RecruitmentIntake>; },
   upload(id: string, expectedRevision: number, file: File): Promise<RecruitmentIntake> {
     const body = new FormData(); body.append('file', file); body.append('expectedRevision', String(expectedRevision));
-    return http.post(`${base}/${encodeURIComponent(id)}/files`, body, { ...silent, timeout: 60000 }) as unknown as Promise<RecruitmentIntake>;
+    return http.post(`${base}/${encodeURIComponent(id)}/files`, body, { ...silent, timeout: 120000 }) as unknown as Promise<RecruitmentIntake>;
   },
   async file(id: string, fileId: string): Promise<Blob> {
     const result = await http.get(`${base}/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, { ...silent, responseType: 'blob' }) as unknown as { data: Blob };

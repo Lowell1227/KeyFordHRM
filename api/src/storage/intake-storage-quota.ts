@@ -1,3 +1,4 @@
+import {TALENT_FILE_BYTES} from '@/talent-pool/talent-file-limits';
 import {
   BadRequestException,
   ServiceUnavailableException,
@@ -41,7 +42,7 @@ export async function reserveIntakeObject(
     !key.startsWith("recruitment-intake/") ||
     !Number.isSafeInteger(size) ||
     size < 1 ||
-    size > 10 * 1024 * 1024
+    size > TALENT_FILE_BYTES
   )
     throw new BadRequestException("收件附件大小或来源无效");
   await db.$transaction(async (tx) => {

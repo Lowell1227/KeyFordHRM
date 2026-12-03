@@ -523,4 +523,43 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const [writerResult,confirmResult]=await Promise.all([writer,confirmation]);
     expect(observed).toBe(true);expect(writerResult.okay).toBe(true);expect(confirmResult.okay).toBe(true);
   });
+  it('allows a13MiB manual resume to preview and enter talent records but rejects over20MiB and keeps batch10MiB',async()=>{
+    const make=(size:number)=>{const buffer=Buffer.alloc(size,32);buffer.write('%PDF-1.4\n');buffer.write('\n%%EOF',size-6);return{originalname:'fictional-large.pdf',mimetype:'application/pdf',buffer,size} as Express.Multer.File;};
+    const row=await manual(),large=make(13*1024*1024),saved=await intakes.upload(row.id,row.revision,large,editor);expect(saved.files[0].fileSize).toBe(large.size);
+    expect((await intakes.file(row.id,saved.files[0].id,editor)).getStream()).toBeDefined();const entered=await intakes.confirm(row.id,{expectedRevision:saved.revision,requestId:randomUUID(),mode:'candidate_only',candidate:candidate()},editor);expect(await db.talentResumeFile.count({where:{candidateId:entered.candidateId!,fileSize:large.size}})).toBe(1);
+    const pending=await manual();await expect(intakes.upload(pending.id,pending.revision,make(20*1024*1024+1),editor)).rejects.toMatchObject({status:400});
+    mailbox.status.mockReturnValue({configured:true});mailbox.readPage.mockResolvedValue(mailPage('fictional-large-batch',[{id:'large',fileName:large.originalname,mimeType:large.mimetype,bytes:large.buffer}]));await intakes.syncMailbox({limit:10},editor);const batch=await db.recruitmentIntake.findFirstOrThrow({where:{messageId:'fictional-large-batch'}});expect(batch.state).toBe('needs_material');expect(await db.recruitmentIntakeFile.count({where:{intakeId:batch.id}})).toBe(0);
+  });
+  it('bounds directory and extraction connections together and releases failed directory work',async()=>{
+    const gateway=mailbox as any,key='manual20-directory',seed=()=>db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:key,messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date('2037-01-02T00:00:00Z')}}),a=await seed(),b=await seed();
+    let release!:()=>void,entered!:()=>void;const gate=new Promise<void>(resolve=>release=resolve),ready=new Promise<void>(resolve=>entered=resolve);const list=jest.fn(async()=>[] as Array<{id:string;fileName:string;mimeType:string}>).mockImplementationOnce(async()=>{entered();await gate;throw new Error('fictional IMAP unavailable');});
+    gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({sourceKey:key,listAttachments:list});const first=intakes.mailAttachments(a.id,editor),outcome=first.catch(error=>error);
+    try{await ready;await expect(intakes.mailAttachments(b.id,editor)).rejects.toMatchObject({status:409});}
+    finally{release();await outcome;}
+    try{list.mockImplementation(async()=>[] as never);await expect(intakes.mailAttachments(b.id,editor)).resolves.toMatchObject({items:[]});await db.recruitmentIntake.update({where:{id:b.id},data:{parseStatus:'processing'}});await expect(intakes.mailAttachments(b.id,editor)).rejects.toMatchObject({status:409});expect(list).toHaveBeenCalledTimes(2);}
+    finally{delete gateway.select;delete gateway.sourceForKey;}
+  });
+  it('reserves extraction admission before awaiting the capacity check',async()=>{
+    const gateway=mailbox as any,key='manual20-admission',date=new Date('2037-01-02T00:00:00Z');
+    const row=await db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:key,messageId:randomUUID(),sourcePartId:'body',receivedAt:date}});
+    const bytes=Buffer.from('%PDF-1.4\nfictional\n%%EOF');
+    gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({sourceKey:key,readAttachment:async()=>({id:'2',fileName:'fictional.pdf',mimeType:'application/pdf',bytes})});
+    let release!:()=>void,entered!:()=>void,held=true;const ready=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve),query=db.$queryRaw.bind(db);
+    const spy=jest.spyOn(db,'$queryRaw').mockImplementation((async(...args:any[])=>{if(held&&String(args[0]).includes('sum(size)')){held=false;entered();await gate;}return(query as any)(...args);}) as any);
+    const first=intakes.extractAttachment(row.id,{expectedRevision:row.revision,partId:'2'},editor);const outcome=first.then(value=>({value}),error=>({error}));
+    try{await ready;await expect(intakes.extractAttachment(row.id,{expectedRevision:row.revision,partId:'2'},editor)).rejects.toMatchObject({status:409});}
+    finally{release();await outcome;spy.mockRestore();delete gateway.select;delete gateway.sourceForKey;}
+  });
+  it('extracts a selected part onto the same intake with source/revision/role guards and idempotent binding',async()=>{
+    const original={key:'manual20-source',id:'manual20-message',receivedAt:new Date('2037-01-02T00:00:00Z')},gateway=mailbox as any;let scope=original.key;
+    const bytes=Buffer.alloc(13*1024*1024,32);bytes.write('%PDF-1.4\n');bytes.write('\n%%EOF',bytes.length-6);
+    const selected={id:'recruitment-mail',sourceKey:scope,stateId:'manual20',listAttachments:jest.fn(async()=>[{id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf'}]),readAttachment:jest.fn(async()=>({id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf',bytes}))};
+    gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({...selected,sourceKey:scope});
+    const seed=()=>db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:original.key,messageId:randomUUID(),sourcePartId:'body',receivedAt:original.receivedAt,issues:['file_too_large']}});
+    try{const row=await seed();await get(reviewer,`/recruitment-intakes/${row.id}/mail-attachments`).expect(403);await get(editor,`/recruitment-intakes/${row.id}/mail-attachments`).expect(200);expect(selected.readAttachment).not.toHaveBeenCalled();
+      const result=await post(editor,`/recruitment-intakes/${row.id}/extract`,{expectedRevision:row.revision,partId:'2'}).expect(201);const value=result.body.data??result.body;expect(value.id).toBe(row.id);expect(value.files[0].fileSize).toBe(bytes.length);expect(await db.recruitmentIntakeEvent.count({where:{intakeId:row.id,action:'extract_mail_attachment'}})).toBe(1);
+      await post(editor,`/recruitment-intakes/${row.id}/extract`,{expectedRevision:value.revision,partId:'2'}).expect(201);expect(await db.recruitmentIntakeFile.count({where:{intakeId:row.id}})).toBe(1);
+      const changed=await seed();selected.readAttachment.mockImplementationOnce(async()=>{scope='changed-account';return{id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf',bytes};});await post(editor,`/recruitment-intakes/${changed.id}/extract`,{expectedRevision:changed.revision,partId:'2'}).expect(409);expect(await db.recruitmentIntakeFile.count({where:{intakeId:changed.id}})).toBe(0);
+    }finally{delete gateway.select;delete gateway.sourceForKey;}
+  });
 });

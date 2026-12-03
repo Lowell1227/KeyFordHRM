@@ -171,8 +171,8 @@ export const routes: RouteRecordRaw[] = [
     path: '/recruitment/intakes',
     name: 'RecruitmentIntakes',
     component: () => import('@/views/recruitment/RecruitmentIntakesView.vue'),
-    meta: { requiresAuth: true, title: '简历收件', recruitmentEditorOnly: true,
-      navigation: { module: 'recruitment', label: '简历收件', order: 15, group: 'recruitment-candidates', groupLabel: '人才与应聘' } },
+    meta: { requiresAuth: true, title: '简历接收', recruitmentEditorOnly: true,
+      navigation: { module: 'recruitment', label: '简历接收', order: 15, group: 'recruitment-candidates', groupLabel: '人才与应聘' } },
   },
   {
     path: '/recruitment/demands',

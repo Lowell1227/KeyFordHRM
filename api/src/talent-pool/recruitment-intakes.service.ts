@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, GoneException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException, StreamableFile } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, HttpException, Injectable, NotFoundException, OnModuleDestroy, ServiceUnavailableException, StreamableFile } from '@nestjs/common';
 import { Prisma, RecruitmentIntake } from '@prisma/client';
 import { createHash, randomUUID } from 'node:crypto';
 import { plainToInstance } from 'class-transformer';
@@ -44,6 +44,7 @@ export function recruitmentFollowUpDate(value: unknown): Date | null {
 
 @Injectable()
 export class RecruitmentIntakesService implements OnModuleDestroy {
+  private readonly extracting=new Map<string,string>();
   private readonly parsing = new Map<string, AbortController>();
   constructor(private readonly db: PrismaService, private readonly talents: TalentsService,
     private readonly recruitment: TalentRecruitmentService, private readonly storage: StorageService,
@@ -273,7 +274,41 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   private multer(file:{fileName:string;mimeType:string;bytes:Buffer}):Express.Multer.File {
     return {originalname:file.fileName,mimetype:file.mimeType,buffer:file.bytes,size:file.bytes.length} as Express.Multer.File;
   }
-  async upload(id:string,expectedRevision:number,file:Express.Multer.File|undefined,user:AuthUser) {
+  private sourceForIntake(row:Intake){
+    if(row.transport!=='email'||!row.mailboxKey||!row.messageId||!row.receivedAt)throw new BadRequestException('该收件没有可提取的原邮件，请上传附件');
+    const source=this.mailbox.sourceForKey(row.mailboxKey);if(!source.mailboxId)throw this.mailReadRejected('原邮箱来源无法核实，请上传附件');
+    const selected=this.mailbox.select(source.mailboxId);if(selected.sourceKey!==row.mailboxKey)throw this.mailReadRejected('邮箱账号或范围已变化，不能提取原附件；请上传附件');return selected;
+  }
+  private mailReadRejected(message:string,status=409){
+    // This response is only used when attachment binding has not happened.
+    return new HttpException({message,data:{reason:'INTAKE_EXTRACTION_REJECTED'}},status);
+  }
+  private admitMailRead(row:Intake,user:AuthUser){
+    if(row.parseStatus==='processing')throw this.mailReadRejected('请等待解析结束后提取附件');
+    if(this.extracting.has(row.id)||[...this.extracting.values()].includes(user.id))throw this.mailReadRejected('已有附件正在读取，请等待结果后再操作');
+    if(this.extracting.size>=2)throw this.mailReadRejected('当前读取任务较多，请稍后重试',503);
+    this.extracting.set(row.id,user.id);return()=>this.extracting.delete(row.id);
+  }
+  async mailAttachments(id:string,user:AuthUser){
+    await assertRecruitmentEditor(this.db,user);const row=await this.row(this.db,id);this.open(row);
+    const selected=this.sourceForIntake(row),release=this.admitMailRead(row,user);
+    try{let items:Awaited<ReturnType<typeof selected.listAttachments>>;
+      try{items=await selected.listAttachments(row.messageId!,row.receivedAt!.toISOString());}catch{throw this.mailReadRejected('原邮件附件目录暂不可读取，邮件可能已删除；可重试或上传附件',503);}
+      await assertRecruitmentEditor(this.db,user);const current=await this.row(this.db,id);this.open(current);this.revision(current,row.revision);this.sourceForIntake(current);
+      return{revision:current.revision,items};
+    }finally{release();}
+  }
+  async extractAttachment(id:string,input:{expectedRevision:number;partId:string},user:AuthUser){
+    await assertRecruitmentEditor(this.db,user);const row=await this.row(this.db,id);this.open(row);this.revision(row,input.expectedRevision);
+    const selected=this.sourceForIntake(row),release=this.admitMailRead(row,user);
+    try{if((await materialUsage(this.db)).bytes+20*1024*1024>INTAKE_MATERIAL_LIMIT)throw this.mailReadRejected('收件材料容量不足，请核对清理后重试',503);
+      let file:Awaited<ReturnType<typeof selected.readAttachment>>;try{file=await selected.readAttachment(row.messageId!,row.receivedAt!.toISOString(),input.partId);}catch(cause){if((cause as {code?:string})?.code==='attachment_too_large')throw new BadRequestException('单份附件不能超过20MB，请压缩或拆分后上传');throw this.mailReadRejected('原邮件附件暂不可提取，可重试或从邮箱下载后上传',503);}
+      if(file.id!==input.partId)throw this.mailReadRejected('返回附件与选定项目不一致，未保存');
+      await assertRecruitmentEditor(this.db,user);const current=await this.row(this.db,id);this.open(current);this.revision(current,input.expectedRevision);this.sourceForIntake(current);
+      return await this.upload(id,input.expectedRevision,this.multer(file),user,{mailboxKey:row.mailboxKey!,messageId:row.messageId!,partId:input.partId});
+    }finally{release();}
+  }
+  async upload(id:string,expectedRevision:number,file:Express.Multer.File|undefined,user:AuthUser,origin?:{mailboxKey:string;messageId:string;partId:string}) {
     await assertRecruitmentEditor(this.db,user);
     const before=await this.row(this.db,id);this.open(before);this.revision(before,expectedRevision);
     await validateResumeFile(file);
@@ -283,12 +318,14 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     try {
       await this.db.$transaction(async tx=>{
         await this.lock(tx,user);const old=await this.row(tx,id);this.open(old);this.revision(old,expectedRevision);
+        if(origin){if(old.mailboxKey!==origin.mailboxKey||old.messageId!==origin.messageId)throw new ConflictException('原邮件来源已变化，附件未绑定');this.sourceForIntake(old);}
+        if(old.parseStatus==='processing')throw new ConflictException('请等待解析结束后补充附件');
         if(old.files.some(f=>f.fingerprint===fingerprint))return;
         const related=await this.related(tx,id);
         if(old.files.length+related.flatMap(r=>r.files).length>=3)throw new ConflictException('简历文件最多3个');
         await this.storeFile(tx,id,stored,fingerprint,user);used=true;
         const row=await tx.recruitmentIntake.update({where:{id},data:{state:'pending_review',issues:old.issues.filter(issue=>!MATERIAL_ISSUES.includes(issue)),revision:{increment:1},updatedAt:new Date()}});
-        await this.event(tx,row,user,'upload_intake_file');
+        await this.event(tx,row,user,origin?'extract_mail_attachment':'upload_intake_file',null,origin?{partId:origin.partId,transport:'email'}:{});
       },recruitmentSourceTx);
     } catch(error) { used=false;throw error; }
     finally {if(!used)await this.discardIfUnbound(stored.objectKey);}

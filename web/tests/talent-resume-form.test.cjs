@@ -40,7 +40,7 @@ function form(t, { api = {}, resumeApi = {}, parseResume = async () => ({ fields
     '@/utils/image-compress': { isImageFile: file => file.type.startsWith('image/') },
     '@/utils/talent-salary': salaryModule.exports,
     './talent-file-upload': {
-      TALENT_MAX_FILES: 3, TALENT_FILE_EXTENSIONS: ['pdf', 'jpg', 'png'], TALENT_MAX_FILE_BYTES: 10 * 1024 * 1024,
+      TALENT_MAX_FILES: 3, TALENT_FILE_EXTENSIONS: ['pdf', 'jpg', 'png'], TALENT_MAX_FILE_BYTES: 20 * 1024 * 1024,
       talentFileExtension: name => name.split('.').pop().toLowerCase(),
       prepareTalentFile: async (file, state) => state.file ?? (state.file = await prepareFile(file)),
       uploadAndBindTalentFile: async (id, file, state, current) => {
@@ -322,7 +322,7 @@ test('edit uploads use the same pending queue without the old editable uploader'
 });
 
 test('compressible large photo uses the prepared file for parsing and later upload state', async t => {
-  const photo = new File([new Uint8Array(11 * 1024 * 1024)], 'photo.jpg', { type: 'image/jpeg' });
+  const photo = new File([new Uint8Array(21 * 1024 * 1024)], 'photo.jpg', { type: 'image/jpeg' });
   const compressed = new File(['small'], 'photo.jpg', { type: 'image/jpeg' });
   let preparations = 0, parses = 0;
   const { state } = form(t, { prepareFile: async file => { assert.equal(file, photo); preparations++; return compressed; },
@@ -337,10 +337,10 @@ test('compressible large photo uses the prepared file for parsing and later uplo
 
 test('photo still over limit after preparation stays queued with an inline error and no parse call', async t => {
   let parses = 0;
-  const photo = new File([new Uint8Array(11 * 1024 * 1024)], 'large.jpg', { type: 'image/jpeg' });
+  const photo = new File([new Uint8Array(21 * 1024 * 1024)], 'large.jpg', { type: 'image/jpeg' });
   const { state } = form(t, { parseResume: async () => { parses++; return { fields: {}, reviewItems: [] }; } });
   state.pendingFiles.value = [photo]; await state.parseResume(photo);
-  assert.equal(parses, 0); assert.match(state.parseError.value, /10MB/);
+  assert.equal(parses, 0); assert.match(state.parseError.value, /20MB/);
   assert.deepEqual(state.pendingFiles.value, [photo]); assert.equal(state.parsing.value, false);
 });
 

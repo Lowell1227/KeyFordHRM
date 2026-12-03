@@ -70,6 +70,16 @@ function setup(client = new FakeClient(), override: Record<string, unknown> = {}
 const cursorData = (value: string | undefined | null) => JSON.parse(Buffer.from(value!, 'base64url').toString());
 
 describe('AlimailRecruitmentAdapter (no real network)', () => {
+  it('lists only the imported message parts and manually downloads one decoded attachment up to20MiB',async()=>{
+    const client=new FakeClient().add(1);client.rows[0].bodyStructure={type:'multipart/mixed',childNodes:[{part:'2',type:'application/pdf',disposition:'attachment',dispositionParameters:{filename:'portfolio.pdf'}},{part:'3',type:'application/pdf',disposition:'attachment',dispositionParameters:{filename:'resume.pdf'}}]};
+    const {adapter}=setup(client),id=adapter.sourceKey()+':9:1',bytes=Buffer.alloc(13*MiB,32);
+    expect(await (adapter as any).listAttachments(id,received.toISOString())).toEqual([{id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf'},{id:'3',fileName:'resume.pdf',mimeType:'application/pdf'}]);expect(client.download).not.toHaveBeenCalled();
+    client.download.mockImplementationOnce(async(uid,part,options)=>{expect(uid).toBe('1');expect(part).toBe('2');expect(options.maxBytes).toBe(20*MiB+1);return{meta:{expectedSize:bytes.length},content:Readable.from([bytes])};});
+    const result=await (adapter as any).readAttachment(id,received.toISOString(),'2');expect(result.bytes.length).toBe(bytes.length);expect(result.fileName).toBe('portfolio.pdf');expect(client.mailboxOpen).toHaveBeenCalledWith(config.folder,{readOnly:true});
+    await expect((adapter as any).listAttachments(id,new Date(received.getTime()+1).toISOString())).rejects.toMatchObject({code:'invalid_response'});
+    await expect((adapter as any).readAttachment(id,received.toISOString(),'4')).rejects.toMatchObject({code:'invalid_request'});
+    client.download.mockImplementationOnce(async()=>({meta:{expectedSize:21*MiB},content:Readable.from([Buffer.alloc(20*MiB+1)])}));await expect((adapter as any).readAttachment(id,received.toISOString(),'2')).rejects.toThrow();
+  });
   it('plans and reads a bounded historical window without changing the live starting point',async()=>{
     const client=new FakeClient().add(1,plain('Too old'),new Date('2026-11-24')).add(2,plain('Name: In scope'),received).add(3,plain('Future'),new Date('2026-11-27'));
     client.mailbox.path='INBOX';const live=setup(client,{folder:'INBOX'}).adapter;

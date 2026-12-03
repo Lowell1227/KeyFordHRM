@@ -125,7 +125,7 @@ const roleQuickActions = computed<DashboardQuickAction[]>(() => {
     { label: '员工档案', description: '查询和维护人员档案', path: '/users' },
     { label: '入离职', description: '办理人员入职与离职', path: '/entry-exit' },
     { label: '人才库', description: '候选人资料与跟进', path: '/talents' },
-    { label: '简历收件', description: '核对简历并确认入库', path: '/recruitment/intakes' },
+    { label: '简历接收', description: '核对简历并确认入库', path: '/recruitment/intakes' },
     { label: '应聘与面试', description: '跟进应聘和面试安排', path: '/talent-interviews' },
     { label: '招聘需求', description: '查看和办理招聘需求', path: '/recruitment/demands' },
     { label: '录用确认', description: '独立确认录用申请', path: '/talent-hiring' },

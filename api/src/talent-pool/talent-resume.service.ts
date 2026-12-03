@@ -131,7 +131,7 @@ async function validateDocx(buffer: Buffer) {
 
 export async function validateResumeFile(file: Express.Multer.File | undefined): Promise<ResumeDocument> {
   if (!file || !Buffer.isBuffer(file.buffer) || !file.buffer.length || file.size !== file.buffer.length) invalidFile();
-  if (file.buffer.length > RESUME_LIMITS.fileBytes) throw new BadRequestException('简历文件不能超过 10MB');
+  if (file.buffer.length > RESUME_LIMITS.fileBytes) throw new BadRequestException('简历文件不能超过 20MB');
   const name = file.originalname;
   if (typeof name !== 'string' || name.length > 200 || /[\u0000-\u001f\u007f-\u009f/\\\u202a-\u202e\u2066-\u2069]/.test(name)) invalidFile();
   const extension = name.split('.').pop()?.toLowerCase() as keyof typeof MIME_TYPES;

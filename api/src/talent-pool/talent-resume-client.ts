@@ -1,3 +1,4 @@
+import {TALENT_FILE_BYTES} from './talent-file-limits';
 import { Injectable } from '@nestjs/common';
 import { isEmail } from 'class-validator';
 
@@ -7,14 +8,14 @@ export interface ResumeParseOptions {
   onStage?: (stage: 'recognizing' | 'extracting') => Promise<void>;
 }
 export const RESUME_LIMITS = Object.freeze({
-  fileBytes: 10 * 1024 * 1024,
+  fileBytes: TALENT_FILE_BYTES,
   pages: 20,
   textChars: 60_000,
   ocrResponseBytes: 1024 * 1024,
   chatResponseBytes: 32_768,
   ocrTimeoutMs: 100_000,
   chatTimeoutMs: 30_000,
-  docxExpandedBytes: 20 * 1024 * 1024,
+  docxExpandedBytes: TALENT_FILE_BYTES,
   docxXmlBytes: 1024 * 1024,
   imagePixels: 25_000_000,
   concurrency: 2,

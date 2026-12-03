@@ -349,7 +349,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     })();
     return existingLoad;
   }
-  async function material(action: () => Promise<RecruitmentIntake>, message: string, kind?: 'upload' | 'parse') {
+  async function material(action: () => Promise<RecruitmentIntake>, message: string, kind?: 'upload' | 'parse', extraction=false) {
     if (!editable.value || !current.value || busy.value || blocked.value || unknown.value) return;
     if (dirty.value) { error.value = '请先保存当前核对草稿。'; return; }
     if (kind === 'parse') filledParseKey = '';
@@ -357,7 +357,9 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     try { const row = await action(); if (token !== epoch || !canEdit.value) return; await accept(row, message); }
     catch (cause) {
       if (token === epoch) {
-        failure(cause, 'other');
+        const reason=(cause as {response?:{data?:{data?:{reason?:string}}}})?.response?.data?.data?.reason;
+        if(extraction&&reason==='INTAKE_EXTRACTION_REJECTED'){unknown.value=false;blocked.value=false;error.value=intakeError(cause);}
+        else failure(cause, 'other');
         if (unknown.value && recovery) {
           uncertainMaterial.value = recovery;
           error.value = kind === 'upload' ? '上传结果待核对，请查看当前附件。' : '解析结果待核对，请查看当前状态。';
@@ -370,6 +372,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const row = current.value; if (!row) return;
     await material(() => recruitmentIntakesApi.parse(row.id, revision.value, fileId), '解析已开始，手填资料会保留。', 'parse');
   }
+  async function extractAttachment(partId:string){const row=current.value;if(!row)return;await material(()=>recruitmentIntakesApi.extractAttachment(row.id,revision.value,partId),'附件已提取，请预览并核对资料。','upload',true);}
   function applySuggestions() {
     if (!editable.value || busy.value || unknown.value || blocked.value) return;
     draft.value = applyIntakeSuggestions(draft.value, current.value?.parseResult?.fields || {}, chosenSuggestions.value); chosenSuggestions.value = [];
@@ -380,7 +383,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const token = epoch; preparing.value = true;
     try {
       const prepared = await prepareTalentFile(file);
-      if (prepared.size > TALENT_MAX_FILE_BYTES) { error.value = '简历文件不能超过10MB。'; return; }
+      if (prepared.size > TALENT_MAX_FILE_BYTES) { error.value = '简历文件不能超过20MB。'; return; }
       if (token !== epoch || !canEdit.value) return;
       if (!current.value || dirty.value) await save();
       const row = current.value;
@@ -406,7 +409,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   watch(opened, value => { if (!value) stopPolling(); });
   onScopeDispose(() => { ++epoch; ++phoneEpoch; stopPolling(); });
   fill();
-  return { current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, canReconfirmVersion, reconfirmLabel, form, draft, application, dirty,
+  return { extractAttachment, current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, canReconfirmVersion, reconfirmLabel, form, draft, application, dirty,
     phone, checkingPhone, phoneCheckError, reuseExisting, chosenSuggestions, closeReason, createIntent, confirmIntent, fieldErrors,
     existingProfile, existingApplications, existingApplicationId, existingLoading, existingError, existingFollowUpPlan, followUpPlanAction,
     followUpSources, followUpSourceIntakeId, selectedFollowUpSource, followUpSourceError,

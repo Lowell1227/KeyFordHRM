@@ -7,7 +7,7 @@ import { compressImage, isImageFile } from '@/utils/image-compress';
 
 /** 简历文件限制（需求 §5.2）。 */
 export const TALENT_MAX_FILES = 3;
-export const TALENT_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const TALENT_MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const TALENT_FILE_EXTENSIONS = ['pdf', 'doc', 'docx', 'jpg', 'jpeg', 'png'];
 
 export function talentFileExtension(name: string): string {
@@ -58,7 +58,7 @@ export async function uploadAndBindTalentFile(candidateId: string, original: Fil
   if (state.bound?.candidateId === candidateId) return true;
   const file = await prepareTalentFile(original, state);
   if (file.size > TALENT_MAX_FILE_BYTES) {
-    ElMessage.error(`${file.name} 超过 10MB，请压缩后重试`);
+    ElMessage.error(`${file.name} 超过 20MB，请压缩后重试`);
     return false;
   }
   if (!isCurrent()) return false;

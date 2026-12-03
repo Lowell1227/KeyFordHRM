@@ -25,7 +25,7 @@ export class TalentResumeController {
   @Header('Cache-Control', 'no-store')
   @UseInterceptors(UploadFileInterceptor('file', {
     // Busboy emits partsLimit at equality; files/fields enforce one file and no form fields.
-    fileSize: RESUME_LIMITS.fileBytes, files: 1, fields: 0, parts: 2, fieldNameSize: 32, headerPairs: 20,
+    fileSize: RESUME_LIMITS.fileBytes+1, files: 1, fields: 0, parts: 2, fieldNameSize: 32, headerPairs: 20,
   }))
   parse(@UploadedFile() file: Express.Multer.File | undefined, @CurrentUser() user: AuthUser) {
     return this.resumes.parse(file, user);

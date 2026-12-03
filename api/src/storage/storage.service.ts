@@ -95,13 +95,13 @@ export class StorageService implements OnModuleInit {
   async readIntakeFile(objectKey: string): Promise<Buffer> {
     if (!objectKey.startsWith('recruitment-intake/')) throw new BadRequestException('收件附件来源无效');
     const stat = await this.client.statObject(this.bucket, objectKey);
-    if (stat.size <= 0 || stat.size > 10 * 1024 * 1024) throw new BadRequestException('收件附件大小无效');
+    if (stat.size <= 0 || stat.size > 20 * 1024 * 1024) throw new BadRequestException('收件附件大小无效');
     const stream = await this.client.getObject(this.bucket, objectKey);
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const chunk of stream) {
       size += chunk.length;
-      if (size > 10 * 1024 * 1024) { stream.destroy(); throw new BadRequestException('收件附件过大'); }
+      if (size > 20 * 1024 * 1024) { stream.destroy(); throw new BadRequestException('收件附件过大'); }
       chunks.push(Buffer.from(chunk));
     }
     return Buffer.concat(chunks);
@@ -254,8 +254,8 @@ export class StorageService implements OnModuleInit {
       return safeMimeType;
     }
     if (purpose === 'talent-resume') {
-      if (file.size > 10 * 1024 * 1024) {
-        throw new BadRequestException({ code: 'PARAM_INVALID', message: '简历文件单个不能超过 10MB' });
+      if (file.size > 20 * 1024 * 1024) {
+        throw new BadRequestException({ code: 'PARAM_INVALID', message: '简历文件单个不能超过 20MB' });
       }
       const ext = file.originalname.toLowerCase().slice(file.originalname.lastIndexOf('.'));
       const imageMimeType = ['.jpg', '.jpeg', '.png'].includes(ext)

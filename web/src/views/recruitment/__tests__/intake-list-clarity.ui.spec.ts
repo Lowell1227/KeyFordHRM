@@ -37,11 +37,11 @@ for(const width of [1440,1024,390])test(`intake list focuses receipt, demand, ma
   await expect(list.locator('.el-tag').filter({hasText:'已入库'})).toHaveClass(/el-tag--success/);
   await expect(list.locator('.el-tag').filter({hasText:'已关联'})).toHaveClass(/el-tag--info/);
   await expect(list.locator('.el-tag').filter({hasText:'待补资料'}).first()).toHaveClass(/el-tag--warning/);
-  const quarantined=list.locator(width===390?'article':'tbody tr').filter({hasText:'虚构附件无法读取'});await expect(quarantined.getByText('缺少简历材料 · 解析未完成',{exact:true})).toBeVisible();await expect(quarantined.getByRole('button',{name:'补充资料',exact:true})).toBeVisible();
+  const quarantined=list.locator(width===390?'article':'tbody tr').filter({hasText:'虚构附件无法读取'});await expect(quarantined.getByText('附件格式不支持，未收取 · 解析未完成',{exact:true})).toBeVisible();await expect(quarantined.getByRole('button',{name:'补充资料',exact:true})).toBeVisible();
   if(width!==390){await expect(page.locator('.el-table__header-wrapper th')).toHaveCount(5);expect(await page.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);}
-  const pendingButton=page.getByRole('button',{name:'待确认邮件',exact:true});await expect(pendingButton).toContainText('2');await pendingButton.click();
+  const pendingButton=page.getByRole('tab',{name:/待确认邮件/});await expect(pendingButton).toContainText('2');await pendingButton.click();
   const panel=page.getByRole('region',{name:'邮件分类'});await panel.getByRole('button',{name:'忽略',exact:true}).click();await expect(pendingButton).toContainText('0');
-  countFails=true;await page.getByRole('button',{name:'刷新收件列表',exact:true}).click();await expect(pendingButton).toContainText('数量未读取');
-  await expect(list.getByRole('button',{name:'查看简历',exact:true})).toBeVisible();await list.getByRole('button',{name:'查看原收件',exact:true}).click();await expect.poll(()=>detailIds).toContain('original');
+  countFails=true;await page.getByRole('button',{name:'刷新收件列表',exact:true}).click();await expect(pendingButton).toContainText('数量待核实');
+  await page.getByRole('tab',{name:'简历列表',exact:true}).click();await expect(list.getByRole('button',{name:'查看简历',exact:true})).toBeVisible();await list.getByRole('button',{name:'查看原收件',exact:true}).click();await expect.poll(()=>detailIds).toContain('original');
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
 });

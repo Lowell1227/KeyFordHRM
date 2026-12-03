@@ -75,7 +75,7 @@ test('late photo compression cannot upload or bind to a replaced candidate', asy
 
 test('oversize photo after compression never reaches upload or binding', async () => {
   let uploads = 0, binds = 0, compressions = 0;
-  const original = new File([new Uint8Array(11 * 1024 * 1024)], 'original.jpg', { type: 'image/jpeg' });
+  const original = new File([new Uint8Array(21 * 1024 * 1024)], 'original.jpg', { type: 'image/jpeg' });
   const { uploadAndBindTalentFile } = helper(async () => { uploads++; }, async () => { binds++; }, {
     isImageFile: () => true,
     compressImage: async file => { compressions++; return file; },

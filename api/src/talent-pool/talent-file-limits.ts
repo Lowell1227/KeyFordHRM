@@ -1,0 +1,2 @@
+export const TALENT_FILE_BYTES = 20 * 1024 * 1024;
+export const RECRUITMENT_MAIL_FILE_BYTES = 10 * 1024 * 1024;

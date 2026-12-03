@@ -9,6 +9,8 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecruitmentIntakeDto, CreateRecruitmentIntakeDto, ParseRecruitmentIntakeDto, RecruitmentIntakeQueryDto, RecruitmentIntakeVersionDto, SyncRecruitmentMailboxDto, UpdateRecruitmentIntakeDto } from './recruitment-intakes.dto';
 import { RecruitmentIntakesService } from './recruitment-intakes.service';
 import { RecruitmentMailReviewQueryDto, ClassifyRecruitmentMailDto, StartRecruitmentBackfillDto } from './recruitment-intakes.dto';
+import {ExtractRecruitmentAttachmentDto} from './recruitment-intakes.dto';
+import {TALENT_FILE_BYTES} from './talent-file-limits';
 
 @Controller('recruitment-intakes')
 @Roles(SysRole.hr,SysRole.system_admin)
@@ -26,8 +28,10 @@ export class RecruitmentIntakesController {
   @Post('mail-reviews/:id/classify') classifyMail(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ClassifyRecruitmentMailDto,@CurrentUser() user:AuthUser){return this.intakes.classifyMail(id,input,user);}
   @Get(':id') @Header('Cache-Control','no-store, private') detail(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.detail(id,user);}
   @Patch(':id') update(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:UpdateRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.update(id,input,user);}
-  @Post(':id/files') @UseInterceptors(UploadFileInterceptor('file',{fileSize:10*1024*1024,files:1,fields:1,parts:3,fieldSize:128,fieldNameSize:32,headerPairs:20}))
+  @Post(':id/files') @UseInterceptors(UploadFileInterceptor('file',{fileSize:TALENT_FILE_BYTES+1,files:1,fields:1,parts:3,fieldSize:128,fieldNameSize:32,headerPairs:20}))
   upload(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:RecruitmentIntakeVersionDto,@UploadedFile() file:Express.Multer.File,@CurrentUser() user:AuthUser){return this.intakes.upload(id,input.expectedRevision,file,user);}
+  @Get(':id/mail-attachments') @Header('Cache-Control','no-store, private') mailAttachments(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.mailAttachments(id,user);}
+  @Post(':id/extract') extract(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ExtractRecruitmentAttachmentDto,@CurrentUser() user:AuthUser){return this.intakes.extractAttachment(id,input,user);}
   @Get(':id/files/:fileId') @Header('Cache-Control','no-store, private') @Header('X-Content-Type-Options','nosniff')
   file(@Param('id',new ParseUUIDPipe()) id:string,@Param('fileId',new ParseUUIDPipe()) fileId:string,@CurrentUser() user:AuthUser){return this.intakes.file(id,fileId,user);}
   @Post(':id/parse') parse(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ParseRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.parse(id,input,user);}

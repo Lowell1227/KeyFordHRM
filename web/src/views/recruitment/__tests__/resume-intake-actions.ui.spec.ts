@@ -41,8 +41,8 @@ for (const width of [1440, 390]) {
       await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
     });
     await page.goto(withJob ? '/recruitment/intakes?demandId=demand-a&action=receive' : '/recruitment/intakes');
-    if (!withJob) await page.getByRole('button', { name: '收简历', exact: true }).click();
-    const drawer = page.getByRole('dialog', { name: '收简历', exact: true });
+    if (!withJob) await page.getByRole('button', { name: '添加简历', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: '添加简历', exact: true });
     await expect(drawer).toBeVisible();
     if (withJob) await expect(drawer.getByLabel('本次应聘归属核对')).toContainText(job);
     else await expect(drawer.getByRole('combobox', { name: '应聘部门' })).toHaveCount(0);
@@ -108,7 +108,7 @@ for (const persisted of [true, false]) {
       await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
     });
     await page.goto('/recruitment/intakes?intakeId=receipt-retry');
-    const drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
+    const drawer = page.getByRole('dialog', { name: '简历接收详情', exact: true });
     const name = drawer.getByRole('textbox', { name: '候选人姓名' });
     const save = drawer.getByRole('button', { name: '存草稿', exact: true });
     await name.fill('虚构更正姓名'); await save.click();
@@ -149,8 +149,8 @@ test('review attachments and parsing after lost responses without repeating the 
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
   });
   await page.goto('/recruitment/intakes?intakeId=' + row.id);
-  const drawer = page.getByRole('dialog', { name: '简历收件详情', exact: true });
-  await drawer.getByLabel('上传简历', { exact: true }).evaluate((input: HTMLInputElement) => {
+  const drawer = page.getByRole('dialog', { name: '简历接收详情', exact: true });
+  await drawer.getByLabel('上传附件', { exact: true }).evaluate((input: HTMLInputElement) => {
     const selection = new DataTransfer();
     selection.items.add(new File(['%PDF-'], 'fictional.pdf', { type: 'application/pdf' }));
     input.files = selection.files;

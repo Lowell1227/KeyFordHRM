@@ -72,7 +72,7 @@ const fieldGuidance: Record<string, string> = {
   RECRUITMENT_MAIL_NAME: '自行填写便于识别的名称，用于收件时选择邮箱和追溯来源；不会修改邮箱账号。',
   RECRUITMENT_MAIL_PROVIDER: '选择该账号所属的邮箱服务商；系统使用对应的安全 IMAP 预设接收简历，无需填写 SMTP 发信参数。',
   RECRUITMENT_MAIL_ACCOUNT: '填写完整邮箱地址，须是已获准用于接收简历的邮箱账号。',
-  RECRUITMENT_MAIL_ENABLED: '点击“保存并启用”会自动测试连接，通过后启用。读取邮件时，在简历收件页选择该邮箱再点击读取。',
+  RECRUITMENT_MAIL_ENABLED: '点击“保存并启用”会自动测试连接，通过后启用。读取邮件时，在简历接收页选择该邮箱再点击读取。',
   RECRUITMENT_MAIL_FOLDER: '普通收件箱通常为 INBOX，可选用下方收件箱入口或手工填写专用目录的准确 IMAP 路径。仅填写已获准读取的文件夹，显示名称与 IMAP 路径可能不同。',
   RECRUITMENT_MAIL_AUTHORIZED_FROM: '选择获准开始接收简历的时间，只读取此后收到的邮件。按本机时区选择，保存时自动换算为 UTC；不会因保存或应用自动导入历史邮件。',
 };
@@ -171,7 +171,7 @@ async function save(enableMailbox = false) {
       }
       busy.value='apply';feedback.value='连接通过，正在启用邮箱。';
       config.value=await systemConfigurationApi.apply(setting.value,{expectedRevision:config.value.revision});hydrate(config.value);
-      feedback.value='邮箱已启用。到简历收件选择该邮箱，再点击“读取招聘邮箱”。本次未读取邮件。';
+      feedback.value='邮箱已启用。到简历接收选择该邮箱，再点击“读取招聘邮箱”。本次未读取邮件。';
     }
   } catch (error) { const phase=busy.value;handleFailure(error, phase==='save'?'保存配置':'启用邮箱');if(enableMailbox&&phase!=='save'&&!conflict.value)feedback.value='启用未完成或结果尚未确认，请刷新核对当前生效状态。已保存的授权码无需重复填写。'; }
   finally { busy.value = ''; }

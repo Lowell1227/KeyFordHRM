@@ -23,13 +23,13 @@ for(const width of [1440,1024,390])test(`receipt trash and real read progress re
     if(path==='/recruitment-intakes/receipt')data={...row,events:[{id:'event',action:'delete_intake',actorName:'虚构经办',createdAt:'2037-01-02T00:00:00Z'}]};
     await route.fulfill({json:{code:0,data}});
   });
-  await page.goto('/recruitment/intakes');await expect(page.getByRole('region',{name:'邮箱读取进度',exact:true})).toContainText('已有读取记录');await page.getByRole('button',{name:'读取招聘邮箱',exact:true}).click();
-  const status=page.getByRole('region',{name:'邮箱读取进度',exact:true});await expect(status).toContainText('已处理 1 / 2 封');await expect(page.getByRole('button',{name:'读取招聘邮箱',exact:true})).toBeDisabled();
+  await page.goto('/recruitment/intakes');await expect(page.getByRole('region',{name:'邮箱读取进度',exact:true})).toContainText('已有读取记录');await page.getByRole('button',{name:'收取邮件',exact:true}).click();
+  const status=page.getByRole('region',{name:'邮箱读取进度',exact:true});await expect(status).toContainText('已处理 1 / 2 封');await expect(page.getByRole('button',{name:'收取邮件',exact:true})).toBeDisabled();
   finishRead();await expect(status).toContainText('本批读取完成');await expect(status).toContainText('新增简历 1 份');await expect(status).toContainText('其他邮件 1 封');await expect(status.getByRole('button',{name:'继续读取',exact:true})).toBeVisible();
   const surface=width===390?page.locator('.intake-mobile'):page.locator('.el-table__body-wrapper');await surface.getByRole('button',{name:'更多',exact:true}).click();await page.getByRole('menuitem',{name:'删除',exact:true}).click();
   const confirm=page.getByRole('dialog',{name:'删除收件',exact:true});await expect(confirm).toContainText('不会删除原邮件、人才或应聘');await confirm.getByRole('button',{name:'删除',exact:true}).click();await expect(surface.getByText('虚构可恢复收件',{exact:true})).toHaveCount(0);
   const scope=page.getByRole('combobox',{name:'收件记录范围',exact:true});await scope.press('Enter');await page.getByRole('option',{name:'已删除',exact:true}).click();await expect(surface.getByText('虚构可恢复收件',{exact:true})).toBeVisible();
-  await surface.getByRole('button',{name:'查看详情',exact:true}).click();const drawer=page.getByRole('dialog',{name:'简历收件详情',exact:true});await expect(drawer.getByText('收件已删除，可恢复后继续办理',{exact:true})).toBeVisible();await expect(drawer.getByRole('textbox',{name:'候选人姓名',exact:true})).toHaveCount(0);
+  await surface.getByRole('button',{name:'查看详情',exact:true}).click();const drawer=page.getByRole('dialog',{name:'简历接收详情',exact:true});await expect(drawer.getByText('收件已删除，可恢复后继续办理',{exact:true})).toBeVisible();await expect(drawer.getByRole('textbox',{name:'候选人姓名',exact:true})).toHaveCount(0);
   await expect(drawer.getByTestId('intake-source-mailbox')).toHaveText('来源邮箱：虚构招聘邮箱 · fictional@example.invalid');
   await expect(drawer.getByRole('region',{name:'收件摘要',exact:true})).toContainText('登记时间 · 2037-01-01');
   await drawer.getByRole('button',{name:'恢复',exact:true}).click();await expect(drawer.getByRole('textbox',{name:'候选人姓名',exact:true})).toHaveValue('虚构可恢复收件');

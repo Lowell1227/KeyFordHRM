@@ -7,6 +7,7 @@ import { MailParser } from 'mailparser';
 import type { Headers, StructuredHeader } from 'mailparser';
 import type { RecruitmentMailboxPage, RecruitmentMailMessage } from './recruitment-mail-gateway';
 import { RESUME_LIMITS } from './talent-resume-client';
+import {RECRUITMENT_MAIL_FILE_BYTES,TALENT_FILE_BYTES} from './talent-file-limits';
 import { RecruitmentMailProvider, RECRUITMENT_MAIL_PROVIDERS } from './recruitment-mail-providers';
 import { classifyRecruitmentMail } from './recruitment-mail-classification';
 
@@ -23,7 +24,7 @@ export interface AlimailRecruitmentConfig {
 
 export type AlimailRecruitmentClient = Pick<ImapFlow, 'connect' | 'mailboxOpen' | 'fetch' | 'search' | 'download' | 'close' | 'on'>;
 export type AlimailRecruitmentClientFactory = (options: ImapFlowOptions) => AlimailRecruitmentClient;
-type ErrorCode = 'invalid_config' | 'invalid_request' | 'invalid_cursor' | 'invalid_response' | 'connection_failed' | 'timeout';
+type ErrorCode = 'invalid_config' | 'invalid_request' | 'invalid_cursor' | 'invalid_response' | 'connection_failed' | 'timeout' | 'attachment_too_large';
 export class AlimailRecruitmentError extends Error {
   constructor(readonly code: ErrorCode) {
     super(`Recruitment mailbox: ${code}`);
@@ -127,6 +128,33 @@ export class AlimailRecruitmentAdapter {
     return page;
   }
 
+  private async importedParts<T>(messageId:string,receivedAt:string,operation:(session:Session,uid:number,parts:Array<{id:string;fileName:string;mimeType:string}>)=>Promise<T>){
+    const prefix=this.sourceKey()+':',identity=messageId.startsWith(prefix)?messageId.slice(prefix.length).split(':'):[];
+    if(identity.length!==2||!identity.every(v=>/^[1-9]\d{0,9}$/.test(v))||!integer(Number(identity[1]))||!isISO8601(receivedAt,{strict:true,strictSeparator:true}))fail('invalid_request');
+    const uid=Number(identity[1]);
+    return this.withMailbox(async(session,mailbox)=>{
+      if(mailbox.uidValidity.toString()!==identity[0]||uid>=mailbox.uidNext)fail('invalid_response');
+      let structure:FetchMessageObject['bodyStructure'];let found=false;
+      for await(const row of session.client.fetch(`${uid}:${uid}`,{uid:true,internalDate:true,bodyStructure:true},{uid:true})){
+        session.check();if(found||row.uid!==uid||!(row.internalDate instanceof Date)||row.internalDate.toISOString()!==new Date(receivedAt).toISOString())fail('invalid_response');found=true;structure=row.bodyStructure;
+      }
+      if(!found)fail('invalid_response');const parts:Array<{id:string;fileName:string;mimeType:string}>=[];let nodes=0;
+      const visit=(part:FetchMessageObject['bodyStructure'],depth=0)=>{
+        if(!part)return;if(++nodes>100||depth>20)fail('invalid_response');
+        if(part.childNodes?.length){for(const child of part.childNodes)visit(child,depth+1);return;}
+        const name=part.dispositionParameters?.filename||part.parameters?.name;if(!name)return;
+        const fileName=clean(name,200),extension=fileName.split('.').pop()?.toLowerCase()??'',mimeType=Object.prototype.hasOwnProperty.call(MIME_TYPES,extension)?MIME_TYPES[extension]:undefined,id=part.part||'1';
+        if(!mimeType)return;if(!/^\d+(?:\.\d+)*$/.test(id)||id.length>60||parts.length>=10||parts.some(p=>p.id===id))fail('invalid_response');parts.push({id,fileName,mimeType});
+      };visit(structure);return operation(session,uid,parts);
+    },50_000);
+  }
+  async listAttachments(messageId:string,receivedAt:string){return this.importedParts(messageId,receivedAt,async(_session,_uid,parts)=>parts);}
+  async readAttachment(messageId:string,receivedAt:string,partId:string){return this.importedParts(messageId,receivedAt,async(session,uid,parts)=>{
+    const part=parts.find(p=>p.id===partId);if(!part)fail('invalid_request');
+    const result=await session.client.download(String(uid),partId,{uid:true,maxBytes:TALENT_FILE_BYTES+1,chunkSize:64*1024,binary:false});if(!result.content)fail('invalid_response');
+    const stream=session.track(result.content),chunks:Buffer[]=[];let size=0;try{for await(const chunk of stream){session.check();const bytes=Buffer.from(chunk);size+=bytes.length;if(size>TALENT_FILE_BYTES)fail('attachment_too_large');chunks.push(bytes);}if(!size)fail('invalid_response');return{...part,bytes:Buffer.concat(chunks,size)};}finally{session.untrack(stream);}
+  });}
+
   async readPage(input: { cursor?: string; limit: number }, onlyUid?:number, forceMaterial=false): Promise<RecruitmentMailboxPage> {
     if (!input || !integer(input.limit, 20) || input.limit < 1) fail('invalid_request');
     if(this.config.folder==='INBOX'&&!this.config.startCursor)fail('invalid_config');
@@ -220,7 +248,7 @@ export class AlimailRecruitmentAdapter {
     } catch { return fail('invalid_cursor'); }
   }
 
-  private async withMailbox<T>(operation: (session: Session, mailbox: MailboxObject) => Promise<T>): Promise<T> {
+  private async withMailbox<T>(operation: (session: Session, mailbox: MailboxObject) => Promise<T>,timeoutMs=DEADLINE_MS): Promise<T> {
     let client: AlimailRecruitmentClient | undefined;
     let closed = false;
     let aborted: AlimailRecruitmentError | undefined;
@@ -238,8 +266,8 @@ export class AlimailRecruitmentAdapter {
       rejectFailure(aborted);
       disconnect();
     };
-    const deadline = Date.now() + DEADLINE_MS;
-    const timer = setTimeout(() => abort('timeout'), DEADLINE_MS);
+    const deadline = Date.now() + timeoutMs;
+    const timer = setTimeout(() => abort('timeout'), timeoutMs);
     const check = () => {
       if (aborted) throw aborted;
       if (closed || Date.now() >= deadline) fail('timeout');
@@ -353,7 +381,7 @@ export class AlimailRecruitmentAdapter {
               const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
               length += bytes.length;
               consume(bytes.length);
-              if (length > RESUME_LIMITS.fileBytes) throw new UnusableMaterial('file_too_large');
+              if (length > RECRUITMENT_MAIL_FILE_BYTES) throw new UnusableMaterial('file_too_large');
               chunks.push(bytes);
             }
             if (!length) throw new UnusableMaterial('missing_material');

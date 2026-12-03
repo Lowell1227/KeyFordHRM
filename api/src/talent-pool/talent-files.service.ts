@@ -1,3 +1,4 @@
+import {TALENT_FILE_BYTES} from './talent-file-limits';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { StorageService } from '@/storage/storage.service';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -41,8 +42,8 @@ export class TalentFilesService {
     } catch {
       throw new BadRequestException('无法核验简历文件，请重新上传后重试');
     }
-    if (!Number.isInteger(fileSize) || fileSize <= 0 || fileSize > 10 * 1024 * 1024) {
-      throw new BadRequestException('简历文件大小无效，单个文件不能超过10MB');
+    if (!Number.isInteger(fileSize) || fileSize <= 0 || fileSize > TALENT_FILE_BYTES) {
+      throw new BadRequestException('简历文件大小无效，单个文件不能超过20MB');
     }
     return this.prisma.$transaction(async (tx) => {
       // Serialize binding with other uploads and candidate soft deletion.

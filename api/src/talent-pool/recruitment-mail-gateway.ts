@@ -7,6 +7,7 @@ import { AlimailRecruitmentAdapter } from './recruitment-alimail-adapter';
 import { readRecruitmentMailSettings } from './recruitment-mail-settings';
 import { TALENT_SOURCE_CHANNELS } from './talent.constants';
 import { RESUME_LIMITS } from './talent-resume-client';
+import {RECRUITMENT_MAIL_FILE_BYTES} from './talent-file-limits';
 import { RecruitmentMailProvider } from './recruitment-mail-providers';
 import type { RecruitmentMailClassification } from './recruitment-mail-classification';
 import { ApprovedMailBackfill, backfillStateId, decodeBackfillCursor, encodeBackfillCursor } from './recruitment-mail-backfill';
@@ -125,7 +126,7 @@ export class RecruitmentMailboxGateway {
     if (!item?.enabled || !item.adapter) throw new ServiceUnavailableException('招聘邮箱未配置，请先手工上传；专用邮箱授权后再开启读取');
     const adapter = item.adapter;
     const key=(raw:string)=>item.stateId==='primary'?raw:`${item.id}|${raw}`;
-    return { id: item.id, name: item.name, stateId: item.stateId, sourceKey:key(adapter.sourceKey()),planBackfill:(from:string,until:string)=>adapter.planBackfill(from,until),readMessage: async (messageId:string) => {
+    return { id: item.id, name: item.name, stateId: item.stateId, sourceKey:key(adapter.sourceKey()),listAttachments:(messageId:string,receivedAt:string)=>adapter.listAttachments(messageId,receivedAt),readAttachment:(messageId:string,receivedAt:string,partId:string)=>adapter.readAttachment(messageId,receivedAt,partId),planBackfill:(from:string,until:string)=>adapter.planBackfill(from,until),readMessage: async (messageId:string) => {
       try { const page=await adapter.readMessage(messageId);return {...page,mailboxKey:key(page.mailboxKey)}; }
       catch { throw new ServiceUnavailableException('原邮件暂不可读取，请核对邮箱配置或邮件是否仍在原位置；可重试或手工收简历'); }
     }, readPage: async (input: { cursor?: string; limit: number }) => {
@@ -210,7 +211,7 @@ export function normalizeRecruitmentMailboxPage(input: RecruitmentMailboxPage): 
       parts.add(partId);
       totalBytes += part.bytes.length;
       if (totalBytes > 30 * 1024 * 1024) invalidPage();
-      const oversized = part.bytes.length > RESUME_LIMITS.fileBytes;
+      const oversized = part.bytes.length > RECRUITMENT_MAIL_FILE_BYTES;
       return { id: partId, fileName: metadata(part.fileName, 255), mimeType: metadata(part.mimeType, 100),
         bytes: oversized ? Buffer.alloc(0) : part.bytes, ...(oversized ? { issue: 'file_too_large' as const } : {}) };
     });

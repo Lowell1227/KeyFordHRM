@@ -20,9 +20,9 @@ for(const width of [1440,1024,390]) {
       await route.fulfill({json:{code:0,data}});
     });
     await page.goto('/recruitment/intakes');
-    await expect(page.getByRole('button',{name:'待确认邮件',exact:true})).toBeVisible();
+    await expect(page.getByRole('tab',{name:/待确认邮件/})).toBeVisible();
     await expect(page.getByText('未识别渠道：应聘资料请查收',{exact:false})).toHaveCount(0);
-    await page.getByRole('button',{name:'待确认邮件',exact:true}).click();
+    await page.getByRole('tab',{name:/待确认邮件/}).click();
     const panel=page.getByRole('region',{name:'邮件分类'});
     await expect(panel.getByText('简历线索不足，请核对',{exact:true})).toBeVisible();
     await panel.getByRole('button',{name:'作为简历',exact:true}).click();
@@ -51,12 +51,17 @@ test('returns to remaining mail when the last row on the last page is classified
     if(path==='/recruitment-intakes/mail-reviews/last/classify'){total=10;data={intakeId:null};}
     await route.fulfill({json:{code:0,data}});
   });
-  await page.goto('/recruitment/intakes');await page.getByRole('button',{name:'待确认邮件',exact:true}).click();
+  await page.goto('/recruitment/intakes');await page.getByRole('tab',{name:/待确认邮件/}).click();
   const panel=page.getByRole('region',{name:'邮件分类'});await panel.locator('.btn-next').click();
   await expect(panel.getByText('最后一页邮件',{exact:true})).toBeVisible();await panel.getByRole('button',{name:'忽略',exact:true}).click();
   await expect(panel.getByText('剩余待确认邮件',{exact:true})).toBeVisible();
 });
 
+test('refresh reloads the visible pending-mail tab as well as its count',async({page})=>{
+ await page.addInitScript(()=>{localStorage.setItem('token','fictional-editor');localStorage.setItem('expiresAt',String(Date.now()+600000));});let subject='旧待确认邮件';
+ await page.route('**/api/v1/**',async route=>{const path=new URL(route.request().url()).pathname.replace('/api/v1','');let data:unknown={items:[],total:0};if(path==='/auth/me')data={id:'editor',name:'虚构经办',sysRole:'employee',hrCapabilities:['recruitment_edit'],businessCapabilities:{}};if(path==='/recruitment-intakes/mail-reviews')data={items:[{id:'mail',revision:1,subject,attachmentNames:[],receivedAt:'2037-01-02T00:00:00Z',classification:'uncertain',classificationReason:'待核对'}],total:1};await route.fulfill({json:{code:0,data}});});
+ await page.goto('/recruitment/intakes');await page.getByRole('tab',{name:/待确认邮件/}).click();const panel=page.getByRole('region',{name:'邮件分类'});await expect(panel).toContainText('旧待确认邮件');subject='新待确认邮件';await page.getByRole('button',{name:'刷新收件列表',exact:true}).click();await expect(panel).toContainText('新待确认邮件');await expect(panel).not.toContainText('旧待确认邮件');
+});
 test('reselecting an applied INBOX preserves its read start',async({page})=>{
   await page.addInitScript(()=>{localStorage.setItem('token','synthetic-mail-config');localStorage.setItem('expiresAt',String(Date.now()+600000));});
   await page.route('**/api/v1/**',async route=>{

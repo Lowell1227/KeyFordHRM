@@ -9,6 +9,10 @@ import { RECRUITMENT_INTAKE_STATES } from './recruitment-intakes.types';
 
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
 export class RecruitmentIntakeCandidateDraftDto extends PartialType(CreateTalentDto) {}
+export class ExtractRecruitmentAttachmentDto {
+  @Type(()=>Number) @IsInt() @Min(1) expectedRevision!:number;
+  @IsString() @Matches(/^\d+(?:\.\d+)*$/) @MaxLength(60) partId!:string;
+}
 export class RecruitmentIntakeApplicationDraftDto extends PartialType(CreateTalentApplicationDto) {}
 export class RecruitmentIntakeQueryDto extends PaginationDto {
   @IsOptional() @IsIn(['current','deleted']) recordScope?: 'current'|'deleted';

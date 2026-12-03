@@ -99,7 +99,7 @@ describe('TalentFilesService 绑定简历', () => {
       .rejects.toThrow('无法核验简历文件');
   });
 
-  it.each([0, -1, 1.5, NaN, Infinity, 10 * 1024 * 1024 + 1])('实际大小 %s 无效时不能绑定', async (size) => {
+  it.each([0, -1, 1.5, NaN, Infinity, 20 * 1024 * 1024 + 1])('实际大小 %s 无效时不能绑定', async (size) => {
     const { sut, storage, tx } = setup(0);
     storage.statObject.mockResolvedValue({ size, metaData: {} });
 

@@ -185,7 +185,7 @@ for (const width of [1440, 1024, 390])
       page.getByRole("region", { name: "邮箱读取进度", exact: true }),
     ).toContainText("自动收信：已开启");
     const detail = page.getByRole("dialog", {
-      name: "简历收件详情",
+      name: "简历接收详情",
       exact: true,
     });
     await expect(detail).toContainText("原收件材料已清理");
@@ -249,7 +249,7 @@ test("quarantined notification text does not enable retrying resume parsing", as
   });
   await page.goto("/recruitment/intakes?intakeId=quarantined");
   const detail = page.getByRole("dialog", {
-    name: "简历收件详情",
+    name: "简历接收详情",
     exact: true,
   });
   await expect(

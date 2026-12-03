@@ -64,7 +64,7 @@ for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {
       expect(writes).toHaveLength(1);
       expect(actions).toEqual(Array(2).fill({ action: 'submit', expectedRevision: 1 }));
     } else if (selfReview) {
-      await expect(detail.getByRole('button', { name: '收简历', exact: true })).toBeVisible();
+      await expect(detail.getByRole('button', { name: '添加简历', exact: true })).toBeVisible();
       expect(actions).toEqual([{ action: 'submit_approve', expectedRevision: 1 }]);
     } else {
       expect(actions).toEqual([]);

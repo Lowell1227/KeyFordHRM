@@ -440,13 +440,13 @@ function onPendingPick(event: Event) {
   }
   const accepted = picked.filter((file) => {
     // 与 uploadAndBindTalentFile 同一套校验前置：类型不符直接拒；
-    // 非图片超过 10MB 直接拒；图片在解析与上传前共用压缩结果。
+    // 非图片超过 20MB 直接拒；图片在解析与上传前共用压缩结果。
     if (!TALENT_FILE_EXTENSIONS.includes(talentFileExtension(file.name))) {
       ElMessage.error(`不支持的文件类型：${file.name}（仅支持 PDF/DOC/DOCX/JPG/PNG）`);
       return false;
     }
     if (!isImageFile(file) && file.size > TALENT_MAX_FILE_BYTES) {
-      ElMessage.error(`${file.name} 超过 10MB，请压缩后重试`);
+      ElMessage.error(`${file.name} 超过 20MB，请压缩后重试`);
       return false;
     }
     if (pendingFiles.value.some((item) => item.name === file.name && item.size === file.size)) {
@@ -507,7 +507,7 @@ async function parseResume(file: File) {
     const prepared = await prepareTalentFile(file, state);
     if (request !== parseGeneration || !isCurrentLoad(generation, candidateId)) return;
     if (prepared.size > TALENT_MAX_FILE_BYTES) {
-      parseError.value = '照片压缩后仍超过 10MB，请换用较小文件；原文件已保留。';
+      parseError.value = '照片压缩后仍超过 20MB，请换用较小文件；原文件已保留。';
       return;
     }
     if (!resumeEnabled.value || resumeChecking.value) return;
@@ -862,7 +862,7 @@ async function submit() {
             <label for="talent-form-camera-input" class="el-button el-button--primary talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
               <el-icon><Camera /></el-icon><span>拍照上传</span>
             </label>
-            <span class="talent-form__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤10MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，由 DeepSeek 解析</template></span>
+            <span class="talent-form__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，由 DeepSeek 解析</template></span>
           </div>
         </template>
         <div v-if="resumeTask" class="talent-form__resume-task" data-testid="resume-task">

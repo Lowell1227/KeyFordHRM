@@ -21,7 +21,7 @@ export class TalentResumeTasksController {
   @HttpCode(202)
   @Header('Cache-Control', 'no-store')
   @UseInterceptors(UploadFileInterceptor('file', {
-    fileSize: RESUME_LIMITS.fileBytes, files: 1, fields: 0, parts: 2, fieldNameSize: 32, headerPairs: 20,
+    fileSize: RESUME_LIMITS.fileBytes+1, files: 1, fields: 0, parts: 2, fieldNameSize: 32, headerPairs: 20,
   }))
   start(@UploadedFile() file: Express.Multer.File | undefined, @Headers('x-resume-context') context: string,
     @CurrentUser() user: AuthUser) { return this.tasks.start(file, context, user); }

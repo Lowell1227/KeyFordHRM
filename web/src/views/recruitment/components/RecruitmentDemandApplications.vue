@@ -85,8 +85,8 @@ onBeforeUnmount(() => { ++session; ++progressSession; });
     <el-alert v-if="!canRead" title="当前无权查看招聘需求的应聘记录" type="warning" :closable="false" />
     <template v-else>
       <el-alert v-if="progressError" :title="progressError" type="error" :closable="false"><el-button link type="primary" @click="loadProgress">重试进度统计</el-button></el-alert>
-      <section v-if="canEdit && progress?.intakes" class="intake-progress" aria-label="简历收件进度">
-        <h4>简历收件（条）</h4><div class="intake-progress__links"><el-button v-for="(label, key) in intakeCategories" :key="key" link type="primary" @click="openIntakes(key)">{{ label }} {{ progress.intakes[key] }} 条</el-button></div>
+      <section v-if="canEdit && progress?.intakes" class="intake-progress" aria-label="简历接收进度">
+        <h4>简历接收（条）</h4><div class="intake-progress__links"><el-button v-for="(label, key) in intakeCategories" :key="key" link type="primary" @click="openIntakes(key)">{{ label }} {{ progress.intakes[key] }} 条</el-button></div>
       </section>
       <h4>应聘进展（份）</h4>
       <p v-if="progress?.applications.other" class="unavailable-note">其他阶段 {{ progress.applications.other }} 份，可在全部应聘中核对。</p>

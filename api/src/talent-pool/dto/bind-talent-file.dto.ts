@@ -1,3 +1,4 @@
+import {TALENT_FILE_BYTES} from '../talent-file-limits';
 import { Transform } from 'class-transformer';
 import { IsInt, IsNotEmpty, IsString, Max, MaxLength, Min } from 'class-validator';
 
@@ -22,6 +23,6 @@ export class BindTalentFileDto {
 
   /** 前端上报大小；服务端优先以对象存储实际元信息为准。 */
   @Transform(({ value }) => Number(value))
-  @IsInt() @Min(1) @Max(10 * 1024 * 1024)
+  @IsInt() @Min(1) @Max(TALENT_FILE_BYTES)
   fileSize!: number;
 }

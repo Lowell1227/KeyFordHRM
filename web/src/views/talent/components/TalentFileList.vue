@@ -147,7 +147,7 @@ async function download(file: TalentResumeFile) {
         :class="{ 'is-disabled': uploading }" :aria-disabled="uploading">
         <el-icon><Camera /></el-icon><span>拍照上传</span>
       </label>
-      <span class="talent-file-list__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤10MB，最多 {{ TALENT_MAX_FILES }} 个；照片自动压缩后上传</span>
+      <span class="talent-file-list__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个；照片自动压缩后上传</span>
     </div>
     <el-dialog v-model="previewVisible" :title="previewName" append-to-body class="talent-file-preview-dialog">
       <img v-if="previewUrl" :src="previewUrl" class="talent-file-list__preview-image" :alt="previewName" />
