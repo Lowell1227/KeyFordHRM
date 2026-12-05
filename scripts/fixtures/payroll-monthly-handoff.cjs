@@ -60,10 +60,10 @@ async function seedPayrollMonthlyHandoff({ prisma, databaseUrl, fixture }) {
           effectiveFrom: '2026-01-01', effectiveTo: '2026-12-31', brackets: [{ upTo: null, rate: '0.1', quickDeduction: '0' }],
           opening: { ...zero, income: '0', taxPaid: '0', confirmed: true, sourceVersion: 'fictional-only', evidenceRef: 'HANDOFF fictional opening' }, current: zero } };
       const profile = await tx.payrollDeductionProfile.create({ data: { subjectId: subjects.undated, employeeId: actors.employee,
-        domain: 'formal', payDate: new Date(payDate), effectiveFrom: new Date('2026-10-01'), effectiveTo: null,
+        domain: 'formal', payDate: new Date(payDate), effectiveFrom: new Date(payDate), effectiveTo: new Date(payDate),
         version: 1, status: 'pending', settings, createdById: actors.editor } });
       const snapshot = { id: profile.id, kind: 'deduction', subjectId: subjects.undated, domain: 'formal', version: 1,
-        effectiveFrom: '2026-10-01', effectiveTo: null, employeeId: actors.employee, payDate, settings };
+        effectiveFrom: payDate, effectiveTo: payDate, employeeId: actors.employee, payDate, settings };
       const release = await tx.payrollParameterRelease.create({ data: { subjectId: subjects.undated, domain: 'formal', kind: 'deduction',
         deductionId: profile.id, attempt: 1, parameterVersion: 1, status: 'pending', submittedById: actors.editor,
         reviewerId: actors.manager, snapshot, snapshotHash: hash(snapshot) } });
@@ -72,10 +72,17 @@ async function seedPayrollMonthlyHandoff({ prisma, databaseUrl, fixture }) {
       async function batch(subjectId, purpose, status, offset) {
         const row = await tx.payrollBatch.create({ data: { subjectId, month, payMonth, purpose, status,
           version: status === 'draft' ? 0 : 1, createdById: actors.editor, createdAt: new Date(baseTime + offset) } });
+        const { netSnapshotHash, assertPayrollNetShape } = require('../../api/dist/src/payroll/payroll-net.js');
+        const amounts = { gross: '98765.43', socialInsurance: '0.00', housingFund: '0.00', incomeTax: '0.00', net: '98765.43' };
+        const body = { schema: 1, subjectId, domain: 'formal', payDate,
+          rows: [{ employeeId: actors.employee, employeeName: 'HANDOFF fictional employee', employeeNo: 'HF-employee',
+            result: { status: 'ready', issues: [], ...amounts, evidence: { parameter: { id: profile.id, fictional: true } } }, ledger: {} }], totals: amounts };
+        const netSnapshot = { ...body, sourceHash: netSnapshotHash(body) };
+        assertPayrollNetShape(netSnapshot);
         if (status !== 'draft') await tx.payrollVersion.create({ data: { batchId: row.id, version: 1, status,
           sourceHash: hash({ fictional: true, run, batchId: row.id }), sources: { fictional: true, months: [] }, issues: [],
           approvalPath, reviewerCount: 1, approvalStep: status === 'approved' ? 2 : 0,
-          gross: '98765.43', payDate: new Date(payDate), calculatedById: actors.editor, submittedById: actors.editor,
+          gross: '98765.43', payDate: new Date(payDate), netSnapshot, calculatedById: actors.editor, submittedById: actors.editor,
           ...(status === 'approved' ? { approvedAt: new Date(baseTime), decisions: { create: approvalPath.map((actorId, step) => ({
             actorId, step, action: 'approve', note: 'HANDOFF directly seeded fictional approval metadata, not business acceptance',
           })) } } : {}) } });

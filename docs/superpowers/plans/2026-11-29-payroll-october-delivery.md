@@ -12,6 +12,12 @@
 
 ## 项目经理接手检查点（2026-11-29）
 
+### 2026-12-05 专项集成验收
+
+- 先发布非薪酬a98fe03d及回执07da653b，再在独立集成分支合入本节C；不混入通用发布。4套86项、API正常构建、fixture护栏4项及真实隔离后端PC/手机8项通过，独立审查无重要问题，见[专项验收](../../acceptance/2026-12-05-payroll-monthly-state.md)。
+- 种子首次被既有扣缴日期及payDate/netSnapshot CHECK拒绝，修正虚构资料、调用原快照哈希和形状校验后通过，不改数据库约束。没有真实数据、配置、授权或发薪操作；下方“尚未运行”是实现者交接时点，不代表本次父任务最终结果。
+- 当前准备固定API专项镜像与只读冒烟；Web无产品改动保持a98fe03d。10月真实名单、考勤与逐人实付对账业务签收未因此完成。
+
 ### 2026-12-05 薪酬专项 C：月度状态投影修补（独立实现，待专项集成）
 
 - 独立工作树 `C:/Users/lwei/.codex/worktrees/payroll-monthly-state-20261205/HRM`，分支 `codex/payroll-monthly-state-20261205`；base/main/origin/main及本轮实时远端核对均为 `1e119953`。父任务卡为 `2026-12-05-handoff-correctness.md`，仅引用分工，不改父树的A/B/D内容。正式 `6e176f8d/0.9.3`为交办基线，本专项未连接生产复核。
@@ -45,7 +51,7 @@ node "$deps/jest/bin/jest.js" --config $config --runInBand --no-cache --runTests
 - Helper：`scripts/fixtures/payroll-monthly-handoff.cjs`，导出 `seedPayrollMonthlyHandoff({ prisma, databaseUrl, fixture })`。`prisma`可传父现有客户端；不传时只用显式 `databaseUrl` 构造客户端并在结束释放。URL只接受loopback PostgreSQL及带独立handoff名称段的库（如 `hrm_handoff_20261205`），禁止host/service/dbname覆盖；事务中再核 `current_database()` 与显式URL一致。无环境/.env/私有文件发现或真实配置复制，不改运行开关、账号、首月签收或工资规则。错误只报阶段/门禁代码，不回显连接串。
 - 父传 `fixture.fictional=true`、`fixture.actors.{editor,reviewer,manager,employee,stranger}`；每项为显式UUID或 `{id,token}`（helper只读id）。五人须唯一、在职、非纯评审、无归档/删除/钉钉绑定；editor现有 `directManagerId` 必须等于manager，否则写入前拒绝，不替父修改共享身份。传入客户端的连接由父可信创建，helper仍核验实际库名；URL和客户端均不可来自生产配置。
 - 最小seed仅新增三个虚构主体：undated有经办授权及1份提交给原直属主管的扣缴，无工资批次；results有editor的 `payroll_view + payroll_settle` 和reviewer的仅 `payroll_settle`、旧formal approved元数据/两条虚构历史决策、同月reconciliation calculated及更新formal draft；foreign无任何授权。所有日期/零输入/系数均仅作虚构显示，未调用工资计算或导出。每次显式seed创建独立新主体；父只调用一次并保留返回receipt，测试本身不seed/清理。
-- **证据限定**：approved是直接构造的合成已批元数据，未结算、无工资行/实发/税务累计，也无首月签收；不是正式税后快照，不证明可付款、真实审批或首月完整闭环。2026-10的formal类型仅存在虚构技术夹具，用于结果选择与可读边界，不改变真实10月仅对账的业务规则。
+- **证据限定**：approved和校验快照是直接构造的合成投影夹具，未结算、无工资行/实发/税务累计，也无首月签收；不是完整算薪/审批流产出的正式结果，不证明可付款、真实审批或首月完整闭环。2026-10的formal类型仅存在虚构技术夹具，用于结果选择与可读边界，不改变真实10月仅对账的业务规则。
 - UI：`web/e2e/preview/payroll-monthly-handoff.spec.ts`及`web/playwright.payroll-monthly-handoff.config.ts`。父只通过 `HRM_HANDOFF_FIXTURE` 传内存对象JSON，不传文件路径。结构为 `{ fictional:true, webURL, apiURL, actors:{editor:{id,token},reviewer:{id,token},manager:{id,token},employee:{id,token},stranger:{id,token}}, payrollMonthly: receipt }`，webURL/apiURL是显式loopback HTTP origin；不得放数据库连接串。配置不加载dotenv、不设globalSetup/webServer，不启环境。
 - 四组用例 × PC1440/手机390，共8项待父运行：manager真实身份回读、未知payDate扣缴待审/未知数量及releaseId原单与月份；组合/窄实发均从看板进入同一旧批准原批且草稿核算进度独立，月度摘要无金额；跨主体及陌生人403，窄实发不可读draft/reconciliation。全程真实GET，不伪造响应，浏览器拦截非loopback及非GET；不点击审核、下载、封账或付款。trace/video关闭，截图只含虚构页面。
 - 本次只做Node护栏4项及helper语法检查、两个TS文件内存转译语法检查，均通过；没有连接PG、启动服务器、运行Playwright、安装/生成依赖或构建。真实PG种子/HTTP/8项页面结果仍待父收证，不能据准备完成声称预览或验收通过。
