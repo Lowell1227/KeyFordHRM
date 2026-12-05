@@ -148,6 +148,55 @@ describe('monthly payroll board projection', () => {
       select: { versions: { take: 1, select: { payDate: true } } } });
     expect(s.db.employmentRecord.findMany).not.toHaveBeenCalled(); expect(s.db.payrollDeductionProfile.findMany).not.toHaveBeenCalled();
   });
+  it.each(['absent', 'gross-blocked', 'partly-dated'])('keeps submitted deductions actionable when batch dates are %s', async state => {
+    const s = setup(['payroll_parameter_review'], false), id = randomUUID(), anotherReviewer = randomUUID();
+    const batches: Array<{ versions: Array<{ payDate: Date | null }> }> = state === 'absent' ? [] : [{ versions: [{ payDate: null }] }];
+    if (state === 'partly-dated') batches.push({ versions: [{ payDate: date('2026-11-05') }] });
+    s.db.payrollBatch.findMany.mockResolvedValue(batches);
+    const pending = [
+      { id, subjectId: subject, domain: 'formal', kind: 'deduction', status: 'pending', reviewerId: hr, submittedById: employee, payDate: '2026-11-15' },
+      { id: randomUUID(), subjectId: other, domain: 'formal', kind: 'deduction', status: 'pending', reviewerId: hr, submittedById: employee, payDate: '2026-11-15' },
+      { id: randomUUID(), subjectId: subject, domain: 'validation', kind: 'deduction', status: 'pending', reviewerId: hr, submittedById: employee, payDate: '2026-11-15' },
+      { id: randomUUID(), subjectId: subject, domain: 'formal', kind: 'deduction', status: 'pending', reviewerId: anotherReviewer, submittedById: employee, payDate: '2026-11-15' },
+      { id: randomUUID(), subjectId: subject, domain: 'formal', kind: 'deduction', status: 'approved', reviewerId: hr, submittedById: employee, payDate: '2026-11-15' },
+    ];
+    s.db.payrollParameterRelease.findMany.mockImplementation(async ({ where }) => {
+      if (where.status !== 'pending') return [];
+      return pending.filter(row => row.subjectId === where.subjectId && row.domain === where.domain && row.status === where.status
+        && row.reviewerId === where.reviewerId && (where.OR ?? []).some((entry: any) => entry.kind === 'deduction'
+          || entry.deduction?.is && (!entry.deduction.is.payDate || entry.deduction.is.payDate.in.some((value: Date) => value.toISOString().slice(0, 10) === row.payDate))));
+    });
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    const step = result.steps.find(row => row.key === 'parameters');
+    expect(step).toMatchObject({ status: 'pending', count: null, handler: s.person.name,
+      to: { path: '/payroll/parameter-reviews', query: { subjectId: subject, month: '2026-10', releaseId: id } } });
+    expect(step?.detail).toContain('扣缴'); expect(step?.detail).toContain('待核对');
+    expect(result.nextAction).toEqual(step?.to);
+    const query = s.db.payrollParameterRelease.findMany.mock.calls.find(([input]: any) => input.where.status === 'pending')[0];
+    expect(query.where).toMatchObject({ subjectId: subject, domain: 'formal', reviewerId: hr,
+      submittedBy: { is: { directManagerId: hr, payrollGrants: { some: { subjectId: subject, revokedAt: null, capabilities: { has: 'payroll_edit' } } } } } });
+    expect(query.select).toEqual({ id: true, kind: true, reviewerId: true, submittedById: true, reviewer: { select: { name: true } } });
+    expect(s.db.employmentRecord.findMany).not.toHaveBeenCalled(); expect(s.db.payrollDeductionProfile.findMany).not.toHaveBeenCalled();
+  });
+  it('keeps undated editor materials waiting for the original supervisor rather than assigning self-review', async () => {
+    const s = setup(), id = randomUUID(), supervisor = randomUUID();
+    s.db.payrollParameterRelease.findMany.mockImplementation(async ({ where }) => where.status === 'pending'
+      && (where.OR ?? []).some((entry: any) => entry.kind === 'deduction' || entry.deduction?.is && !entry.deduction.is.payDate)
+      ? [{ id, kind: 'deduction', reviewerId: supervisor, submittedById: hr, reviewer: { name: 'Fictional supervisor' } }]
+      : where.status === 'approved' && where.kind === 'rule' ? [s.release] : []);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'parameters')).toMatchObject({ status: 'waiting', count: null, handler: 'Fictional supervisor',
+      to: { path: '/payroll/parameter-reviews', query: { releaseId: id } } });
+  });
+  it('locates the original assigned deduction after its actual date is determined', async () => {
+    const s = setup(['payroll_parameter_review'], false), id = randomUUID();
+    s.db.payrollBatch.findMany.mockResolvedValue([{ versions: [{ payDate: date('2026-11-05') }] }]);
+    s.db.payrollParameterRelease.findMany.mockImplementation(async ({ where }) => where.status === 'pending'
+      ? [{ id, kind: 'deduction', reviewerId: hr, submittedById: employee }] : []);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'parameters')).toMatchObject({ status: 'pending', count: 1,
+      to: { path: '/payroll/parameter-reviews', query: { releaseId: id, month: '2026-10', subjectId: subject } } });
+  });
   it.each([false, true])('keeps unrelated candidate problems visible but blocks only a subject conflict (%s)', async ownConflict => {
     const s = setup(), unrelated = randomUUID(), missing = randomUUID();
     const rows = [s.employment, ...[1, 2].map(() => ({ ...s.employment, id: randomUUID(), userId: unrelated,
@@ -216,6 +265,61 @@ describe('monthly payroll board projection', () => {
     expect(s.db.payrollBatch.findMany.mock.calls[0][0].select.versions.select).toMatchObject({ netSnapshot: false, issues: false });
     expect(s.db.payrollStandard.findMany).not.toHaveBeenCalled(); expect(s.db.payrollDeductionProfile.findMany).not.toHaveBeenCalled();
   });
+  it.each([{ caps: ['payroll_settle'] }, { caps: ['payroll_view', 'payroll_settle'] },
+    { caps: ['payroll_edit', 'payroll_export'] }, { caps: ['payroll_view'] }])(
+    'projects approved results independently from a newer draft for $caps', async ({ caps }) => {
+      const s = setup(caps, false), draftId = randomUUID(), approvedId = randomUUID();
+      s.db.payrollBatch.findMany.mockResolvedValue([
+        { id: draftId, purpose: 'formal', status: 'draft', versions: [] },
+        { id: approvedId, purpose: 'formal', status: 'approved', versions: [{ id: randomUUID(), status: 'approved',
+          approvalPath: [randomUUID(), randomUUID()], approvalStep: 2, reviewerCount: 1, payDate: date('2026-11-05'), netSnapshot: netSnapshot() }] },
+      ]);
+      const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+      expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: 'pending',
+        to: { path: `/payroll/results/${approvedId}`, query: { subjectId: subject, month: '2026-10' } } });
+      if (caps.some(cap => ['payroll_settle', 'payroll_export'].includes(cap))) expect(result.nextAction?.path).toBe(`/payroll/results/${approvedId}`);
+      if (caps.some(cap => ['payroll_view', 'payroll_edit'].includes(cap))) {
+        expect(result.steps.find(row => row.key === 'calculation')?.to?.path).toBe(`/payroll/batches/${draftId}`);
+        expect(result.steps.find(row => row.key === 'approval')?.status).not.toBe('complete');
+      }
+      expect(JSON.stringify(result)).not.toMatch(/netSnapshot|gross|incomeTax|fixedMonthly|83\.00/);
+    });
+  it.each([{ caps: ['payroll_settle'] }, { caps: ['payroll_view', 'payroll_settle'] }])('skips non-final and historical versions when projecting results for $caps', async ({ caps }) => {
+    const s = setup(caps, false), approvedId = randomUUID();
+    const version = (status: string) => ({ id: randomUUID(), status, approvalPath: [randomUUID(), randomUUID()],
+      approvalStep: status === 'approved' ? 2 : 0, reviewerCount: 1, payDate: date('2026-11-05') });
+    s.db.payrollBatch.findMany.mockResolvedValue([
+      { id: randomUUID(), purpose: 'reconciliation', status: 'approved', versions: [version('approved')] },
+      { id: randomUUID(), purpose: 'formal', status: 'voided', versions: [version('approved')] },
+      { id: randomUUID(), purpose: 'formal', status: 'calculated', versions: [version('calculated')] },
+      { id: randomUUID(), purpose: 'formal', status: 'approved', versions: [version('returned')] },
+      { id: randomUUID(), purpose: 'formal', status: 'closed', versions: [version('approved')] },
+      { id: approvedId, purpose: 'formal', status: 'approved', versions: [version('approved')] },
+    ]);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: 'pending', to: { path: `/payroll/results/${approvedId}` } });
+    expect(result.nextAction?.path).toBe(`/payroll/results/${approvedId}`);
+    expect(JSON.stringify(result)).not.toMatch(/netSnapshot|gross|incomeTax|fixedMonthly/);
+    const query = s.db.payrollBatch.findMany.mock.calls[0][0];
+    expect(query.where).toMatchObject({ subjectId: subject, month: '2026-10' });
+    expect(query.select.versions).toMatchObject({ orderBy: { version: 'desc' }, take: 1 });
+  });
+  it('does not turn an unrelated approved version into results access for a reviewer', async () => {
+    const s = setup(['payroll_review'], false);
+    s.db.payrollBatch.findMany.mockResolvedValue([{ id: randomUUID(), purpose: 'formal', status: 'approved', versions: [{
+      id: randomUUID(), status: 'approved', approvalPath: [randomUUID(), randomUUID()], approvalStep: 2, reviewerCount: 1,
+    }] }]);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'results')).toBeUndefined();
+    expect(result.nextAction).toBeNull();
+  });
+  it('rejects board access when the subject grant is absent or revoked during projection', async () => {
+    const s = setup(['payroll_view', 'payroll_settle'], false);
+    await expect(s.service.board({ subjectId: other, month: '2026-10' }, s.person as any)).rejects.toBeInstanceOf(ForbiddenException);
+    s.access.getAccess.mockResolvedValueOnce({ enabled: true, subjects: [{ id: subject, capabilities: ['payroll_view', 'payroll_settle'] }] })
+      .mockResolvedValue({ enabled: true, subjects: [] });
+    await expect(s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any)).rejects.toBeInstanceOf(ForbiddenException);
+  });
   it.each(['pending', 'voided', 'reconciliation'])('does not expose a %s result as downloadable to an export-only role', async kind => {
     const s = setup(['payroll_export'], false);
     s.db.payrollBatch.findMany.mockResolvedValue([{ id: randomUUID(), purpose: kind === 'reconciliation' ? 'reconciliation' : 'formal',
@@ -251,7 +355,9 @@ describe('monthly payroll board projection', () => {
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
     expect(result.canReadRoster).toBe(false); expect(result.roster.included).toBeNull();
     expect(s.db.employmentRecord.findMany).not.toHaveBeenCalled(); expect(s.db.payrollStandard.findMany).not.toHaveBeenCalled();
-    expect(result.steps.find(row => row.key === 'parameters')?.count).toBe(0);
+    const step = result.steps.find(row => row.key === 'parameters');
+    expect(step).toMatchObject({ status: 'unavailable', count: null, to: { path: '/payroll/parameter-reviews' } });
+    expect(step?.detail).toContain('扣缴'); expect(step?.detail).toContain('待核对');
   });
   it('keeps attendance-only authorization out of wages and readiness records', async () => {
     const s = setup(['attendance_edit'], false);

@@ -64,13 +64,15 @@ export class PayrollMonthlyService {
         select: { versions: { orderBy: { version: 'desc' }, take: 1, select: { payDate: true } } } });
     const payDates = [...new Map(parameterBatches.flatMap(row => row.versions[0]?.payDate
       ? [[row.versions[0].payDate.getTime(), row.versions[0].payDate] as const] : [])).values()];
+    const parameterDatesKnown = parameterBatches.length > 0 && parameterBatches.every(row => !!row.versions[0]?.payDate);
     const { start, end } = payrollMonth(month);
     const parameterInterval = { effectiveFrom: { lte: end }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] };
     const pendingMaterials = canParameters ? await this.prisma.payrollParameterRelease.findMany({ where: { subjectId, domain, status: 'pending',
       ...(!has('payroll_edit') ? payrollParameterReviewerWhere(scope.actor.id, subjectId) : {}),
       OR: [{ rule: { is: parameterInterval } }, { standard: { is: parameterInterval } },
-        ...(payDates.length ? [{ deduction: { is: { payDate: { in: payDates } } } }] : [])] },
-      select: { id: true, reviewerId: true, submittedById: true, reviewer: { select: { name: true } } } }) : [];
+        // An undated batch cannot establish month attribution; keep authorized submitted deductions discoverable.
+        { deduction: { is: parameterDatesKnown ? { payDate: { in: payDates } } : {} } }] },
+      select: { id: true, kind: true, reviewerId: true, submittedById: true, reviewer: { select: { name: true } } } }) : [];
     const steps: PayrollMonthlyStep[] = [];
     const mineSteps = new Set<string>();
     const add = (value: PayrollMonthlyStep) => { steps.push(value); };
@@ -118,10 +120,16 @@ export class PayrollMonthlyService {
     if (canParameters) {
       const mine = pendingMaterials.filter(row => row.reviewerId === scope.actor.id && row.submittedById !== scope.actor.id);
       if (mine.length) mineSteps.add('parameters');
-      add({ key: 'parameters', label: '资料主管审核', status: mine.length ? 'pending' : pendingMaterials.length ? 'waiting' : 'complete', count: pendingMaterials.length,
-        detail: mine.length ? `${mine.length}份资料待我审核` : pendingMaterials.length ? `${pendingMaterials.length}份资料等待经办人的直属主管审核` : '没有该归属月的工资、规则或已核实发放日扣缴资料待审',
+      const pendingDetail = mine.length ? `${mine.length}份资料待我审核` : pendingMaterials.length ? `${pendingMaterials.length}份资料等待经办人的直属主管审核`
+        : '没有该归属月的工资、规则或已核实发放日扣缴资料待审';
+      const original = mine.length === 1 ? mine[0] : pendingMaterials.length === 1 ? pendingMaterials[0] : null;
+      add({ key: 'parameters', label: '资料主管审核', status: mine.length ? 'pending' : pendingMaterials.length ? 'waiting' : parameterDatesKnown ? 'complete' : 'unavailable',
+        count: parameterDatesKnown ? pendingMaterials.length : null,
+        detail: parameterDatesKnown ? pendingDetail : pendingMaterials.length
+          ? `${pendingDetail}；发放日未核定，${pendingMaterials.some(row => row.kind === 'deduction') ? '本主体已提交扣缴待审，与本月对应关系待核对' : '扣缴资料待核对'}`
+          : '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成',
         handler: mine.length ? scope.actor.name : pendingMaterials[0]?.reviewer?.name ?? null,
-        to: link('/payroll/parameter-reviews', mine.length ? '审核工资资料' : '查看资料审核') });
+        to: link('/payroll/parameter-reviews', mine.length ? '审核工资资料' : '查看资料审核', original ? { releaseId: original.id } : {}) });
     }
     if (roster && (full || canAttendance)) {
       const attendance = await this.prisma.payrollAttendanceSnapshot.findFirst({ where: { subjectId, domain, month }, orderBy: { version: 'desc' } });
@@ -223,12 +231,13 @@ export class PayrollMonthlyService {
         handler: handler?.name ?? (approved ? null : '工资经办人'), to: batch ? link(`/payroll/batches/${batch.id}`, '查看工资流程') : null });
     }
     const finalCapability = has('payroll_export') || has('payroll_settle');
-    const approvedResults = !full && finalCapability ? visibleBatches.filter(row => row.purpose === (domain === 'formal' ? 'formal' : 'validation')
-      && row.versions[0]?.status === 'approved' && ['approved', 'closed'].includes(row.status)) : [];
-    const resultBatch = full ? batch : approvedResults.find(row => row.status === 'approved') ?? approvedResults[0];
-    if (full && purpose === 'formal' || !full && finalCapability && resultBatch) {
+    const approvedResults = visibleBatches.filter(row => row.purpose === (domain === 'formal' ? 'formal' : 'validation')
+      && row.versions[0]?.status === 'approved' && ['approved', 'closed'].includes(row.status));
+    const resultBatch = approvedResults.find(row => row.status === 'approved') ?? approvedResults[0];
+    if (full && purpose === 'formal' || (full || finalCapability) && resultBatch) {
       const approved = resultBatch?.versions[0]?.status === 'approved' && ['approved', 'closed'].includes(resultBatch.status);
       const closed = approved && resultBatch?.status === 'closed';
+      if (approved && !closed && finalCapability) mineSteps.add('results');
       add({ key: 'results', label: '工资结果与实发', status: closed ? 'complete' : approved ? 'pending' : 'waiting', count: null,
         detail: closed ? '本批已办结，保留实际办理记录' : approved ? '审批后由有权人员下载结果或登记实际发放' : '全部审批通过前不可导出或登记实发',
         handler: approved && (has('payroll_export') || has('payroll_settle')) ? scope.actor.name : approved ? '已授权结果办理人' : null,

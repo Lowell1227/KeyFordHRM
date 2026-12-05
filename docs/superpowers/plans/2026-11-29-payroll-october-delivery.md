@@ -12,6 +12,33 @@
 
 ## 项目经理接手检查点（2026-11-29）
 
+### 2026-12-05 薪酬专项 C：月度状态投影修补（独立实现，待专项集成）
+
+- 独立工作树 `C:/Users/lwei/.codex/worktrees/payroll-monthly-state-20261205/HRM`，分支 `codex/payroll-monthly-state-20261205`；base/main/origin/main及本轮实时远端核对均为 `1e119953`。父任务卡为 `2026-12-05-handoff-correctness.md`，仅引用分工，不改父树的A/B/D内容。正式 `6e176f8d/0.9.3`为交办基线，本专项未连接生产复核。
+- 模块档，只修 `payroll-monthly.service.ts`、专属测试和本任务卡，不改授权、算薪、审批、首月门禁、迁移或工资数据。薪酬不进入本轮通用五项发布；10月名单 → 考勤封账 → 逐人实付对账的优先顺序不变。
+- C1：无批次、税前阻断或部分批次无实际发放日时，已提交扣缴不得漏成“资料主管审核完成”。日期未核定显示扣缴待审/待核对及未知本月数量，保持当前主管与原单入口；已核定日期只计对应日期的真实待审资料，主体/域/主管关系过滤不变。
+- C2：核算进度保留最新草稿，结果单独选择有效已批准批次；组合 `payroll_view + payroll_settle` 与仅 `payroll_settle` 都能定位同一可办实发原批次，不混入对账、作废或最新版本未批准批次，不向摘要输出金额。
+- 实现：未知发放日（包括只有部分批次有日期）时只读同主体/域、按现有主管关系过滤的已提交扣缴元数据；状态为待审/等待原主管或待核实，本月数量为未知，不按例行次月日期推断。日期齐全后精确限定实际发放日；唯一待办带 `releaseId` 直达原资料审核。核算仍选原最新草稿，结果独立从最新版本已批准的有效正式批次选择，优先未办结；有导出/实发能力的当前可办结果不被新草稿缺项遮住。摘要无金额，DTO/Web无需变动。
+- 源码自查：保留 `payrollParameterReviewerWhere` 的在职、原直属主管、有效经办授权和禁止自审条件；保留主体/域、最新版本、批准状态、用途及读取结束时撤权复查。原结果页、审批、导出及实发API的既有门禁未变。本轮只有自查，不冒称独立评审。
+- RED：新增反例在旧服务得到9失败/34通过，明确复现扣缴 `complete/0`、缺原单链接及组合能力被草稿遮挡；另补“未知日期且空待审不能报完成”反例，旧服务1失败。首轮测试配置有ts-jest旧选项弃用警告，改为仅本次内联编译配置后消除，未改仓库tsconfig或依赖。
+- GREEN：最终4套86项通过（本服务45项、月度控制器边界、月度名单、资料审核服务），无失败或跳过；`git diff --check`通过。服务/名单/审核为虚构Prisma测试替身；控制器为进程内Nest/supertest边界，不是实际数据库、完整认证或浏览器验收。只读使用父树现有CLI/NODE_PATH，`isolatedModules`转译，未执行类型/生产构建或Prisma生成。
+- 当前步骤：实现、定向验证及自查完成，代码/测试/本节同一独立本地提交交接（哈希见交接回执或本节所属提交）。下一责任人：薪酬专项集成负责人；不得纳入通用五项发布。
+- 验证边界：只跑小型定向API单测；通过父树CLI与只读NODE_PATH加载既有依赖，禁止安装/生成/改共享node_modules，不跑全量API、build、浏览器或服务。后续专项集成仍须补API构建及真实隔离后端PC/手机、权限/原单回归；本轮不merge/push/deploy，不启用生产或钉钉。
+- 专项预览门槛：基于届时已发主线独立集成；在统一协调的真实隔离后端、虚构主体中验证 `2026-10` 未知日期/已有日期/税前阻断、主管原单与月份保留；同月新草稿+旧批准未结清批次，以仅实发、查看+实发、仅查看、无关复核及跨主体账号PC/手机对照，摘要无金额。原 `/payroll/monthly` 是接入路径，本次未启动或切换预览，不把历史5174入口当本补丁预览。
+- 正式门槛：专项技术验收、独立审查及固定发布目标后，重新核对main/运行API与Web/迁移基线、适用发布授权、备份及回退，仅更新受影响API并做授权原单只读冒烟；不靠本专项开启正式薪酬、补真实资料或代办发薪。10月真实资料/考勤/财务对账及业务签收仍按原依赖办理。
+- 状态：已实现并完成定向技术验证；本地独立提交；未合main、未推送、未上线、未业务验收。本节仅追加已上线功能的修补，不重建下方已交付能力；历史结果不冒充本次验证。
+
+专项复现命令（在本专项根目录运行；仅进程环境、无依赖安装/生成）：
+
+```powershell
+$deps = 'C:/Users/lwei/.codex/worktrees/performance-response-fix-20261126/HRM/api/node_modules'
+$root = (Get-Location).Path.Replace('\','/')
+$env:NODE_PATH = $deps
+$env:NODE_OPTIONS = '--max-old-space-size=512'
+$config = @{ rootDir = "$root/api/src"; testEnvironment = 'node'; moduleFileExtensions = @('js','json','ts'); moduleDirectories = @('node_modules',$deps); moduleNameMapper = @{ '^@/(.*)$' = '<rootDir>/$1' }; transform = @{ '^.+\.(t|j)s$' = @("$deps/ts-jest", @{ tsconfig = @{ module = 'commonjs'; target = 'ES2021'; experimentalDecorators = $true; emitDecoratorMetadata = $true; esModuleInterop = $true; isolatedModules = $true }; diagnostics = $false }) } } | ConvertTo-Json -Depth 10 -Compress
+node "$deps/jest/bin/jest.js" --config $config --runInBand --no-cache --runTestsByPath "$root/api/src/payroll/payroll-monthly.service.spec.ts" "$root/api/src/payroll/payroll-monthly.controller.spec.ts" "$root/api/src/payroll/payroll-monthly-roster.spec.ts" "$root/api/src/payroll/payroll-parameter-releases.service.spec.ts"
+```
+
 ### 2026-11-30 发布授权与进行中检查
 
 - **最终状态**：`c9a6a008`已合main/推送，API/Web在北京时间15:40:15均完成切换；34项正式HTTP和三类原角色PC/手机6组只读通过，无业务/权限/配置写入。最终镜像真实PG双连接验证重算后的旧签收拒绝，历史保留。详见[发布回执](../../acceptance/2026-11-30-payroll-october-release.md)。
