@@ -39,6 +39,35 @@ $config = @{ rootDir = "$root/api/src"; testEnvironment = 'node'; moduleFileExte
 node "$deps/jest/bin/jest.js" --config $config --runInBand --no-cache --runTestsByPath "$root/api/src/payroll/payroll-monthly.service.spec.ts" "$root/api/src/payroll/payroll-monthly.controller.spec.ts" "$root/api/src/payroll/payroll-monthly-roster.spec.ts" "$root/api/src/payroll/payroll-parameter-releases.service.spec.ts"
 ```
 
+#### C专项真实PG及PC/手机验收准备（未执行环境验收）
+
+- 产品补丁保持独立 `da185ca6`。本次只新增测试helper、护栏测试、专用Playwright配置/用例及本节，单独本地提交；当前本地main/origin/main已为通用 `a98fe03d`，未合入本专项，不改父树、runtime或主线，未核生产切换。
+- Helper：`scripts/fixtures/payroll-monthly-handoff.cjs`，导出 `seedPayrollMonthlyHandoff({ prisma, databaseUrl, fixture })`。`prisma`可传父现有客户端；不传时只用显式 `databaseUrl` 构造客户端并在结束释放。URL只接受loopback PostgreSQL及带独立handoff名称段的库（如 `hrm_handoff_20261205`），禁止host/service/dbname覆盖；事务中再核 `current_database()` 与显式URL一致。无环境/.env/私有文件发现或真实配置复制，不改运行开关、账号、首月签收或工资规则。错误只报阶段/门禁代码，不回显连接串。
+- 父传 `fixture.fictional=true`、`fixture.actors.{editor,reviewer,manager,employee,stranger}`；每项为显式UUID或 `{id,token}`（helper只读id）。五人须唯一、在职、非纯评审、无归档/删除/钉钉绑定；editor现有 `directManagerId` 必须等于manager，否则写入前拒绝，不替父修改共享身份。传入客户端的连接由父可信创建，helper仍核验实际库名；URL和客户端均不可来自生产配置。
+- 最小seed仅新增三个虚构主体：undated有经办授权及1份提交给原直属主管的扣缴，无工资批次；results有editor的 `payroll_view + payroll_settle` 和reviewer的仅 `payroll_settle`、旧formal approved元数据/两条虚构历史决策、同月reconciliation calculated及更新formal draft；foreign无任何授权。所有日期/零输入/系数均仅作虚构显示，未调用工资计算或导出。每次显式seed创建独立新主体；父只调用一次并保留返回receipt，测试本身不seed/清理。
+- **证据限定**：approved是直接构造的合成已批元数据，未结算、无工资行/实发/税务累计，也无首月签收；不是正式税后快照，不证明可付款、真实审批或首月完整闭环。2026-10的formal类型仅存在虚构技术夹具，用于结果选择与可读边界，不改变真实10月仅对账的业务规则。
+- UI：`web/e2e/preview/payroll-monthly-handoff.spec.ts`及`web/playwright.payroll-monthly-handoff.config.ts`。父只通过 `HRM_HANDOFF_FIXTURE` 传内存对象JSON，不传文件路径。结构为 `{ fictional:true, webURL, apiURL, actors:{editor:{id,token},reviewer:{id,token},manager:{id,token},employee:{id,token},stranger:{id,token}}, payrollMonthly: receipt }`，webURL/apiURL是显式loopback HTTP origin；不得放数据库连接串。配置不加载dotenv、不设globalSetup/webServer，不启环境。
+- 四组用例 × PC1440/手机390，共8项待父运行：manager真实身份回读、未知payDate扣缴待审/未知数量及releaseId原单与月份；组合/窄实发均从看板进入同一旧批准原批且草稿核算进度独立，月度摘要无金额；跨主体及陌生人403，窄实发不可读draft/reconciliation。全程真实GET，不伪造响应，浏览器拦截非loopback及非GET；不点击审核、下载、封账或付款。trace/video关闭，截图只含虚构页面。
+- 本次只做Node护栏4项及helper语法检查、两个TS文件内存转译语法检查，均通过；没有连接PG、启动服务器、运行Playwright、安装/生成依赖或构建。真实PG种子/HTTP/8项页面结果仍待父收证，不能据准备完成声称预览或验收通过。
+
+父现有受控runner中调用（以下变量均由父显式传入，不读任何私有文件或自动取环境配置）：
+
+```javascript
+const { seedPayrollMonthlyHandoff } = require('C:/Users/lwei/.codex/worktrees/payroll-monthly-state-20261205/HRM/scripts/fixtures/payroll-monthly-handoff.cjs');
+const receipt = await seedPayrollMonthlyHandoff({ prisma: parentPrisma, databaseUrl: explicitHandoffDatabaseUrl, fixture: handoffFixture });
+// Merge into the private in-memory UI object; never print tokens or databaseUrl.
+const uiFixture = { fictional: true, webURL: explicitWebOrigin, apiURL: explicitApiOrigin, actors: explicitActorsWithTokens, payrollMonthly: receipt };
+```
+
+父把该 `uiFixture` 序列化注入子进程的 `HRM_HANDOFF_FIXTURE` 后运行，复用父已有Web依赖，不从本树启动环境：
+
+```powershell
+$parent = 'C:/Users/lwei/.codex/worktrees/performance-response-fix-20261126/HRM'
+$own = 'C:/Users/lwei/.codex/worktrees/payroll-monthly-state-20261205/HRM'
+$env:NODE_PATH = "$parent/web/node_modules"
+node "$parent/web/node_modules/@playwright/test/cli.js" test --config "$own/web/playwright.payroll-monthly-handoff.config.ts"
+```
+
 ### 2026-11-30 发布授权与进行中检查
 
 - **最终状态**：`c9a6a008`已合main/推送，API/Web在北京时间15:40:15均完成切换；34项正式HTTP和三类原角色PC/手机6组只读通过，无业务/权限/配置写入。最终镜像真实PG双连接验证重算后的旧签收拒绝，历史保留。详见[发布回执](../../acceptance/2026-11-30-payroll-october-release.md)。
