@@ -11,7 +11,12 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 function load(file, dependencies = {}) {
   const m = new Module(file, module); m.paths = Module._nodeModulePaths(path.dirname(file));
   const original = m.require.bind(m);
-  m.require = name => name in dependencies ? dependencies[name] : original(name);
+  m.require = name => {
+    if (name === 'element-plus') return dependencies[name] ?? { ElMessageBox: { confirm: async () => {} } };
+    if (name === '@element-plus/icons-vue') return { Refresh: {}, Search: {} };
+    if (name === 'vue-router' && name in dependencies) return { onBeforeRouteLeave() {}, onBeforeRouteUpdate() {}, ...dependencies[name] };
+    return name in dependencies ? dependencies[name] : original(name);
+  };
   assert.ok(fs.existsSync(file), 'the configuration editor must exist');
   const source = fs.readFileSync(file, 'utf8');
   const code = file.endsWith('.vue') ? compileScript(parse(source).descriptor, { id: file }).content : source;
@@ -19,12 +24,14 @@ function load(file, dependencies = {}) {
   return m.exports;
 }
 function mount(t, file, dependencies, props = {}) {
+  const oldWindow = global.window;
+  if (!global.window) global.window = { addEventListener() {}, removeEventListener() {} };
   const component = load(path.join(root, file), dependencies).default;
   const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
     insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
   let state;
   const app = renderer.createApp({ setup() { state = component.setup(props, { expose() {} }); return () => null; } });
-  app.mount({}); t.after(() => app.unmount()); return state;
+  app.mount({}); t.after(() => { app.unmount(); global.window = oldWindow; }); return state;
 }
 const saved = (overrides = {}) => ({ id: 'recruitment-mail', title: '招聘邮箱', description: '只读指定文件夹',
   revision: 4, appliedRevision: 3, source: 'database', encryptionReady: true,
@@ -50,6 +57,7 @@ async function editor(t, options = {}) {
     '@/api/system-configuration.api': { systemConfigurationApi: api },
     './RecruitmentMailboxesPanel.vue': {},
     './MailboxAutomationPanel.vue': {},
+    './ConfigurationHistoryPanel.vue': {},
   });
   await flush(); return { state, writes, tests, applications, route };
 }
@@ -90,7 +98,7 @@ test('default overview includes a fully verified DeepSeek rather than hiding it 
   assert.equal(state.filter.value, 'all');
   assert.ok(state.display.value.flatMap(g => g.rows).some(row => row.id === 'ai-progress-deepseek'));
   state.filter.value = 'pending';
-  assert.deepEqual(state.display.value.flatMap(g => g.rows).map(row => row.id), ['recruitment-mail']);
+  assert.deepEqual(state.display.value.flatMap(g => g.rows).map(row => row.id), []);
 });
 
 test('saved secrets start empty and blank secrets are omitted while explicit false is saved', async t => {

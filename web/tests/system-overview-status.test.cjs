@@ -222,37 +222,18 @@ for (const outcome of ['resolve', 'reject']) {
   });
 }
 
-test('capability copy separates implementation, runtime, personnel and paused recruitment scope', async t => {
+test('overview removes stale static capabilities and duplicate overview title', async t => {
   const view = mount(t, async () => enabled);
   await flush();
-  function row(name) {
-    const result = view.rows().find(item => textContent(item.children[0]) === name);
-    assert.ok(result, `missing capability: ${name}`);
-    return textContent(result);
-  }
-  assert.match(row('人事基础资料'), /部分可用/);
-  assert.match(row('站内通知'), /已实现/);
-  assert.match(row('钉钉工作通知'), /已实现.*已启用/);
-  assert.match(row('钉钉待办'), /未接入/);
-  const calendar = row('钉钉面试日程');
-  assert.match(calendar, /已实现/);
-  assert.match(calendar, /配置/);
-  assert.match(calendar, /运行状态未提供/);
-  assert.doesNotMatch(calendar, /已启用|未启用|已关闭|已禁用/);
-  const recruitment = row('人才库与招聘流转');
-  assert.match(recruitment, /可用/);
-  assert.match(recruitment, /面试.*录用确认.*入职衔接/);
-  assert.doesNotMatch(recruitment, /日程未启用/);
-  assert.match(row('招聘编制、职位发布与 Offer'), /已暂缓.*编制.*职位发布.*Offer.*薪资审批/);
-  assert.doesNotMatch(view.text(), /钉钉待办与消息|全局字典与基础配置/);
+  assert.equal(view.rows().length, 0);
+  assert.doesNotMatch(view.text(), /能力清单|待建设|部分可用|隔离预览|系统概览/);
+  assert.match(view.text(), /钉钉工作通知/);
+  assert.ok(fs.readFileSync(filename, 'utf8').includes('<ConfigurationStatusPanel'));
 });
 
-test('payroll capability distinguishes implemented preview from unopened formal operations', async t => {
-  const view = mount(t, async () => disabled);
+test('configuration switches do not claim actual platform or payroll business acceptance', async t => {
+  const view = mount(t, async () => enabled);
   await flush();
-  const salary = view.rows().find(item => textContent(item.children[0]) === '薪酬核算与独立权限');
-  assert.ok(salary, 'the implemented payroll domain must not be described as paused HR role planning');
-  assert.match(textContent(salary), /隔离预览/);
-  assert.match(textContent(salary), /正式.*未启用/);
-  assert.match(textContent(salary), /主体.*独立授权/);
+  assert.doesNotMatch(view.text(), /平台可用且|已接通|业务已验收|正式算薪未启用/);
+  assert.match(view.text(), /不代表.*发送/);
 });

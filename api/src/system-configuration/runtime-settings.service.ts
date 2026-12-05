@@ -76,6 +76,10 @@ export class RuntimeSettingsService implements OnModuleInit {
   hasApplied(id: string) {
     return this.applied.has(definition(id).id);
   }
+  appliedRevision(id: string): number {
+    const snapshot = this.applied.get(definition(id).id);
+    return snapshot?.values && Number.isSafeInteger(snapshot.revision) ? snapshot.revision : 0;
+  }
   mailboxConfigurations(): Array<{
     id: string;
     values: ConfigurationValues | null;

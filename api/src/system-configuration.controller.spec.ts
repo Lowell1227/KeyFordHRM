@@ -31,7 +31,7 @@ it('restricts configuration metadata to system administrators', () => {
 it('reports field presence independently of verification and switches and omits all credential values', async () => {
   const result = await setup({
     DINGTALK_APP_KEY: 'fictional-app-key', DINGTALK_APP_SECRET: 'fictional-secret',
-    RECRUITMENT_MAIL_CONFIG_FILE: '/private/fictional-location', AI_RESUME_PARSING_ENABLED: 'false',
+    RECRUITMENT_MAIL_CONFIG_FILE: '/private/fictional-location', RECRUITMENT_MAIL_ENABLED: 'false', AI_RESUME_PARSING_ENABLED: 'false',
   }).getStatus();
   const row = (id: string) => result.find(item => item.id === id);
   expect(row('ai-resume')).toMatchObject({ verification: 'passed', enabled: false, fields: expect.arrayContaining([
@@ -61,4 +61,20 @@ it('reports login entry state from the effective public login configuration with
   const result = await controller.getStatus({ id: 'fictional' } as never);
   expect(result.find(item => item.id === 'dingtalk-login')?.enabled).toBe(true);
   expect(JSON.stringify(result)).not.toContain('private-test');
+});
+
+it('does not claim a failing runtime getter is an off switch', async () => {
+  const controller = setup();
+  Object.assign(controller, { config: { get(key: string) { if (key === 'DINGTALK_INTERVIEW_CALENDAR_ENABLED') throw Error('private-read-error'); return ''; } } });
+  const result = await controller.getStatus();
+  expect(result.find(row => row.id === 'dingtalk-calendar')?.enabled).toBeNull();
+  expect(JSON.stringify(result)).not.toContain('private-read-error');
+});
+
+it('separates payroll preparation and formal entry without masking either switch', async () => {
+  const result = await setup({ PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'false' }).getStatus();
+  expect(result.find(row => row.id === 'payroll-access')).toMatchObject({ enabled: true, flags: [
+    { key: 'PAYROLL_ENABLED', label: '薪酬准备功能', enabled: true },
+    { key: 'PAYROLL_FORMAL_ENABLED', label: '正式薪酬入口', enabled: false },
+  ] });
 });

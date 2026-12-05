@@ -46,6 +46,18 @@ type StoredConfiguration = {
   testKind: TestKind;
   dependency: string | null;
 };
+export type ConfigurationRuntimeView = {
+  source: "database" | "deployment" | "none";
+  revision: number;
+  enabled: boolean | null;
+  flags: Array<{ key: string; label: string; enabled: boolean | null }>;
+};
+export type ConfigurationHistoryQuery = { page?: unknown; pageSize?: unknown };
+const CONFIGURATION_HISTORY_ACTIONS = [
+  "configuration_saved",
+  "configuration_tested",
+  "configuration_applied",
+];
 export type SystemConfigurationView = {
   id: string;
   title: string;
@@ -53,6 +65,7 @@ export type SystemConfigurationView = {
   revision: number;
   appliedRevision: number;
   source: "deployment" | "database" | "none";
+  runtime: ConfigurationRuntimeView;
   encryptionReady: boolean;
   fields: Array<
     FieldDefinition & { value?: string | boolean; configured: boolean }
@@ -90,6 +103,71 @@ export class SystemConfigurationsService {
       });
       return this.view(id, def, row ? this.stored(row.value) : null);
     });
+  }
+
+  async history(id: string, query: ConfigurationHistoryQuery, actorId: string) {
+    const def = definition(id);
+    if (
+      !query ||
+      Object.keys(query).some((key) => !["page", "pageSize"].includes(key))
+    )
+      throw new BadRequestException("历史分页参数不正确");
+    const page = this.historyPage(query.page, 1, 10_000);
+    const pageSize = this.historyPage(query.pageSize, 20, 100);
+    return this.safe(() =>
+      this.prisma.$transaction(async (tx) => {
+        await this.assertAdmin(tx, actorId);
+        const where: Prisma.AuditLogWhereInput = {
+          entityType: "system_configuration",
+          action: { in: CONFIGURATION_HISTORY_ACTIONS },
+          newValue: { path: ["id"], equals: def.id },
+        };
+        const rows = await tx.auditLog.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+          select: {
+            id: true,
+            action: true,
+            createdAt: true,
+            newValue: true,
+            user: { select: { name: true } },
+          },
+        });
+        const total = await tx.auditLog.count({ where });
+        const allowedFields = new Map(def.fields.map((field) => [field.key, field.label]));
+        const items = rows.map((row) => {
+          const payload =
+            row.newValue && typeof row.newValue === "object" && !Array.isArray(row.newValue)
+              ? row.newValue as Record<string, Prisma.JsonValue>
+              : {};
+          const revision =
+            Number.isSafeInteger(payload.revision) && (payload.revision as number) > 0
+              ? payload.revision as number
+              : null;
+          const appliedRevision =
+            revision !== null && Number.isSafeInteger(payload.appliedRevision) &&
+            (payload.appliedRevision as number) >= 0 && (payload.appliedRevision as number) <= revision
+              ? payload.appliedRevision as number
+              : null;
+          return {
+            id: row.id,
+            action: row.action,
+            createdAt: row.createdAt,
+            actorName: row.user?.name || "未记录",
+            revision,
+            appliedRevision,
+            fields: Array.isArray(payload.fields)
+              ? [...new Set(payload.fields.filter(
+                  (key): key is string => typeof key === "string" && allowedFields.has(key),
+                ).map(key => allowedFields.get(key)!))]
+              : [],
+          };
+        });
+        return { items, total, page, pageSize };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }),
+    );
   }
 
   async mailboxes(actorId: string): Promise<SystemConfigurationView[]> {
@@ -156,6 +234,7 @@ export class SystemConfigurationsService {
           verificationMessage: "配置不可读取，请检查加密主密钥",
           testKind: "none",
           fields: [],
+          runtime: this.runtimeView(def, row?.value),
         };
       }
     });
@@ -451,6 +530,7 @@ export class SystemConfigurationsService {
             )
           ? "deployment"
           : "none",
+      runtime: this.runtimeView(def, stored),
       encryptionReady: !!configurationMasterKey(this.config),
       fields: def.fields.map((field) => ({
         ...field,
@@ -501,6 +581,7 @@ export class SystemConfigurationsService {
         ? stored.appliedRevision
         : 0,
       source: "database",
+      runtime: this.runtimeView(def, value),
       encryptionReady: !!configurationMasterKey(this.config),
       fields: [],
       verification: "unknown",
@@ -510,6 +591,68 @@ export class SystemConfigurationsService {
       testKind: "none",
       requiresSample: false,
     };
+  }
+  private runtimeView(
+    def: ConfigurationDefinition,
+    stored: unknown,
+  ): ConfigurationRuntimeView {
+    const flags = def.fields
+      .filter((field) => field.key === def.enabledKey || (
+        def.id === "payroll-access" &&
+        ["PAYROLL_ENABLED", "PAYROLL_FORMAL_ENABLED"].includes(field.key)
+      ))
+      .map((field) => ({ key: field.key, label: field.label, enabled: null as boolean | null }));
+    let source: ConfigurationRuntimeView["source"] = "none";
+    let revision = 0;
+    try {
+      const applied = this.runtime.hasApplied(def.id);
+      if (applied) {
+        source = "database";
+        revision = this.runtime.appliedRevision(def.id);
+      }
+      const mailbox = def.id.startsWith("recruitment-mail:")
+        ? this.runtime.mailboxConfigurations().find((item) => item.id === def.id)
+        : undefined;
+      const values = new Map<string, unknown>();
+      for (const field of def.fields) {
+        try {
+          if (mailbox && !mailbox.values) throw new Error();
+          const value = def.id.startsWith("recruitment-mail:")
+            ? field.key === "RECRUITMENT_MAIL_ENABLED" && this.runtime.get("HRM_PREVIEW") === "true"
+              ? false : mailbox?.values?.[field.key]
+            : this.runtime.get<unknown>(field.key);
+          values.set(field.key, value);
+          if (!applied && value !== undefined && value !== null && value !== "") source = "deployment";
+        } catch {
+          values.set(field.key, undefined);
+        }
+      }
+      for (const flag of flags) {
+        const value = values.get(flag.key);
+        flag.enabled = value === true || value === "true" ? true
+          : value === false || value === "false" ? false : null;
+      }
+    } catch {
+      // Runtime failures must not masquerade as a disabled switch or expose upstream errors.
+    }
+    return {
+      source,
+      revision,
+      enabled: def.enabledKey ? flags[0]?.enabled ?? null : null,
+      flags,
+    };
+  }
+  private historyPage(value: unknown, fallback: number, maximum: number) {
+    if (value === undefined) return fallback;
+    if (
+      (typeof value !== "string" && typeof value !== "number") ||
+      !/^[1-9]\d{0,4}$/.test(String(value))
+    )
+      throw new BadRequestException("历史分页参数不正确");
+    const parsed = Number(value);
+    if (!Number.isSafeInteger(parsed) || parsed > maximum)
+      throw new BadRequestException("历史分页超出允许范围");
+    return parsed;
   }
   private plannedKind(
     def: ConfigurationDefinition,

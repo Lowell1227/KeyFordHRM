@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { canAccessRoute, navigationTarget } from '@/router/navigation';
 import { configurationTargets, type ConfigurationTarget } from '@/router/configuration-targets';
 
-const props = defineProps<{ setting: ConfigurationTarget; subjectId?: string; month?: string; employeeId?: string; label?: string; instructionsOnly?: boolean }>();
+const props = defineProps<{ setting: ConfigurationTarget; subjectId?: string; month?: string; employeeId?: string; label?: string; instructionsOnly?: boolean; sameTab?: boolean }>();
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
@@ -39,7 +39,7 @@ const target = computed(() => {
 </script>
 
 <template>
-  <RouterLink class="configuration-link" :to="target.to" target="_blank" rel="noopener">
+  <RouterLink class="configuration-link" :to="target.to" :target="sameTab ? undefined : '_blank'" rel="noopener">
     {{ target.label }}
   </RouterLink>
 </template>

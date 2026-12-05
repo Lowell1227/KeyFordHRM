@@ -100,6 +100,57 @@ describe('AiConfigService', () => {
     await service.activate(provider, operator);
   }
 
+  it.each(['kimi', 'deepseek', 'qwen'] as const)('keeps an unchanged %s save completely read-only', async (provider) => {
+    await ready(provider);
+    await service.setBotEnabled(true, operator);
+    const before = JSON.stringify(storage.credentials.get(provider));
+    const auditCount = storage.audits.length;
+    const upsert = jest.spyOn(storage.db.aiProviderCredential, 'upsert');
+    const setting = jest.spyOn(storage.db.systemConfig, 'upsert');
+    fetchSpy.mockClear();
+    const result = await service.saveProvider(provider, { modelId: 'sample-model' }, operator);
+    expect(result).toMatchObject({ activeProvider: provider, botEnabled: true });
+    expect(JSON.stringify(storage.credentials.get(provider))).toBe(before);
+    expect(storage.audits).toHaveLength(auditCount);
+    expect(upsert).not.toHaveBeenCalled();
+    expect(setting).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain(key);
+  });
+
+  it('normalizes default Qwen region and absent workspace without rotating or decrypting the key for comparison', async () => {
+    await service.saveProvider('qwen', { modelId: 'sample-model', apiKey: key }, operator);
+    const decrypt = jest.spyOn(service as any, 'decrypt');
+    const before = storage.credentials.get('qwen');
+    await service.saveProvider('qwen', { modelId: 'sample-model', region: 'cn-beijing' }, operator);
+    expect(storage.credentials.get('qwen')).toBe(before);
+    expect(decrypt).not.toHaveBeenCalled();
+    storage.credentials.get('qwen').region = 'cn-beijing';
+    await service.saveProvider('qwen', { modelId: 'sample-model' }, operator);
+    expect(storage.credentials.get('qwen')).toBe(before);
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('treats legacy empty optional fields as the same effective default configuration', async () => {
+    await service.saveProvider('qwen', { modelId: 'sample-model', apiKey: key }, operator);
+    const before = storage.credentials.get('qwen');
+    before.region = '';
+    before.workspaceId = '';
+    const decrypt = jest.spyOn(service as any, 'decrypt');
+    await service.saveProvider('qwen', { modelId: 'sample-model' }, operator);
+    expect(storage.credentials.get('qwen')).toBe(before);
+    expect(decrypt).not.toHaveBeenCalled();
+  });
+
+  it('treats an explicitly supplied identical key as a real replacement', async () => {
+    await ready();
+    await service.setBotEnabled(true, operator);
+    await service.saveProvider('kimi', { modelId: 'sample-model', apiKey: key }, operator);
+    expect(storage.credentials.get('kimi')).toMatchObject({ configVersion: 2, testedVersion: null });
+    expect((await service.getPublicState()).botEnabled).toBe(false);
+    expect(storage.audits.at(-1).newValue).toMatchObject({ credentialReplaced: true });
+  });
+
   it('reads only a specified tested provider without enabling or changing the performance bot', async () => {
     await ready('kimi');
     await service.setBotEnabled(true, operator);

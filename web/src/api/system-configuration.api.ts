@@ -13,6 +13,7 @@ export type ConfigurationStatus = {
   verificationMessage?: string | null;
   configuredCount?: number;
   enabledCount?: number;
+  flags?: { key: string; label: string; enabled: boolean | null }[];
 };
 
 export type SystemConfigurationField = {
@@ -39,7 +40,23 @@ export type SystemConfigurationView = {
   verificationMessage: string | null;
   testKind: 'connection' | 'scope' | 'configuration' | 'none';
   requiresSample: boolean;
+  runtime?: {
+    source: 'deployment' | 'database' | 'none';
+    revision: number;
+    enabled: boolean | null;
+    flags: { key: string; label: string; enabled: boolean | null }[];
+  };
 };
+export type ConfigurationHistoryItem = {
+  id: string;
+  action: string;
+  createdAt: string;
+  actorName: string | null;
+  revision: number | null;
+  appliedRevision: number | null;
+  fields: string[];
+};
+export type ConfigurationHistory = { items: ConfigurationHistoryItem[]; total: number; page: number; pageSize: number };
 export type SaveSystemConfiguration = { expectedRevision: number; values: Record<string, string | boolean> };
 const path = (id: string) => `/system/configurations/${encodeURIComponent(id)}`;
 export const systemConfigurationApi = {
@@ -51,6 +68,9 @@ export const systemConfigurationApi = {
   },
   get(id: string): Promise<SystemConfigurationView> {
     return http.get(path(id), { skipErrorMessage: true }) as unknown as Promise<SystemConfigurationView>;
+  },
+  history(id: string, page = 1): Promise<ConfigurationHistory> {
+    return http.get(path(id) + '/history', { params: { page, pageSize: 20 }, skipErrorMessage: true }) as unknown as Promise<ConfigurationHistory>;
   },
   save(id: string, body: SaveSystemConfiguration): Promise<SystemConfigurationView> {
     return http.put(path(id), body, { skipErrorMessage: true }) as unknown as Promise<SystemConfigurationView>;

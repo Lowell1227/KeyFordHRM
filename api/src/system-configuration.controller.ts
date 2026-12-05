@@ -28,6 +28,7 @@ type ConfigurationStatus = {
   verificationMessage?: string;
   configuredCount?: number;
   enabledCount?: number;
+  flags?: Array<{ key: string; label: string; enabled: boolean | null }>;
 };
 
 const field = (label: string, present: boolean | null): ConfigurationField => ({
@@ -94,7 +95,10 @@ export class SystemConfigurationController {
         file, field('邮箱账号和授权', this.mailbox.status().configured ? true : file.state === 'missing' ? false : null),
       ], mailEnabled),
       deployment('payroll-attendance', [...dingFields, corp], this.flag('DINGTALK_ATTENDANCE_SYNC_ENABLED')),
-      deployment('payroll-access', [], this.flag('PAYROLL_ENABLED') && this.flag('PAYROLL_FORMAL_ENABLED')),
+      { ...deployment('payroll-access', [], this.flag('PAYROLL_ENABLED')), flags: [
+        { key: 'PAYROLL_ENABLED', label: '薪酬准备功能', enabled: this.flag('PAYROLL_ENABLED') },
+        { key: 'PAYROLL_FORMAL_ENABLED', label: '正式薪酬入口', enabled: this.flag('PAYROLL_FORMAL_ENABLED') },
+      ] },
     ];
     for (const item of result) {
       const view = editorViews.find(entry => entry.id === (item.id === 'dingtalk-login' ? 'dingtalk-app' : item.id));
@@ -121,8 +125,10 @@ export class SystemConfigurationController {
     catch { return field(label, null); }
   }
 
-  private flag(key: string): boolean {
-    try { const value = this.config.get<unknown>(key); return value === 'true' || value === true; }
-    catch { return false; }
+  private flag(key: string): boolean | null {
+    try {
+      const value = this.config.get<unknown>(key);
+      return value === 'true' || value === true ? true : value === 'false' || value === false ? false : null;
+    } catch { return null; }
   }
 }

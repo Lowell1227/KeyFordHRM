@@ -92,6 +92,13 @@ export class AiConfigService {
       const old = await tx.aiProviderCredential.findUnique({
         where: { provider },
       });
+      // Compare public configuration only; an explicit key always requests replacement.
+      if (
+        old && dto.apiKey === undefined && old.modelId === dto.modelId &&
+        (old.region || (provider === 'qwen' ? 'cn-beijing' : null)) ===
+          (dto.region ?? (provider === 'qwen' ? 'cn-beijing' : null)) &&
+        (old.workspaceId || null) === (dto.workspaceId ?? null)
+      ) return;
       if (!dto.apiKey && !old) throw new BadRequestException('请填写服务商 API Key');
       const encryptedKey = dto.apiKey ? this.encrypt(provider, dto.apiKey) : old!.encryptedKey;
       if (!dto.apiKey) this.decrypt(old!);

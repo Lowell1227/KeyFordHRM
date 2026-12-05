@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
 } from "@nestjs/common";
 import { SysRole } from "@prisma/client";
 import { Roles } from "@/common/decorators/roles.decorator";
@@ -13,6 +14,7 @@ import { Public } from "@/common/decorators/public.decorator";
 import { CurrentUser } from "@/common/decorators/current-user.decorator";
 import {
   SaveConfiguration,
+  ConfigurationHistoryQuery,
   SystemConfigurationsService,
   VerifyConfiguration,
 } from "./system-configurations.service";
@@ -21,6 +23,15 @@ import {
 @Roles(SysRole.system_admin)
 export class SystemConfigurationsController {
   constructor(private readonly service: SystemConfigurationsService) {}
+  @Get(":id/history")
+  @Header("Cache-Control", "no-store, private")
+  history(
+    @Param("id") id: string,
+    @Query() query: ConfigurationHistoryQuery,
+    @CurrentUser("id") actorId: string,
+  ) {
+    return this.service.history(id, query, actorId);
+  }
   @Get(":id")
   @Header("Cache-Control", "no-store, private")
   get(@Param("id") id: string, @CurrentUser("id") actorId: string) {
