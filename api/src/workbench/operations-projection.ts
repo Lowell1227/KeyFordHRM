@@ -5,19 +5,34 @@ export interface OperationRows { visible: boolean; actionable: OperationItem[]; 
 
 export const operationPath = (path: string, query: Record<string, string>) => `${path}?${new URLSearchParams(query)}`;
 
-// Original paginated readers may need filtering; never use the first sample as a total.
-export async function allOperationPages<T>(read: (page: number, pageSize: number) => Promise<Pick<Paginated<T>, 'items' | 'total'>>): Promise<T[]> {
-  const rows: T[] = [];
-  let total: number | undefined;
-  for (let page = 1; ; page++) {
-    const result = await read(page, 100);
-    if (!Number.isSafeInteger(result.total) || result.total < 0 || total !== undefined && result.total !== total) {
-      throw new Error('Pending list changed; retry');
+class PendingListChanged extends Error {}
+
+// Retry one complete traversal on drift; never turn duplicated page boundaries into a smaller total.
+export async function allOperationPages<T extends { id: string }>(read: (page: number, pageSize: number) => Promise<Pick<Paginated<T>, 'items' | 'total'>>): Promise<T[]> {
+  for (let attempt = 0; ; attempt++) {
+    const rows: T[] = [];
+    const ids = new Set<string>();
+    let total: number | undefined;
+    try {
+      for (let page = 1; ; page++) {
+        const result = await read(page, 100);
+        if (!Number.isSafeInteger(result.total) || result.total < 0
+          || total !== undefined && result.total !== total || result.items.length > 100) {
+          throw new PendingListChanged('Pending list changed; retry');
+        }
+        total = result.total;
+        for (const item of result.items) {
+          if (!item.id || ids.has(item.id)) throw new PendingListChanged('Pending list contains duplicate records');
+          ids.add(item.id);
+          rows.push(item);
+        }
+        if (rows.length > total) throw new PendingListChanged('Pending list exceeds total');
+        if (rows.length === total) return rows;
+        if (!result.items.length) throw new PendingListChanged('Pending list is incomplete');
+      }
+    } catch (error) {
+      if (!(error instanceof PendingListChanged) || attempt >= 1) throw error;
     }
-    total = result.total;
-    rows.push(...result.items);
-    if (rows.length >= total) return rows;
-    if (!result.items.length) throw new Error('Incomplete pending list');
   }
 }
 

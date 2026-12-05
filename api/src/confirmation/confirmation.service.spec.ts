@@ -110,6 +110,16 @@ describe('employee confirmation draft', () => {
     prisma.$transaction.mockImplementation(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
   });
 
+  it('reads list totals and rows from one snapshot with an unambiguous page order', async () => {
+    prisma.confirmationApplication.count.mockResolvedValue(0);
+    prisma.confirmationApplication.findMany.mockResolvedValue([]);
+    await service.findMine({ skip: 0, take: 100, page: 1, pageSize: 100 } as never, viewer);
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'RepeatableRead' });
+    expect(prisma.confirmationApplication.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: 0, take: 100,
+    }));
+  });
+
   it('lets the probation employee create only their own draft and freezes the roster manager', async () => {
     await service.create({ summary: '完成目标与改进计划' } as never, viewer);
 

@@ -10,6 +10,7 @@ import PeriodReviewIndicatorContext from './PeriodReviewIndicatorContext.vue';
 import PeriodReviewProgressReference from './PeriodReviewProgressReference.vue';
 import PeriodReviewToolbar from './PeriodReviewToolbar.vue';
 import PeriodReviewAttachments from './PeriodReviewAttachments.vue';
+import { usePeriodReviewLeaveGuard } from './use-period-review-leave-guard';
 
 interface ManagerFormItem {
   indicatorVersionItemId: string;
@@ -27,6 +28,7 @@ const error = ref('');
 const saving = ref(false);
 const submitting = ref(false);
 const returning = ref(false);
+const formDisabled = computed(() => writeBlocked.value || submitting.value || returning.value);
 const draftVersion = ref(0);
 const selectedIndex = ref(0);
 const formItems = reactive<ManagerFormItem[]>([]);
@@ -34,6 +36,8 @@ const validationErrors = reactive<Record<string, string>>({});
 const managerGrade = ref<PerfGrade | null>(null);
 const managerGradeError = ref('');
 const gradeOptions: PerfGrade[] = ['A', 'B', 'C', 'D'];
+const formSnapshot = () => JSON.stringify({ managerGrade: managerGrade.value, indicators: formItems });
+const { markSaved } = usePeriodReviewLeaveGuard(formSnapshot, () => saving.value || submitting.value || returning.value);
 let reviewLoadSequence = 0;
 const lastAction = ref<{ taskId: string; periodId: string; label: string; action: 'returned' | 'submitted' }>();
 
@@ -107,6 +111,7 @@ function replaceForm(next: PeriodReviewDetail) {
     managerComment: item.managerComment ?? '',
   })));
   for (const key of Object.keys(validationErrors)) delete validationErrors[key];
+  markSaved();
 }
 
 async function loadReview() {
@@ -127,6 +132,8 @@ async function loadReview() {
     loading.value = false;
     replaceForm(next);
   } catch (loadError) {
+    if (!context.isCurrent() || sequence !== reviewLoadSequence) return;
+    await writeGuard.handleFailure(loadError, context);
     if (!context.isCurrent() || sequence !== reviewLoadSequence) return;
     const candidate = loadError as { message?: string; response?: { data?: { message?: string } } };
     error.value = candidate.response?.data?.message || candidate.message || '直属上级评分加载失败';
@@ -185,6 +192,7 @@ function validate(): boolean {
 async function saveDraft() {
   if (!canEdit.value || writeBlocked.value || saving.value || returning.value || submitting.value) return;
   const context = writeGuard.capture();
+  const savedSnapshot = formSnapshot();
   saving.value = true;
   try {
     const result = await periodReviewsApi.saveManagerDraft(props.periodId, {
@@ -194,6 +202,7 @@ async function saveDraft() {
     });
     if (!context.isCurrent()) return;
     draftVersion.value = result.draftVersion;
+    markSaved(savedSnapshot);
     ElMessage.success('直属上级评分草稿已保存');
   } catch (error) {
     if (!(await writeGuard.handleFailure(error, context)) && context.isCurrent()) ElMessage.error('评分草稿尚未保存，当前页面输入仍保留');
@@ -244,6 +253,7 @@ async function submitReview() {
   const action = { taskId: current.period.taskId, periodId: current.period.id, label: periodLabel(current.period), action: 'submitted' as const };
   const selectedGrade = managerGrade.value;
   if (!selectedGrade) return;
+  const submittedSnapshot = formSnapshot();
   submitting.value = true;
   try {
     const result = await periodReviewsApi.submitManagerReview(action.periodId, {
@@ -264,6 +274,7 @@ async function submitReview() {
       detail.value.permissions.canEditManager = false;
       detail.value.context.statusLabel = '评分已完成';
     }
+    markSaved(submittedSnapshot);
     emit('submitted');
   } catch (error) {
     if (!(await writeGuard.handleFailure(error, context)) && context.isCurrent()) ElMessage.error('评分尚未提交，当前页面输入仍保留');
@@ -289,7 +300,7 @@ watch(() => [props.periodId, props.taskId], () => {
     <template v-else-if="detail">
       <el-alert v-if="writeNotice" data-testid="manager-period-write-notice" :title="writeNotice" type="warning" :closable="false" show-icon />
       <a v-if="writeEnded" data-testid="manager-period-saved-records" :href="`/tasks/${detail.period.taskId}?stage=self-eval&periodId=${periodId}`" target="_blank" rel="noopener noreferrer">另页查看已保存记录</a>
-      <fieldset class="manager-review__preserved-form" data-testid="manager-period-preserved-form" :disabled="writeBlocked" @click.capture="preventBlockedInteraction" @keydown.capture="preventBlockedInteraction">
+      <fieldset class="manager-review__preserved-form" data-testid="manager-period-preserved-form" :disabled="formDisabled" @click.capture="preventBlockedInteraction" @keydown.capture="preventBlockedInteraction">
       <p v-if="actionNotice" class="manager-review__notice" role="status" data-testid="manager-period-action-notice">{{ actionNotice }}</p>
       <PeriodReviewToolbar
         :title="periodTitle"

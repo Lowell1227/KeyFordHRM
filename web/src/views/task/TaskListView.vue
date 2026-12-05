@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, onMounted, onBeforeUnmount, watch } from 'vue';
-import { useRoute, useRouter, onBeforeRouteUpdate, onBeforeRouteLeave } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { DocumentChecked, RefreshLeft, Search, UserFilled } from '@element-plus/icons-vue';
 import GoalPlanList from './components/GoalPlanList.vue';
@@ -1013,10 +1013,6 @@ function invalidateWorkspaceInitialization() {
   teamDetailRequestSerial++;
   teamStageSummaryRequestSerial++;
 }
-onBeforeRouteUpdate((to, from) => {
-  if (to.query.goalView !== from.query.goalView) invalidateWorkspaceInitialization();
-});
-onBeforeRouteLeave(invalidateWorkspaceInitialization);
 onBeforeUnmount(invalidateWorkspaceInitialization);
 
 async function initializeWorkspace() {

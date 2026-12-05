@@ -537,9 +537,9 @@ export class ConfirmationService {
       ],
     };
 
-    const [total, items] = await Promise.all([
-      this.prisma.confirmationApplication.count({ where }),
-      this.prisma.confirmationApplication.findMany({
+    const [total, items] = await this.prisma.$transaction(async (tx) => Promise.all([
+      tx.confirmationApplication.count({ where }),
+      tx.confirmationApplication.findMany({
         where,
         include: {
           employee: { select: { id: true, name: true } },
@@ -547,11 +547,11 @@ export class ConfirmationService {
           hr: { select: { id: true, name: true } },
           companyApprover: { select: { id: true, name: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         skip: dto.skip,
         take: dto.take,
       }),
-    ]);
+    ]), { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
 
     return paginated(
       await Promise.all(items.map(async (item) => {

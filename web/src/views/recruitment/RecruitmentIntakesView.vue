@@ -227,6 +227,10 @@ async function start(state: 'awaiting_resume' | 'pending_review') {
   if (!canEdit.value || busy.value || starting.value) return;
   if (unknown.value) { opened.value = true; return; }
   if (!await leave.prepareToLeave()) return;
+  if (route.query.intakeId) {
+    const query = { ...route.query }; delete query.intakeId;
+    if (await router.push({ query })) return;
+  }
   const token = ++selectionEpoch;
   const { postingId, demandId } = route.query;
   starting.value = true; contextError.value = ''; referenceError.value = '';
@@ -262,7 +266,15 @@ async function start(state: 'awaiting_resume' | 'pending_review') {
 }
 async function open(id: string) {
   if (unknown.value) { opened.value = true; return; }
+  if (route.query.intakeId !== id) {
+    await router.push({ query: { ...route.query, intakeId: id } });
+    return;
+  }
+  if (opened.value && current.value?.id === id) return;
   if (!await leave.prepareToLeave()) return;
+  await showIntake(id);
+}
+async function showIntake(id: string) {
   ++selectionEpoch;
   closing.value = false; awaitingId.value = ''; uploadedFileId.value = ''; await review.open(id); detailMode.value = current.value ? 'resume' : 'review';
   destination.value = current.value?.demandId || current.value?.applicationDraft?.deptId ? 'candidate_application' : 'candidate_only';
@@ -274,9 +286,18 @@ async function addNewMaterial() {
   if (opened.value && !current.value) await router.replace({ query: { ...route.query, intakeId: undefined } });
 }
 async function closeDrawer(done?: () => void) {
+  if (!opened.value) { done?.(); return; }
   if (busy.value) return;
-  if (unknown.value) { ++selectionEpoch; opened.value = false; done?.(); return; }
+  if (route.query.intakeId) {
+    const query = { ...route.query }; delete query.intakeId;
+    if (!await router.push({ query })) done?.();
+    return;
+  }
   if (await leave.prepareToLeave()) { opened.value = false; done?.(); }
+}
+function updateDrawer(value: boolean) {
+  // beforeClose owns closing; Element Plus also emits false after the old drawer leaves.
+  if (value) opened.value = true;
 }
 async function selectedFile(event: Event) {
   const input = event.target as HTMLInputElement, file = input.files?.[0]; input.value = '';
@@ -310,7 +331,7 @@ watch([canEdit, () => auth.user?.id], () => {
   page.value = 1;
   if (canEdit.value) { void refreshIntakes(); void references(); }
 }, { immediate: true });
-watch(() => route.query, () => { ++selectionEpoch; filters.recordScope=route.query.recordScope==='deleted'?'deleted':'current';filters.state = routeState(); filters.workQueue = routeWorkQueue(); filters.ownerId = typeof route.query.ownerId === 'string' ? route.query.ownerId : ''; page.value = 1; if (canEdit.value) { void loadList(); void loadContextScope(); } });
+watch([() => route.query.state, () => route.query.workQueue, () => route.query.ownerId, () => route.query.recordScope, () => route.query.demandId, () => route.query.postingId], () => { ++selectionEpoch; filters.recordScope=route.query.recordScope==='deleted'?'deleted':'current';filters.state = routeState(); filters.workQueue = routeWorkQueue(); filters.ownerId = typeof route.query.ownerId === 'string' ? route.query.ownerId : ''; page.value = 1; if (canEdit.value) { void loadList(); void loadContextScope(); } });
 watch(canEdit, allowed => { if (allowed) void loadContextScope(); }, { immediate: true });
 watch([() => route.query.action, canEdit, () => auth.user?.id], async ([action, allowed]) => {
   if (action !== 'receive' || !allowed || route.query.intakeId) return;
@@ -319,7 +340,13 @@ watch([() => route.query.action, canEdit, () => auth.user?.id], async ([action, 
   if (!failure && canEdit.value && route.query.demandId === query.demandId && route.query.postingId === query.postingId) await start('pending_review');
 }, { immediate: true });
 watch([() => route.query.intakeId, canEdit, () => auth.user?.id], ([id, allowed]) => {
-  if (allowed && typeof id === 'string' && id && current.value?.id !== id) void open(id);
+  if (!allowed) return;
+  if (typeof id === 'string' && id) {
+    if (!opened.value || current.value?.id !== id) void showIntake(id);
+  } else if (opened.value) {
+    if (unknown.value) opened.value = false;
+    else review.reset();
+  }
 }, { immediate: true });
 watch(opened, value => { if (!value) ++selectionEpoch; });
 watch([() => form.demandId, () => current.value?.id, opened, () => auth.user?.id, canEdit], () => { void hydrateDemandLabel(); });
@@ -368,7 +395,7 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
     </el-table></template>
     <template #mobile-list><div v-if="!mailReviewTab" class="intake-mobile"><el-empty v-if="!loading && !rows.length" :description="listError ? '列表读取失败' : '暂无收件'" /><MobileResultCard v-for="row in rows" :key="row.id"><template #title><span>{{ intakeListName(row).text }}</span><small v-if="intakeListName(row).identified" class="identified">识别待核对</small></template><template #status><el-tag :type="intakeListState(row).type" effect="plain">{{ intakeListState(row).label }}</el-tag></template><dl><dt>岗位 / 需求</dt><dd>{{ intakeListDemand(row).position }}<div class="row-secondary">{{ intakeListDemand(row).context }}</div></dd><dt>{{ intakeListTime(row).label }}</dt><dd>{{ intakeListTime(row).text }}</dd><dt>简历</dt><dd>{{ intakeListMaterial(row) }} · {{ intakeListParse(row) }}<div v-if="row.parseStatus === 'failed' && ['pending_review', 'needs_material'].includes(row.state) && intakeHasMaterial(row)" class="row-secondary">可重试解析或手工核对</div></dd><dt>来源</dt><dd>{{ TALENT_SOURCE_LABELS[row.sourceChannel as keyof typeof TALENT_SOURCE_LABELS] || '待核实' }} · {{ row.transport === 'email' ? row.mail?.mailboxName || '邮件' : '手工登记' }}</dd><template v-if="row.nextFollowUpAt"><dt>跟进</dt><dd>{{ formatFollowUpTime(row.nextFollowUpAt).slice(0, 16) }}</dd></template></dl><template #actions><el-button link type="primary" @click="handleRow(row)">{{ intakeListAction(row) }}</el-button><el-button v-if="!row.deletedAt && row.state === 'completed' && intakeResultTarget(row)" link @click="open(row.id)">查看简历</el-button><el-button v-if="row.deletedAt" link type="primary" :disabled="!!rowActionBusy" @click="changeTrash(row,true)">恢复</el-button><el-dropdown v-else trigger="click"><el-button link :disabled="!!rowActionBusy || busy">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item :disabled="row.parseStatus==='processing' || !!rowActionBusy" @click="changeTrash(row)">删除</el-dropdown-item></el-dropdown-menu></template></el-dropdown></template></MobileResultCard></div></template>
     <template #pagination><ListPagination v-if="!mailReviewTab" v-model:current-page="page" v-model:page-size="pageSize" :page-sizes="pageSizeOptions" :total="total" @change="loadList" /></template>
-    <template #detail><BusinessDetailDrawer v-model="opened" :title="current ? '简历接收详情' : form.state === 'awaiting_resume' ? '登记待收' : '添加简历'" variant="wide" :loading="detailLoading" :saving="busy" :before-close="closeDrawer">
+    <template #detail><BusinessDetailDrawer :model-value="opened" @update:model-value="updateDrawer" :title="current ? '简历接收详情' : form.state === 'awaiting_resume' ? '登记待收' : '添加简历'" variant="wide" :loading="detailLoading" :saving="busy" :before-close="closeDrawer">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-if="current?.deletedAt" :title="current.materialExpiredAt ? '收件已删除；恢复只恢复收件记录，已清理材料不会找回' : '收件已删除，可恢复后继续办理'" type="info" :closable="false" />
       <el-alert v-if="current?.materialExpiredAt" :title="current.materialRemovedAt?'原收件材料已清理，收件记录仍保留；原邮箱邮件不受影响':'原收件材料到期，正在清理；收件记录仍保留'" type="info" :closable="false" />

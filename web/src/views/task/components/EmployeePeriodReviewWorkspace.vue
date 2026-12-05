@@ -16,6 +16,7 @@ import PeriodReviewToolbar from './PeriodReviewToolbar.vue';
 import PeriodReviewProgressReferencePanel from './PeriodReviewProgressReference.vue';
 import { summarizePeriodProgress, type PeriodProgressSummary } from './period-progress-summary';
 import PeriodReviewAttachments from './PeriodReviewAttachments.vue';
+import { usePeriodReviewLeaveGuard } from './use-period-review-leave-guard';
 
 type RequiredField = 'selfScore';
 
@@ -38,6 +39,7 @@ const error = ref('');
 const saving = ref(false);
 const submitting = ref(false);
 const attachmentBusy = ref(false);
+const formDisabled = computed(() => writeBlocked.value || submitting.value);
 const draftVersion = ref(0);
 const selectedIndex = ref(0);
 const formItems = reactive<ReviewFormItem[]>([]);
@@ -49,6 +51,8 @@ const summaryPreview = ref<{
   item: ReviewFormItem; periodId: string; summary: PeriodProgressSummary; content: string;
 } | null>(null);
 const summaryTooLong = computed(() => [...(summaryPreview.value?.content ?? '')].length > 10_000);
+const formSnapshot = () => JSON.stringify({ selfGrade: overallGrade.value, indicators: formItems });
+const { markSaved } = usePeriodReviewLeaveGuard(formSnapshot, () => saving.value || submitting.value || attachmentBusy.value);
 let reviewLoadSequence = 0;
 
 const healthOptions: Array<{ value: GoalTrackingHealthStatus; label: string }> = [
@@ -136,6 +140,7 @@ function replaceForm(next: PeriodReviewDetail) {
     selfScore: item.selfScore,
   })));
   for (const key of Object.keys(validationErrors)) delete validationErrors[key];
+  markSaved();
 }
 
 function updateAttachments(attachments: PeriodReviewDetail['period']['attachments']) {
@@ -160,6 +165,8 @@ async function loadReview() {
     loading.value = false;
     replaceForm(next);
   } catch (loadError) {
+    if (!context.isCurrent() || sequence !== reviewLoadSequence) return;
+    await writeGuard.handleFailure(loadError, context);
     if (!context.isCurrent() || sequence !== reviewLoadSequence) return;
     const candidate = loadError as { message?: string; response?: { data?: { message?: string } } };
     error.value = candidate.response?.data?.message || candidate.message || `${followUpName.value}加载失败`;
@@ -251,6 +258,7 @@ function validateForSubmit(): boolean {
 async function saveDraft() {
   if (!canEdit.value || writeBlocked.value || saving.value || submitting.value || attachmentBusy.value) return;
   const context = writeGuard.capture();
+  const savedSnapshot = formSnapshot();
   saving.value = true;
   try {
     const result = await periodReviewsApi.saveEmployeeDraft(props.periodId, {
@@ -260,6 +268,7 @@ async function saveDraft() {
     });
     if (!context.isCurrent()) return;
     draftVersion.value = result.draftVersion;
+    markSaved(savedSnapshot);
     ElMessage.success('草稿已保存');
   } catch (error) {
     if (!(await writeGuard.handleFailure(error, context)) && context.isCurrent()) ElMessage.error('草稿尚未保存，当前页面输入仍保留');
@@ -304,6 +313,7 @@ async function submitReview() {
     selfGrade,
     indicators: bodyItems(),
   };
+  const submittedSnapshot = formSnapshot();
   submitting.value = true;
   try {
     const result = await periodReviewsApi.submitEmployeeReview(props.periodId, body);
@@ -315,6 +325,7 @@ async function submitReview() {
       detail.value.period.selfScoreTotal = selfScoreTotal.value;
       detail.value.permissions.canEditEmployee = false;
     }
+    markSaved(submittedSnapshot);
     ElMessage.success(`${followUpName.value}已提交`);
     emit('submitted');
   } catch (error) {
@@ -341,7 +352,7 @@ watch(() => [props.periodId, props.taskId], () => {
     <template v-else-if="detail">
       <el-alert v-if="writeNotice" data-testid="employee-period-write-notice" :title="writeNotice" type="warning" :closable="false" show-icon />
       <a v-if="writeEnded" data-testid="employee-period-saved-records" :href="`/tasks/${detail.period.taskId}?stage=self-eval&periodId=${periodId}`" target="_blank" rel="noopener noreferrer">另页查看已保存记录</a>
-      <fieldset class="monthly-review__preserved-form" data-testid="employee-period-preserved-form" :disabled="writeBlocked" @click.capture="preventBlockedInteraction" @keydown.capture="preventBlockedInteraction">
+      <fieldset class="monthly-review__preserved-form" data-testid="employee-period-preserved-form" :disabled="formDisabled" @click.capture="preventBlockedInteraction" @keydown.capture="preventBlockedInteraction">
       <PeriodReviewToolbar
         :title="reviewTitle"
         :status-label="detail.context.statusLabel"
@@ -394,7 +405,7 @@ watch(() => [props.periodId, props.taskId], () => {
       <PeriodReviewAttachments
         :period-id="detail.period.id"
         :attachments="detail.period.attachments ?? []"
-        :editable="canEdit && !writeBlocked"
+        :editable="canEdit && !formDisabled"
         :period-noun="periodNoun"
         @update:attachments="updateAttachments"
         @busy-change="attachmentBusy = $event"

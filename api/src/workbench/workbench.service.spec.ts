@@ -253,8 +253,18 @@ describe('operations workbench scoped projection (pure)', () => {
 
   it('returns unknown instead of a false personnel total if the source changes during pagination', async () => {
     const f = setup([], { ...actor, sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_review'] });
-    f.reviews.findAll.mockResolvedValueOnce({ total: 101, items: Array.from({ length: 100 }, (_, i) => ({ id: String(i) })) })
-      .mockResolvedValueOnce({ total: 100, items: [] });
+    f.reviews.findAll.mockImplementation(async ({ page }) => page === 1
+      ? { total: 101, items: Array.from({ length: 100 }, (_, i) => ({ id: String(i) })) }
+      : { total: 100, items: [] });
+    expect((await f.get()).groups.personnel).toMatchObject({ status: 'error', actionable: { total: null } });
+    expect(f.reviews.findAll).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not hide a constant-total duplicated boundary behind group deduplication', async () => {
+    const f = setup([], { ...actor, sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_review'] });
+    f.reviews.findAll.mockImplementation(async ({ page }) => ({ total: 101,
+      items: page === 1 ? Array.from({ length: 100 }, (_, i) => ({ id: String(i) })) : [{ id: '99' }],
+    }));
     expect((await f.get()).groups.personnel).toMatchObject({ status: 'error', actionable: { total: null } });
   });
 

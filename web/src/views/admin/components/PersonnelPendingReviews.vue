@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
-import { ElMessage, ElMessageBox } from 'element-plus';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { ElMessage, ElMessageBox, type TableInstance } from 'element-plus';
 import { QuestionFilled } from '@element-plus/icons-vue';
 import {
   employeeArchivesApi,
@@ -60,6 +60,15 @@ const positionPage = ref(1);
 const positionPageSize = ref(10);
 const positionLoading = ref(false);
 const selectedPositions = ref<PositionChangeRequest[]>([]);
+const departmentTable = ref<TableInstance>();
+const positionTable = ref<TableInstance>();
+type ChangeCategory = 'department' | 'position';
+type ChangeReviewRow = DepartmentChangeRequest | PositionChangeRequest;
+type ChangeReviewResult = { requestId: string; name: string; status: 'succeeded' | 'failed' | 'unknown'; message: string };
+const changeReviewResults = ref<Record<ChangeCategory, ChangeReviewResult[]>>({ department: [], position: [] });
+const changeReviewBusy = ref({ department: false, position: false });
+const changeReviewRefreshError = ref({ department: false, position: false });
+const changeRejectReasons = { department: new Map<string, string>(), position: new Map<string, string>() };
 const reviewTableColumns = Object.freeze({
   selection: 48,
   index: 70,
@@ -260,7 +269,7 @@ async function loadDepartmentReviews() {
     departmentTotal.value = result.total;
     selectedDepartments.value = [];
   } finally {
-    departmentLoading.value = false;
+    if (!changeReviewBusy.value.department) departmentLoading.value = false;
   }
 }
 
@@ -273,7 +282,7 @@ async function loadPositionReviews() {
     positionTotal.value = result.total;
     selectedPositions.value = [];
   } finally {
-    positionLoading.value = false;
+    if (!changeReviewBusy.value.position) positionLoading.value = false;
   }
 }
 
@@ -386,36 +395,103 @@ async function confirmManager() {
   }
 }
 
-async function approveDepartments(rows: DepartmentChangeRequest[]) {
-  if (!rows.length) return;
-  departmentLoading.value = true;
+function changeReviewable(category: ChangeCategory, row: ChangeReviewRow) {
+  return row.status === 'pending' && !changeReviewRefreshError.value[category]
+    && !changeReviewResults.value[category].some(result => result.requestId === row.id && result.status !== 'failed');
+}
+
+function changeReviewSummary(category: ChangeCategory) {
+  const results = changeReviewResults.value[category];
+  return `成功 ${results.filter(row => row.status === 'succeeded').length} 项；失败 ${results.filter(row => row.status === 'failed').length} 项；结果待核实 ${results.filter(row => row.status === 'unknown').length} 项`;
+}
+
+async function refreshChangeReviews(category: ChangeCategory) {
+  if (changeReviewBusy.value[category]) return;
   try {
-    await Promise.all(rows.map((row) => departmentsApi.approveChange(row.id)));
-    ElMessage.success(`已通过 ${rows.length} 项部门变更`);
-    await loadDepartmentReviews();
-    notifyPersonnelChanged();
-  } finally {
-    departmentLoading.value = false;
+    await (category === 'department' ? loadDepartmentReviews() : loadPositionReviews());
+    changeReviewRefreshError.value[category] = false;
+    changeReviewResults.value[category] = [];
+  } catch {
+    changeReviewRefreshError.value[category] = true;
+    ElMessage.warning('待审核列表读取失败，请刷新核对后再办理。');
   }
 }
 
-async function rejectDepartments(rows: DepartmentChangeRequest[]) {
-  if (!rows.length) return;
+async function reviewChanges(category: ChangeCategory, rows: ChangeReviewRow[], decision: 'approve' | 'reject') {
+  const loading = category === 'department' ? departmentLoading : positionLoading;
+  if (loading.value || changeReviewBusy.value[category]
+    || !(category === 'department' ? props.canReviewDepartment : props.canReviewPosition)) return;
+  const requests = rows.filter(row => changeReviewable(category, row));
+  if (!requests.length) return;
+  const selectedIds = new Set((category === 'department' ? selectedDepartments : selectedPositions).value.map(row => row.id));
+  changeReviewBusy.value[category] = true;
+  loading.value = true;
   try {
-    const result = await ElMessageBox.prompt('请填写退回原因，提交人可据此重新调整。', '退回部门变更', {
-      confirmButtonText: '确认退回', cancelButtonText: '取消', inputPattern: /\S{2,}/, inputErrorMessage: '请至少填写 2 个字',
+    let reason = '';
+    if (decision === 'reject') {
+      const result = await ElMessageBox.prompt('请填写退回原因，提交人可据此重新调整。', category === 'department' ? '退回部门变更' : '退回岗位变更', {
+        confirmButtonText: '确认退回', cancelButtonText: '取消', inputPattern: /\S{2,}/, inputErrorMessage: '请至少填写 2 个字',
+        inputValue: requests.map(row => changeRejectReasons[category].get(row.id)).find(Boolean) ?? '',
+      });
+      reason = result.value;
+      requests.forEach(row => changeRejectReasons[category].set(row.id, reason));
+    }
+    const settled = await Promise.allSettled(requests.map(async row => {
+      if (category === 'department') return decision === 'approve' ? departmentsApi.approveChange(row.id) : departmentsApi.rejectChange(row.id, reason);
+      return decision === 'approve' ? positionsApi.approve(row.id) : positionsApi.reject(row.id, reason);
+    }));
+    const results = settled.map((item, index): ChangeReviewResult => {
+      const row = requests[index]!;
+      const name = 'departmentName' in row ? row.departmentName : row.positionName;
+      if (item.status === 'fulfilled') {
+        changeRejectReasons[category].delete(row.id);
+        return { requestId: row.id, name, status: 'succeeded', message: decision === 'approve' ? '已通过' : '已退回' };
+      }
+      const status = item.reason?.response?.status;
+      const unknown = !status || status === 408 || status >= 500;
+      const message = item.reason?.response?.data?.message;
+      return { requestId: row.id, name, status: unknown ? 'unknown' : 'failed', message: unknown
+        ? '结果待核实，请刷新核对，不会自动重试'
+        : Array.isArray(message) ? message.join('；') : typeof message === 'string' ? message : '未办理，请核对最新申请状态' };
     });
-    departmentLoading.value = true;
-    await Promise.all(rows.map((row) => departmentsApi.rejectChange(row.id, result.value)));
-    ElMessage.success(`已退回 ${rows.length} 项部门变更`);
-    await loadDepartmentReviews();
+    const requestIds = new Set(requests.map(row => row.id));
+    changeReviewResults.value[category] = [...changeReviewResults.value[category].filter(row => !requestIds.has(row.requestId)), ...results];
+    const summary = `${changeReviewSummary(category)}：${results.map(row => `${row.name}—${row.message}`).join('；')}`;
+    if (results.every(row => row.status === 'succeeded')) ElMessage.success(summary);
+    else ElMessage.warning(summary);
+    try {
+      await (category === 'department' ? loadDepartmentReviews() : loadPositionReviews());
+      changeReviewRefreshError.value[category] = false;
+      const retryIds = new Set([...selectedIds].filter(id => !results.some(row => row.requestId === id && row.status !== 'failed')));
+      await nextTick();
+      if (category === 'department') {
+        const remaining = departmentItems.value.filter(row => retryIds.has(row.id) && changeReviewable(category, row));
+        departmentTable.value?.clearSelection();
+        remaining.forEach(row => departmentTable.value?.toggleRowSelection(row, true));
+        selectedDepartments.value = remaining;
+      } else {
+        const remaining = positionItems.value.filter(row => retryIds.has(row.id) && changeReviewable(category, row));
+        positionTable.value?.clearSelection();
+        remaining.forEach(row => positionTable.value?.toggleRowSelection(row, true));
+        selectedPositions.value = remaining;
+      }
+    } catch {
+      changeReviewRefreshError.value[category] = true;
+      if (category === 'department') selectedDepartments.value = [];
+      else selectedPositions.value = [];
+      ElMessage.warning('办理结果已保留，待审核列表读取失败。请刷新核对后再办理，不会自动重试。');
+    }
     notifyPersonnelChanged();
   } catch (error) {
     if (error !== 'cancel' && error !== 'close') throw error;
   } finally {
-    departmentLoading.value = false;
+    changeReviewBusy.value[category] = false;
+    loading.value = false;
   }
 }
+
+async function approveDepartments(rows: DepartmentChangeRequest[]) { await reviewChanges('department', rows, 'approve'); }
+async function rejectDepartments(rows: DepartmentChangeRequest[]) { await reviewChanges('department', rows, 'reject'); }
 
 async function approveDepartment(row: DepartmentChangeRequest) {
   await approveDepartments([row]);
@@ -426,30 +502,11 @@ async function rejectDepartment(row: DepartmentChangeRequest) {
 }
 
 async function approvePositions(rows: PositionChangeRequest[]) {
-  if (!rows.length) return;
-  positionLoading.value = true;
-  try {
-    await Promise.all(rows.map((row) => positionsApi.approve(row.id)));
-    ElMessage.success(`已通过 ${rows.length} 项岗位变更`);
-    await loadPositionReviews();
-    notifyPersonnelChanged();
-  } finally { positionLoading.value = false; }
+  await reviewChanges('position', rows, 'approve');
 }
 
 async function rejectPositions(rows: PositionChangeRequest[]) {
-  if (!rows.length) return;
-  try {
-    const result = await ElMessageBox.prompt('请填写退回原因。', '退回岗位变更', {
-      confirmButtonText: '确认退回', cancelButtonText: '取消', inputPattern: /\S{2,}/, inputErrorMessage: '请至少填写 2 个字',
-    });
-    positionLoading.value = true;
-    await Promise.all(rows.map((row) => positionsApi.reject(row.id, result.value)));
-    ElMessage.success(`已退回 ${rows.length} 项岗位变更`);
-    await loadPositionReviews();
-    notifyPersonnelChanged();
-  } catch (error) {
-    if (error !== 'cancel' && error !== 'close') throw error;
-  } finally { positionLoading.value = false; }
+  await reviewChanges('position', rows, 'reject');
 }
 
 async function approvePosition(row: PositionChangeRequest) {
@@ -504,6 +561,14 @@ onMounted(async () => {
         <button v-if="canReviewPosition" type="button" :class="{ active: activeCategory === 'position' }" @click="activeCategory = 'position'">岗位目录 {{ positionTotal }}</button>
       </div>
     </div>
+
+    <template v-for="category in (['department', 'position'] as const)" :key="category">
+      <el-alert v-if="changeReviewResults[category].length" :title="`${category === 'department' ? '部门' : '岗位'}变更：${changeReviewSummary(category)}`" type="info" :closable="false" class="review-batch-results" :data-testid="`${category}-review-results`">
+        <ul><li v-for="item in changeReviewResults[category]" :key="item.requestId">{{ item.name }}：{{ item.message }}</li></ul>
+        <p v-if="changeReviewRefreshError[category]">待审核列表读取失败，请刷新核对后再办理。</p>
+        <el-button link :disabled="changeReviewBusy[category]" @click="refreshChangeReviews(category)">刷新待审核列表核对</el-button>
+      </el-alert>
+    </template>
 
     <div v-if="showEmployeeReviews" class="review-workspace review-category-section">
       <h4 v-if="activeCategory === 'all'" class="review-category-heading">员工档案 <span>{{ employeeTotal }}</span></h4>
@@ -590,25 +655,25 @@ onMounted(async () => {
         <el-button type="primary" :loading="departmentLoading" @click="approveDepartments(selectedDepartments)">批量通过（{{ selectedDepartments.length }}）</el-button>
       </div>
       <div class="desktop-result-table">
-      <el-table v-loading="departmentLoading" :data="departmentItems" row-key="id" class="app-table compact-table review-table" @selection-change="selectedDepartments = $event">
-        <el-table-column type="selection" :width="reviewTableColumns.selection" />
+      <el-table ref="departmentTable" v-loading="departmentLoading" :data="departmentItems" row-key="id" class="app-table compact-table review-table" @selection-change="selectedDepartments = $event">
+        <el-table-column type="selection" :width="reviewTableColumns.selection" :selectable="row => changeReviewable('department', row as DepartmentChangeRequest)" />
         <el-table-column type="index" label="序号" :width="reviewTableColumns.index" align="center" />
         <el-table-column label="变更类型" :width="reviewTableColumns.changeType"><template #default="{ row }"><el-tag type="warning" effect="plain">{{ departmentActionLabel((row as DepartmentChangeRequest).action) }}</el-tag></template></el-table-column>
         <el-table-column prop="departmentName" label="审核对象" :width="reviewTableColumns.subject" />
         <el-table-column label="变更内容" :min-width="reviewTableColumns.content"><template #default="{ row }">{{ departmentChangeSummary(row as DepartmentChangeRequest) }}</template></el-table-column>
         <el-table-column label="提交人" :width="reviewTableColumns.submitter"><template #default="{ row }">{{ (row as DepartmentChangeRequest).createdBy?.name || '未知' }}</template></el-table-column>
         <el-table-column label="提交时间" :width="reviewTableColumns.submittedAt"><template #default="{ row }">{{ formatDateTime((row as DepartmentChangeRequest).createdAt) }}</template></el-table-column>
-        <el-table-column label="操作" :width="reviewTableColumns.actions" fixed="right"><template #default="{ row }"><el-button @click="rejectDepartment(row as DepartmentChangeRequest)">退回</el-button><el-button type="primary" @click="approveDepartment(row as DepartmentChangeRequest)">通过</el-button></template></el-table-column>
+        <el-table-column label="操作" :width="reviewTableColumns.actions" fixed="right"><template #default="{ row }"><el-button :disabled="departmentLoading || !changeReviewable('department', row as DepartmentChangeRequest)" @click="rejectDepartment(row as DepartmentChangeRequest)">退回</el-button><el-button type="primary" :disabled="departmentLoading || !changeReviewable('department', row as DepartmentChangeRequest)" @click="approveDepartment(row as DepartmentChangeRequest)">通过</el-button></template></el-table-column>
       </el-table>
       </div>
       <div v-loading="departmentLoading" class="mobile-result-list review-mobile-list">
         <MobileResultCard v-for="item in departmentItems" :key="item.id">
-          <template #title><el-checkbox :model-value="selectedDepartments.some((row) => row.id === item.id)" @change="toggleDepartmentSelection(item, Boolean($event))">{{ item.departmentName }}</el-checkbox></template>
+          <template #title><el-checkbox :model-value="selectedDepartments.some((row) => row.id === item.id)" :disabled="departmentLoading || !changeReviewable('department', item)" @change="toggleDepartmentSelection(item, Boolean($event))">{{ item.departmentName }}</el-checkbox></template>
           <template #status><el-tag type="warning" effect="plain">{{ departmentActionLabel(item.action) }}</el-tag></template>
           <div class="mobile-result-field"><span class="mobile-result-field__label">变更内容</span><span class="mobile-result-field__value">{{ departmentChangeSummary(item) }}</span></div>
           <div class="mobile-result-field"><span class="mobile-result-field__label">提交人</span><span class="mobile-result-field__value">{{ item.createdBy?.name || '未知' }}</span></div>
           <div class="mobile-result-field"><span class="mobile-result-field__label">提交时间</span><span class="mobile-result-field__value">{{ formatDateTime(item.createdAt) }}</span></div>
-          <template #actions><el-button @click="rejectDepartment(item)">退回</el-button><el-button type="primary" @click="approveDepartment(item)">通过</el-button></template>
+          <template #actions><el-button :disabled="departmentLoading || !changeReviewable('department', item)" @click="rejectDepartment(item)">退回</el-button><el-button type="primary" :disabled="departmentLoading || !changeReviewable('department', item)" @click="approveDepartment(item)">通过</el-button></template>
         </MobileResultCard>
       </div>
       <ListPagination v-model:current-page="departmentPage" v-model:page-size="departmentPageSize" :total="departmentTotal" @change="loadDepartmentReviews" />
@@ -623,25 +688,25 @@ onMounted(async () => {
         <el-button type="primary" :loading="positionLoading" @click="approvePositions(selectedPositions)">批量通过（{{ selectedPositions.length }}）</el-button>
       </div>
       <div class="desktop-result-table">
-      <el-table v-loading="positionLoading" :data="positionItems" row-key="id" class="app-table compact-table review-table" @selection-change="selectedPositions = $event">
-        <el-table-column type="selection" :width="reviewTableColumns.selection" />
+      <el-table ref="positionTable" v-loading="positionLoading" :data="positionItems" row-key="id" class="app-table compact-table review-table" @selection-change="selectedPositions = $event">
+        <el-table-column type="selection" :width="reviewTableColumns.selection" :selectable="row => changeReviewable('position', row as PositionChangeRequest)" />
         <el-table-column type="index" label="序号" :width="reviewTableColumns.index" align="center" />
         <el-table-column label="变更类型" :width="reviewTableColumns.changeType"><template #default="{ row }"><el-tag type="warning" effect="plain">{{ positionActionLabel((row as PositionChangeRequest).action) }}</el-tag></template></el-table-column>
         <el-table-column prop="positionName" label="审核对象" :width="reviewTableColumns.subject" />
         <el-table-column label="变更内容" :min-width="reviewTableColumns.content"><template #default="{ row }"><div>岗位名称：{{ (row as PositionChangeRequest).proposedValue.name || '-' }}；岗位族：{{ (row as PositionChangeRequest).proposedValue.jobFamily || '未分类' }}</div><div v-if="(row as PositionChangeRequest).warnings?.length" class="review-warning">{{ (row as PositionChangeRequest).warnings.join('；') }}</div></template></el-table-column>
         <el-table-column label="提交人" :width="reviewTableColumns.submitter"><template #default="{ row }">{{ (row as PositionChangeRequest).createdBy?.name || '未知' }}</template></el-table-column>
         <el-table-column label="提交时间" :width="reviewTableColumns.submittedAt"><template #default="{ row }">{{ formatDateTime((row as PositionChangeRequest).createdAt) }}</template></el-table-column>
-        <el-table-column label="操作" :width="reviewTableColumns.actions" fixed="right"><template #default="{ row }"><el-button @click="rejectPosition(row as PositionChangeRequest)">退回</el-button><el-button type="primary" @click="approvePosition(row as PositionChangeRequest)">通过</el-button></template></el-table-column>
+        <el-table-column label="操作" :width="reviewTableColumns.actions" fixed="right"><template #default="{ row }"><el-button :disabled="positionLoading || !changeReviewable('position', row as PositionChangeRequest)" @click="rejectPosition(row as PositionChangeRequest)">退回</el-button><el-button type="primary" :disabled="positionLoading || !changeReviewable('position', row as PositionChangeRequest)" @click="approvePosition(row as PositionChangeRequest)">通过</el-button></template></el-table-column>
       </el-table>
       </div>
       <div v-loading="positionLoading" class="mobile-result-list review-mobile-list">
         <MobileResultCard v-for="item in positionItems" :key="item.id">
-          <template #title><el-checkbox :model-value="selectedPositions.some((row) => row.id === item.id)" @change="togglePositionSelection(item, Boolean($event))">{{ item.positionName }}</el-checkbox></template>
+          <template #title><el-checkbox :model-value="selectedPositions.some((row) => row.id === item.id)" :disabled="positionLoading || !changeReviewable('position', item)" @change="togglePositionSelection(item, Boolean($event))">{{ item.positionName }}</el-checkbox></template>
           <template #status><el-tag type="warning" effect="plain">{{ positionActionLabel(item.action) }}</el-tag></template>
           <div class="mobile-result-field"><span class="mobile-result-field__label">岗位信息</span><span class="mobile-result-field__value">{{ item.proposedValue.name || '-' }} · {{ item.proposedValue.jobFamily || '未分类' }}</span></div>
           <div class="mobile-result-field"><span class="mobile-result-field__label">提交人</span><span class="mobile-result-field__value">{{ item.createdBy?.name || '未知' }}</span></div>
           <div class="mobile-result-field"><span class="mobile-result-field__label">提交时间</span><span class="mobile-result-field__value">{{ formatDateTime(item.createdAt) }}</span></div>
-          <template #actions><el-button @click="rejectPosition(item)">退回</el-button><el-button type="primary" @click="approvePosition(item)">通过</el-button></template>
+          <template #actions><el-button :disabled="positionLoading || !changeReviewable('position', item)" @click="rejectPosition(item)">退回</el-button><el-button type="primary" :disabled="positionLoading || !changeReviewable('position', item)" @click="approvePosition(item)">通过</el-button></template>
         </MobileResultCard>
       </div>
       <ListPagination v-model:current-page="positionPage" v-model:page-size="positionPageSize" :total="positionTotal" @change="loadPositionReviews" />

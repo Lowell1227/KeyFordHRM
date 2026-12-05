@@ -349,7 +349,9 @@ watch(
 );
 
 function goBack() {
-  router.push(safeTaskListReturnTo(route.query.returnTo) ?? { name: 'MyTasks' });
+  router.push(safeTaskListReturnTo(route.query.returnTo) ?? (isManagerPeriodReview.value && task.value
+    ? { path: '/tasks', query: { scope: 'team', stage: 'manager-eval', cycleId: task.value.cycleId } }
+    : { name: 'MyTasks' }));
 }
 
 async function handleConfirmIndicators() {
