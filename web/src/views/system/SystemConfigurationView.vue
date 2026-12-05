@@ -32,7 +32,8 @@ const dirty = computed(() => Boolean(config.value?.fields.some(field => field.ty
   ? Boolean(draft[field.key]) : draft[field.key] !== (field.value ?? (field.type === 'boolean' ? false : '')))));
 const disabled = computed(() => loading.value || Boolean(busy.value));
 const secretBlocked = computed(() => config.value?.encryptionReady === false && config.value.fields.some(field => field.type === 'secret'));
-const runtimeMismatch = computed(() => Boolean(config.value?.runtime?.source === 'database' && config.value.runtime.revision !== config.value.appliedRevision));
+const runtimeMismatch = computed(() => Boolean(config.value?.runtime
+  && (config.value.runtime.source === 'database' ? config.value.runtime.revision : 0) !== config.value.appliedRevision));
 const canApply = computed(() => config.value && !dirty.value && !conflict.value && !disabled.value
   && !writeUncertain.value && !accessDenied.value && !runtimeMismatch.value
   && config.value.revision > 0 && config.value.revision !== config.value.appliedRevision

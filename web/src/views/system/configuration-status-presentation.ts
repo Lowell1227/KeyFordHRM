@@ -33,6 +33,9 @@ function hasKnownVersions(row: ConfigurationStatus): row is ConfigurationStatus 
 }
 
 export function configurationWork(row: ConfigurationStatus): ConfigurationWork {
+  if (row.runtime && hasKnownVersions(row) && (row.runtime.source === 'database' ? row.runtime.revision : 0) !== row.appliedRevision) {
+    return pending('生效记录与当前运行版本不一致，请查看配置并重新读取');
+  }
   if (row.flags?.some(flag => typeof flag.enabled !== 'boolean')) return pending('部分功能开关状态待核实，请重新读取');
   if (typeof row.enabled !== 'boolean') return pending('当前生效状态待核实，请重新读取');
   if (row.fields.some(field => field.state === 'unknown')) return pending('部分配置字段状态待核实，请查看配置明细');
@@ -78,6 +81,10 @@ export function verificationTime(value: string | null): string {
 
 export function configurationSource(row: ConfigurationStatus): string | null {
   if (row.id === 'recruitment-mail' || (row.revision === undefined && row.appliedRevision === undefined)) return null;
+  if (row.runtime) {
+    if (row.runtime.source === 'database') return row.runtime.revision > 0 ? `当前使用系统配置 · 版本 ${row.runtime.revision}` : '当前运行版本待核实';
+    return row.runtime.source === 'deployment' ? '当前运行时读取部署设置' : '当前尚未配置';
+  }
   if (!hasKnownVersions(row)) return '当前生效来源待核实';
   if (row.appliedRevision) return `当前使用系统配置 · 版本 ${row.appliedRevision}`;
   return '系统内配置尚未应用；运行时读取部署设置';

@@ -31,6 +31,14 @@ test('draft verification never replaces the older applied version', () => {
   assert.equal(verificationText(value), '草稿配置核验通过');
 });
 
+test('the overview reports process version drift as pending instead of claiming a newer version is running', () => {
+  const value = row({ revision: 9, appliedRevision: 9, verification: 'passed', runtime: { source: 'database', revision: 1 } });
+  assert.match(configurationSource(value), /版本 1/);
+  assert.equal(configurationWork(value).kind, 'pending');
+  assert.match(configurationWork(value).reason, /运行版本不一致/);
+  assert.equal(configurationWork({ ...value, runtime: { source: 'deployment', revision: 0 } }).kind, 'pending');
+});
+
 test('business-specific statuses describe the right action and verification scope', () => {
   assert.equal(businessState(row({ id: 'ai-progress-deepseek', enabled: false })), '目标进展识别未使用');
   assert.equal(businessState(row({ id: 'recruitment-demand', enabled: false })), '审批表接入配置不完整');

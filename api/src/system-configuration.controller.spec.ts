@@ -78,3 +78,13 @@ it('separates payroll preparation and formal entry without masking either switch
     { key: 'PAYROLL_FORMAL_ENABLED', label: '正式薪酬入口', enabled: false },
   ] });
 });
+
+it('projects the actual process version separately from the database application record', async () => {
+  const controller = setup();
+  Object.assign(controller, { editors: { status: async () => [{ id: 'payroll-access', revision: 9,
+    appliedRevision: 9, verification: 'passed', runtime: { source: 'database', revision: 1 } }] } });
+  const result = await controller.getStatus({ id: 'fictional' } as never);
+  expect(result.find(row => row.id === 'payroll-access')).toMatchObject({
+    appliedRevision: 9, runtime: { source: 'database', revision: 1 },
+  });
+});

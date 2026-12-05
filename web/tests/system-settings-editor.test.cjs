@@ -106,3 +106,10 @@ test('runtime mismatch blocks mailbox compound actions and exposes explicit read
   const source = fs.readFileSync(path.resolve(__dirname, '../src/views/system/SystemConfigurationView.vue'), 'utf8');
   assert.match(source, /v-if="[^"]*runtimeMismatch[^"]*"[^>]*@click="syncRevision"/);
 });
+
+test('an applied record falling back to deployment also requires reconciliation', async t => {
+  const f = await editor(t, { view: { runtime: { source: 'deployment', revision: 0, enabled: false, flags: [] } } });
+  assert.equal(f.state.runtimeMismatch.value, true);
+  await f.state.saveMailboxIntent();
+  assert.equal(f.writes.length, 0);
+});

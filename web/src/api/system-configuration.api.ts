@@ -14,6 +14,7 @@ export type ConfigurationStatus = {
   configuredCount?: number;
   enabledCount?: number;
   flags?: { key: string; label: string; enabled: boolean | null }[];
+  runtime?: { source: 'database' | 'deployment' | 'none'; revision: number };
 };
 
 export type SystemConfigurationField = {

@@ -29,6 +29,7 @@ type ConfigurationStatus = {
   configuredCount?: number;
   enabledCount?: number;
   flags?: Array<{ key: string; label: string; enabled: boolean | null }>;
+  runtime?: { source: 'database' | 'deployment' | 'none'; revision: number };
 };
 
 const field = (label: string, present: boolean | null): ConfigurationField => ({
@@ -104,6 +105,7 @@ export class SystemConfigurationController {
       const view = editorViews.find(entry => entry.id === (item.id === 'dingtalk-login' ? 'dingtalk-app' : item.id));
       if (!view) continue;
       Object.assign(item, { revision: view.revision, appliedRevision: view.appliedRevision, verification: view.verification, verifiedAt: view.verifiedAt, testKind: view.testKind, verificationMessage: view.verificationMessage,
+        ...(view.runtime ? { runtime: { source: view.runtime.source, revision: view.runtime.revision } } : {}),
         ready: item.fields.every(value => value.state === 'present' || value.state === 'managed') && item.enabled !== false && view.verification === 'passed' });
       if (item.id === 'ai-resume' && !ai?.providers.find(provider => provider.provider === 'deepseek')?.tested) {
         item.ready = false;
