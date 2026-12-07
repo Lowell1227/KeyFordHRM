@@ -4,10 +4,12 @@ import { configurationTargets, type ConfigurationTarget } from '@/router/configu
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
+import { isAxiosError } from 'axios';
 import { Refresh, Download } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth.store';
 import { payrollApi, payrollConflictBatchId, payrollError } from '@/api/payroll.api';
 import type { PayrollAccess, PayrollBatch, PayrollEmployee, PayrollNetPaymentInput, PayrollOperator } from '@/types/payroll.types';
+import type { PayslipPublication } from '@/types/payslip.types';
 import { batchActions, currentVersion, subjectCapabilities, statusLabels, purposeLabels, batchStatus, needsUpdate, itemLabels, isDecimal, payrollPayDateError, payrollDownloadName, cancelledNetEmployeeIds, type BatchAction } from './payroll-state';
 import PayrollDeductionsPreview from './PayrollDeductionsPreview.vue';
 import PayrollNetResults from './PayrollNetResults.vue';
@@ -21,7 +23,8 @@ const auth = useAuthStore(), route = useRoute(), router = useRouter();
 const batch = ref<PayrollBatch>();
 const employees = ref<PayrollEmployee[]>([]), operators = ref<PayrollOperator[]>([]);
 const error = ref(''), success = ref(''), loading = ref(false), actionBusy = ref(false), deductionsBusy = ref(false);
-const busy = computed(() => actionBusy.value || deductionsBusy.value);
+const publicationBusy = ref(false);
+const busy = computed(() => actionBusy.value || deductionsBusy.value || publicationBusy.value);
 const selectedVersion = ref<number>();
 const action = ref<BatchAction>();
 const note = ref(''), filePassword = ref(''), confirmedUnpaid = ref(false);
@@ -32,8 +35,8 @@ const conflictingBatchId = ref('');
 const settlementAttempt = ref<{ batchId: string; expectedVersion: number; lineId: string; amount: string; reference: string; requestId: string }>();
 const netPaymentAttempt = ref<{batchId: string; body: PayrollNetPaymentInput}>();
 const paymentPending = computed(() => !!settlementAttempt.value || !!netPaymentAttempt.value);
-let sequence = 0;
-onBeforeUnmount(() => { sequence++; });
+let sequence = 0, publicationSequence = 0;
+onBeforeUnmount(() => { sequence++; publicationSequence++; });
 const capabilities = computed(() => subjectCapabilities(props.access, batch.value?.subjectId ?? ''));
 const readable = computed(() => capabilities.value.some(cap => ['payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle'].includes(cap)));
 const version = computed(() => batch.value?.versions.find(value => value.version === selectedVersion.value));
@@ -73,6 +76,21 @@ function sourceEntry(setting: PayrollSourceSetting, employeeId?: string) {
   return {path:target.path,query:{...scopeQuery.value,...('query' in target ? target.query : {}),...(employeeId ? {employeeId} : {})}};
 }
 const isCurrent = computed(() => selectedVersion.value === (batch.value ? currentVersion(batch.value)?.version : undefined));
+const publication = ref<PayslipPublication>();
+const publicationLoading = ref(false), publicationError = ref('');
+const showPayslips = computed(() => Boolean(batch.value && version.value?.netSnapshot
+  && (batch.value.purpose === 'formal' || batch.value.purpose === 'validation')
+  && ['approved', 'closed', 'voided'].includes(version.value.status)
+  && capabilities.value.some(cap => cap === 'payroll_edit' || cap === 'payroll_view')));
+const selectedPublication = computed(() => publication.value?.versionId === version.value?.id ? publication.value : undefined);
+const payslipReceipts = computed(() => {
+  const state = selectedPublication.value;
+  if (!state?.publishedAt) return undefined;
+  return new Map(state.receipts.map(receipt => [receipt.employeeId, receipt.viewedAt]));
+});
+const publicationNeedsUpdate = computed(() => Boolean(batch.value && isCurrent.value && needsUpdate(batch.value)));
+const canPublish = computed(() => showPayslips.value && isCurrent.value && !publicationNeedsUpdate.value
+  && selectedPublication.value?.canPublish === true && capabilities.value.includes('payroll_edit'));
 const showDeductionsPreview = computed(() => import.meta.env.VITE_PREVIEW_MODE === 'true' && capabilities.value.includes('payroll_edit')
   && batch.value && batch.value.purpose !== 'formal' && isCurrent.value && ['calculated', 'pending', 'approved'].includes(batch.value.status)
   && !needsUpdate(batch.value) && version.value && version.value.gross !== null && !version.value.issues.length
@@ -96,6 +114,74 @@ const operatorName = (id: string) => batch.value?.actors?.find(person => person.
 const lineStatus = (status: string) => (({ not_applicable: '不适用', ready: '已核算', needs_configuration: '待配置', needs_review: '待核对', blocked_batch: '本批待核对' } as Record<string, string>)[status] ?? status);
 function amountText(value: unknown) { const line = value as { status: string; amount: string | null }; return line.status === 'not_applicable' ? '不适用' : line.amount ?? '待核对 / 待配置'; }
 const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
+
+async function loadPublication() {
+  const request = ++publicationSequence;
+  publication.value = undefined;
+  publicationError.value = '';
+  publicationLoading.value = false;
+  const id = batch.value?.id;
+  const selected = version.value?.id;
+  const token = auth.token;
+  const actor = auth.user?.id;
+  if (!id || !selected || route.params.id !== id || !showPayslips.value || !token || !actor) return;
+
+  publicationLoading.value = true;
+  const isCurrentRequest = () => request === publicationSequence
+    && route.params.id === id && version.value?.id === selected && auth.token === token && auth.user?.id === actor;
+  try {
+    const result = await payrollApi.payslipPublication(id, selected);
+    if (isCurrentRequest()) publication.value = result;
+  } catch {
+    if (isCurrentRequest()) publicationError.value = '暂时无法读取工资条发布与回执，请重试。';
+  } finally {
+    if (isCurrentRequest()) publicationLoading.value = false;
+  }
+}
+
+watch([() => route.params.id, () => batch.value?.id, () => batch.value?.version, () => version.value?.id,
+  showPayslips, () => auth.token, () => auth.user?.id], () => { void loadPublication(); });
+
+async function publishPayslips() {
+  const target = batch.value;
+  const selected = version.value;
+  const token = auth.token;
+  const actor = auth.user?.id;
+  if (!target || !selected || !token || !actor || !canPublish.value || busy.value
+    || loading.value || publicationLoading.value || action.value || paymentPending.value) return;
+
+  const request = publicationSequence;
+  const isCurrentRequest = () => request === publicationSequence && route.params.id === target.id
+    && auth.token === token && auth.user?.id === actor && version.value?.id === selected.id;
+  publicationBusy.value = true;
+  try {
+    try {
+      await ElMessageBox.confirm(`发布 ${target.month} 第 ${selected.version} 版工资条后，本批员工可查看本人的工资明细。实际付款与财务登记按原流程办理。`, '发布工资条', {
+        confirmButtonText: '发布给员工',
+        cancelButtonText: '暂不发布',
+        type: 'warning',
+      });
+    } catch { return; }
+    if (!isCurrentRequest() || !canPublish.value) return;
+    publicationError.value = '';
+    try {
+      const result = await payrollApi.publishPayslips(target.id, selected.id);
+      if (isCurrentRequest()) publication.value = result;
+    } catch (cause) {
+      if (!isCurrentRequest()) return;
+      const response = isAxiosError<{ message?: unknown }>(cause) ? cause.response : undefined;
+      const businessReason = response?.status === 409 && typeof response.data?.message === 'string'
+        && response.data.message.trim() ? await payrollError(cause) : '';
+      if (!isCurrentRequest()) return;
+      await loadPublication();
+      if (route.params.id === target.id && auth.token === token && auth.user?.id === actor
+        && version.value?.id === selected.id && !selectedPublication.value?.publishedAt)
+        publicationError.value = businessReason || '暂未能确认工资条已发布，请刷新核对后重试。';
+    }
+  } finally {
+    publicationBusy.value = false;
+  }
+}
 
 watch(busy, value => emit('busy', value), { flush: 'sync' });
 async function mayLeave() {
@@ -268,7 +354,22 @@ async function run() {
         </li>
       </ul>
       <el-alert v-if="cancelledNetIds.length" title="部分未付安排已撤销，原整表停止导出，其余未撤销安排保留。" type="warning" :closable="false" />
-      <PayrollNetResults v-if="version?.netSnapshot" :snapshot="version.netSnapshot" :purpose="batch.purpose" :payments="version.netPayments ?? []" :cancelled-ids="cancelledNetIds" :can-pay="isCurrent && actions.includes('net-payment')" :disabled="busy || loading || !!action || paymentPending" :subject-id="batch.subjectId" :month="batch.month" :can-configure="capabilities.includes('payroll_edit')" @pay="selectNetPayment" />
+      <section v-if="showPayslips" class="payslip-publication" aria-label="工资条发布" :aria-busy="publicationLoading || publicationBusy">
+        <div class="payslip-publication__row">
+          <h3>工资条发布</h3>
+          <el-tag v-if="selectedPublication?.publicationStatus === 'voided'" type="info" size="small">已作废</el-tag>
+          <el-tag v-else-if="selectedPublication?.publishedAt" type="success" size="small">已发布</el-tag>
+          <el-tag v-else-if="selectedPublication" type="info" size="small">未发布</el-tag>
+          <span v-if="selectedPublication?.publishedAt" class="form-note">{{ payrollTime(selectedPublication.publishedAt) }}</span>
+          <el-button v-if="canPublish" type="primary" :loading="publicationBusy" :disabled="publicationLoading || busy || loading || !!action || paymentPending" @click="publishPayslips">发布工资条</el-button>
+          <el-button :disabled="publicationLoading || busy || loading" @click="loadPublication">刷新发布与回执</el-button>
+        </div>
+        <p v-if="selectedPublication?.publishedAt" class="form-note">首次打开时间见下方工资明细的查看回执。</p>
+        <el-alert v-if="publicationNeedsUpdate && selectedPublication && !selectedPublication.publishedAt && capabilities.includes('payroll_edit')"
+          title="工资来源已变化，请刷新批次并核对后再发布工资条。" type="warning" :closable="false" />
+        <el-alert v-if="publicationError" :title="publicationError" type="error" :closable="false" />
+      </section>
+      <PayrollNetResults v-if="version?.netSnapshot" :snapshot="version.netSnapshot" :purpose="batch.purpose" :payments="version.netPayments ?? []" :cancelled-ids="cancelledNetIds" :can-pay="isCurrent && actions.includes('net-payment')" :disabled="busy || loading || !!action || paymentPending" :subject-id="batch.subjectId" :month="batch.month" :can-configure="capabilities.includes('payroll_edit')" :payslip-receipts="payslipReceipts" @pay="selectNetPayment" />
       <details :key="version?.id" :open="!version?.netSnapshot" class="gross-details"><summary>税前工资明细</summary>
       <div class="payroll-lines-desktop"><el-table :data="version?.lines ?? []" row-key="id" empty-text="尚未核算"><el-table-column type="expand"><template #default="{ row }"><h4>入薪记录</h4><div v-for="record in row.settlements ?? []" :key="record.id" class="settlement-record">{{ record.amount }} 元 · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><h4>计算与调整依据</h4><PayrollCalculationEvidence :evidence="row.evidence" /></template></el-table-column><el-table-column label="员工" min-width="130"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column><el-table-column prop="attributionMonth" label="归属月" width="105" /><el-table-column label="工资项" width="110"><template #default="{ row }">{{ itemLabels[row.itemCode] || row.itemCode }}</template></el-table-column><el-table-column label="状态" min-width="110"><template #default="{ row }">{{ lineStatus(row.status) }}</template></el-table-column><el-table-column prop="entitlement" label="核定全额应发" min-width="130"><template #default="{ row }">{{ row.entitlement ?? '待配置' }}</template></el-table-column><el-table-column label="历史已确认入薪" min-width="130"><template #default="{ row }">{{ row.paidBefore ?? '待确认' }}</template></el-table-column><el-table-column :label="reconciliation ? '历史差额（非待付）' : '本批待结余额'" min-width="150"><template #default="{ row }">{{ amountText(row) }}</template></el-table-column></el-table></div>
       <div class="payroll-lines-mobile"><section v-for="line in version?.lines ?? []" :key="line.id" class="mobile-line"><strong>{{ employeeName(line.employeeId) }}</strong><span>{{ line.attributionMonth }} · {{ itemLabels[line.itemCode] || line.itemCode }}</span><span>{{ lineStatus(line.status) }} · {{ reconciliation ? '历史差额（非待付）' : '本批待结余额' }} {{ amountText(line) }}</span><span>全额应发 {{ line.entitlement ?? '待配置' }} · 历史已入薪 {{ line.paidBefore ?? '待确认' }}</span><div v-for="record in line.settlements ?? []" :key="record.id">已确认入薪 {{ record.amount }} · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><details><summary>计算与调整依据</summary><PayrollCalculationEvidence :evidence="line.evidence" /></details></section></div>
@@ -329,6 +430,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 .trace-details { min-width: 0; overflow-wrap: anywhere; }
 .action-form { border-top: 1px solid var(--el-border-color-light); padding-top: 12px; }
 .gross-details {min-width:0;} .gross-details > summary {cursor:pointer;font-size:13px;margin-bottom:10px;}
+.payslip-publication { border-top: 1px solid var(--el-border-color-light); padding-top: 14px; }
+.payslip-publication__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.payslip-publication__row h3, .payslip-publication__row :deep(.el-button + .el-button) { margin: 0; }
+.payslip-publication > .form-note { margin: 8px 0 0; }
+.payslip-publication > .el-alert { margin-top: 8px; }
+@media (max-width: 768px) { .payslip-publication__row :deep(.el-button) { min-height: 44px; } }
 .form-note {font-size:13px;color:var(--el-text-color-secondary);line-height:1.6;overflow-wrap:anywhere;}
 .action-form :deep(.el-form-item__error) {position:static;line-height:1.5;overflow-wrap:anywhere;}
 .form-actions {margin-top:12px;}

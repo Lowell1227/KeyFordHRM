@@ -49,6 +49,7 @@ export function canAccessRoute(
   user: NavigationUser,
 ): boolean {
   const access = user.payrollAccess;
+  if (route.meta?.myPayslipsOnly) return !!access?.enabled && !user.isAssessorOnly;
   if (route.meta?.payrollOnly) {
     return Boolean(access?.enabled && route.meta.payrollCapabilities?.length
       && access.subjects.some(subject => route.meta!.payrollCapabilities!.some(cap => subject.capabilities.includes(cap))));

@@ -2,6 +2,7 @@ import http from './http';
 import type { PayrollReadinessDetail, PayrollReadinessInput, PayrollReadinessRequest } from '@/types/payroll-readiness.types';
 import type { PayrollParameterRelease, PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollNetPaymentInput, PayrollCancelNetRemainderInput, PayrollAttendanceSyncJob } from '@/types/payroll.types';
 import type { AxiosResponse } from 'axios';
+import type { PayslipPublication } from '@/types/payslip.types';
 import type { PayrollAccess, PayrollEmployee, PayrollScopeCandidate, PayrollOperator, PayrollCycle, PayrollAttendance, PayrollSourceInput, PayrollStandard, PayrollStandardInput, PayrollRule, PayrollRuleInput, PayrollBatch, PayrollBatchInput, PayrollAdjustment, PayrollAdjustmentInput, PayrollOpening, PayrollOpeningInput, PayrollDeductionsPreviewInput, PayrollDeductionsPreviewResult } from '@/types/payroll.types';
 
 const root = '/payroll';
@@ -48,6 +49,8 @@ export const payrollApi = {
   disableRule: (id: string) => post<PayrollRule>(`/rules/${encodeURIComponent(id)}/disable`, {}),
   batches: (subjectId: string, month?: string) => get<PayrollBatch[]>('/batches', { subjectId, ...(month ? { month } : {}) }),
   batch: (id: string) => get<PayrollBatch>(`/batches/${encodeURIComponent(id)}`),
+  payslipPublication: (id: string, versionId: string) => get<PayslipPublication>(`/batches/${encodeURIComponent(id)}/payslips`, { versionId }),
+  publishPayslips: (id: string, versionId: string) => post<PayslipPublication>(`/batches/${encodeURIComponent(id)}/payslips`, { versionId }),
   createBatch: (body: PayrollBatchInput) => post<PayrollBatch>('/batches', body),
   calculate: (id: string, version: number, payDate?: string) => batchWrite(id, 'calculate', version, payDate ? { payDate } : {}),
   netPayment: (id: string, body: PayrollNetPaymentInput) => post<PayrollBatch>(`/batches/${encodeURIComponent(id)}/net-payment`, body),

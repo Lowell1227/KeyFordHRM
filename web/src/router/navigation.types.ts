@@ -61,6 +61,7 @@ declare module 'vue-router' {
     recruitmentEntry?: boolean;
     appealLedgerOnly?: boolean;
     payrollOnly?: boolean;
+    myPayslipsOnly?: boolean;
     payrollCapabilities?: PayrollCapability[];
     navigation?: NavigationMeta;
     navigationViews?: NavigationMeta[];
