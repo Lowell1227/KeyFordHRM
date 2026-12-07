@@ -578,6 +578,9 @@ model User {
   avatarUrl          String?        @map("avatar_url") @db.VarChar(500)
   passwordHash       String?        @map("password_hash") @db.VarChar(100) // 降级方案：账号密码登录
   mustChangePassword Boolean        @default(false) @map("must_change_password")
+  accountAccessState String        @default("pending") @map("account_access_state") @db.VarChar(16)
+  authVersion        Int           @default(0) @map("auth_version")
+  personalPasswordVerifiedAt DateTime? @map("personal_password_verified_at") @db.Timestamptz(6)
   hrCapabilities     String[]       @default([]) @map("hr_capabilities") @db.VarChar(60)
   deptId             String?        @map("dept_id") @db.Uuid
   positionId         String?        @map("position_id") @db.Uuid
@@ -2060,6 +2063,49 @@ model ConfirmationMeetingAttachment {
 
   @@index([applicationId, createdAt])
   @@map("confirmation_meeting_attachments")
+}
+
+model OperationSourceRecord {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tableName String @map("table_name") @db.VarChar(100)
+  recordKeyHash String @map("record_key_hash") @db.Char(64)
+  entityId String? @map("entity_id") @db.Uuid
+  generation Int @default(1)
+  createdLoginMode String @map("created_login_mode") @db.VarChar(16)
+  createdAuthMethod String? @map("created_auth_method") @db.VarChar(40)
+  createdActorUserId String? @map("created_actor_user_id") @db.Uuid
+  createdRequestId String? @map("created_request_id") @db.Uuid
+  createdAt DateTime? @map("created_at") @db.Timestamptz(6)
+  firstSeenAt DateTime @default(now()) @map("first_seen_at") @db.Timestamptz(6)
+  lastLoginMode String @map("last_login_mode") @db.VarChar(16)
+  lastAuthMethod String? @map("last_auth_method") @db.VarChar(40)
+  lastActorUserId String? @map("last_actor_user_id") @db.Uuid
+  lastRequestId String? @map("last_request_id") @db.Uuid
+  lastChangedAt DateTime @default(now()) @map("last_changed_at") @db.Timestamptz(6)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(6)
+  hasTestMutation Boolean @default(false) @map("has_test_mutation")
+  testMutationCount Int @default(0) @map("test_mutation_count")
+  events OperationSourceEvent[]
+  @@unique([tableName, recordKeyHash])
+  @@index([createdLoginMode, lastChangedAt(sort: Desc)])
+  @@index([lastLoginMode, lastChangedAt(sort: Desc)])
+  @@map("operation_source_records")
+}
+
+model OperationSourceEvent {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sourceRecordId String @map("source_record_id") @db.Uuid
+  generation Int
+  operation String @db.VarChar(10)
+  loginMode String @map("login_mode") @db.VarChar(16)
+  authMethod String? @map("auth_method") @db.VarChar(40)
+  actorUserId String? @map("actor_user_id") @db.Uuid
+  requestId String? @map("request_id") @db.Uuid
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  record OperationSourceRecord @relation(fields: [sourceRecordId], references: [id], onDelete: Restrict)
+  @@index([sourceRecordId, occurredAt(sort: Desc)])
+  @@index([loginMode, occurredAt(sort: Desc)])
+  @@map("operation_source_events")
 }
 
 model AuditLog {

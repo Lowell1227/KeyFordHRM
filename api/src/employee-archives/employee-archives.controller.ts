@@ -44,6 +44,7 @@ import {
   RejectEmployeeDataReviewsDto,
 } from './dto/employee-data-review.dto';
 import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
+import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
 import { buildEmployeeRosterTemplate } from './employee-roster.excel';
 import { PersonnelDiagnosticsService } from './personnel-diagnostics.service';
 import { EmployeeIdentityMatchService } from './employee-identity-match.service';
@@ -330,6 +331,8 @@ export class EmployeeArchivesController {
   }
 
   @Post(':id/dingtalk-binding')
+  @FormalLoginRequired()
+  @HrCapabilities('employee_account_manage')
   bindDingtalk(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: BindDingtalkIdentityDto,
@@ -339,6 +342,7 @@ export class EmployeeArchivesController {
   }
 
   @Patch(':id/dingtalk-binding')
+  @FormalLoginRequired()
   setDingtalkState(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SetDingtalkIdentityStateDto,

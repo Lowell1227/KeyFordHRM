@@ -17,7 +17,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/change-password',
     name: 'ChangePassword',
     component: () => import('@/views/auth/ChangePasswordView.vue'),
-    meta: { layout: 'auth', requiresAuth: true, title: '修改初始密码' },
+    meta: { layout: 'auth', requiresAuth: true, title: '账号安全' },
   },
   { path: '/', redirect: '/dashboard' },
   {

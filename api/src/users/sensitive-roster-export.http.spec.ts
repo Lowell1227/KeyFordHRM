@@ -30,8 +30,8 @@ describe('sensitive export HTTP boundary', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     findMany.mockResolvedValue([]);
-    actor = { id: 'fixture-reviewer', sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] };
-    storedActor = { status: 'active', mustChangePassword: false, passwordHash: await bcrypt.hash(input.accountPassword, 4) };
+    actor = { loginMode: 'formal', authVersion: 0, id: 'fixture-reviewer', sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] };
+    storedActor = { authVersion: 0, accountAccessState: 'enabled', accountType: 'employee', personalPasswordVerifiedAt: new Date(), status: 'active', mustChangePassword: false, passwordHash: await bcrypt.hash(input.accountPassword, 4) };
   });
   it.each(['idNumber', 'bankAccount', 'idNumber,bankAccount'])('GET cannot export %s even with password query parameters', async columns => {
     await request(app.getHttpServer()).get('/users/export').query({ ...input, columns }).expect(400);

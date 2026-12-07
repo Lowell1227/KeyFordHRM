@@ -154,6 +154,7 @@ export interface BusinessCapabilities {
 export type SystemPermission = 'standard_user' | 'hr_user' | 'hr_admin' | 'system_admin';
 
 export type HrCapability =
+  | 'employee_account_manage'
   | 'recruitment_view'
   | 'recruitment_edit'
   | 'recruitment_demand_review'
@@ -193,6 +194,31 @@ export interface CurrentUser {
   avatarUrl?: string;
   businessCapabilities?: BusinessCapabilities;
   payrollAccess?: PayrollAccess;
+  loginMode?: 'test' | 'formal';
+  authMethod?: 'test_password' | 'password' | 'dingtalk' | 'service' | 'preview';
+  accountAccessState?: AccountAccessState | null;
+  personalPasswordConfigured?: boolean;
+  canManageEmployeeAccounts?: boolean;
+  credentialSetupAllowed?: boolean;
+}
+
+export type AccountAccessState = 'pending' | 'enabled' | 'paused';
+
+export interface EmployeeAccountAccess {
+  state: AccountAccessState | null;
+  version: number;
+  personalPasswordConfigured: boolean;
+  bindingState: 'unbound' | 'enabled' | 'disabled';
+  lastLoginAt?: string | null;
+  events: Array<{
+    id: string;
+    action: string;
+    createdAt: string;
+    operatorName: string;
+    reason: string | null;
+    fromState: AccountAccessState | null;
+    toState: AccountAccessState | null;
+  }>;
 }
 
 /** 登录响应。 */
@@ -238,6 +264,7 @@ export interface User {
   matchedHistoricalEmployeeNo?: string | null;
   cancelledOnboardingId?: string;
   firstHireArrivalUnconfirmed?: boolean;
+  accountAccessState?: AccountAccessState | null;
   archiveWarnings?: Array<{ field: string; message: string }>;
   archiveIssueCount?: number;
 }
@@ -256,6 +283,7 @@ export interface DirectReport {
 }
 
 export interface UserQuery {
+  accountAccessState?: AccountAccessState;
   cancelledOnboarding?: boolean;
   needsMaintenance?: boolean;
   eligibleFor?: 'cycle_owner' | 'direct_manager';

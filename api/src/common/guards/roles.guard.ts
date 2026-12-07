@@ -7,6 +7,7 @@ import { ERROR_CODE } from '../constants/error-codes';
 import { AuthUser } from '../types/auth.types';
 import { HR_CAPABILITIES_KEY } from '../decorators/hr-capabilities.decorator';
 import { hasHrCapability, type HrCapability } from '@/auth/hr-capabilities';
+import { FORMAL_LOGIN_KEY } from '../decorators/formal-login.decorator';
 
 /**
  * 角色守卫（菜单/操作级）。读取 @Roles() 元数据，校验当前用户 sysRole。
@@ -22,6 +23,10 @@ export class RolesGuard implements CanActivate {
       context.getClass(),
     ]);
     if (isPublic) return true;
+    if (this.reflector.getAllAndOverride<boolean>(FORMAL_LOGIN_KEY, [context.getHandler(), context.getClass()])
+      && context.switchToHttp().getRequest().user?.loginMode !== 'formal') {
+      throw new ForbiddenException('测试登录不能办理账号、身份或系统权限变更，请使用正式身份');
+    }
 
     const required = this.reflector.getAllAndOverride<SysRole[]>(ROLES_KEY, [
       context.getHandler(),

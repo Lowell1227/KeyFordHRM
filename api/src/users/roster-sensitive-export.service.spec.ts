@@ -6,13 +6,13 @@ import * as officeCrypto from 'officecrypto-tool';
 import { RosterSensitiveExportService } from './roster-sensitive-export.service';
 
 describe('sensitive roster export', () => {
-  const viewer = { id: 'fixture-hr', sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as any;
+  const viewer = { id: 'fixture-hr', loginMode: 'formal', authVersion: 1, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as any;
   const credentials = { accountPassword: 'fixture-account', filePassword: '4567' };
   let service: RosterSensitiveExportService;
   let findUnique: jest.Mock;
   beforeEach(async () => {
     findUnique = jest.fn().mockResolvedValue({ status: 'active', deletedAt: null, archivedAt: null,
-      mustChangePassword: false, passwordHash: await bcrypt.hash(credentials.accountPassword, 4) });
+      authVersion: 1, accountAccessState: 'enabled', accountType: 'employee', personalPasswordVerifiedAt: new Date(), mustChangePassword: false, passwordHash: await bcrypt.hash(credentials.accountPassword, 4) });
     service = new RosterSensitiveExportService({ user: { findUnique } } as any, new ConfigService({ EMPLOYEE_ARCHIVE_ENCRYPTION_KEY: 'fictional-secret' }));
   });
   it('denies organization-only access before reading the account', async () => {

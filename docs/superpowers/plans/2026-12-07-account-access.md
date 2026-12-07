@@ -1,0 +1,87 @@
+# 员工账号交付管理 Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement task-by-task; Web独立文件包按dispatching-parallel-agents并行，主负责人集成。
+
+**Goal:** 人事管理三种交付状态，测试密码与本人密码分离，可靠区分操作来源。
+
+**Architecture:** 沿用User、钉钉身份关联、HR显式能力及审计。认证版本撤销旧会话；保留本人密码摘要；后端决定来源，不信前端。
+
+**Tech Stack:** NestJS/Prisma5/PostgreSQL、Vue3/ElementPlus；不加依赖。
+
+**Spec:** [确认需求](../specs/2026-12-07-account-access-design.md)
+
+## Global Constraints
+
+- 严格档；开发授权不代表上线、生产初始化或全员改密授权。ADMIN独立。
+- 基线main/origin/实时远端96153c6d；当前分支codex/account-access-20261207，原11fd467c分支保留。
+- 不动其他worktree、当前占用5173、真实资料和外部通知/日程。
+
+## Review Focus
+
+- 暂停→恢复不丢密码、数据/权限；测试旧令牌不能恢复成为正式令牌。
+- state切换与改密并发必须锁后重核本人/经办资格，撤权先提交则拒绝。
+- 测试会话不允许正式设密/绑定/敏感导出/账号管理。
+- 来源标记不误删正式原记录；事务失败不能留下成功来源，批量/嵌套不能漏记。
+- 历史旧共享密码不能静默当本人正式凭据；新增状态非空，上线映射独立预览和确认。
+
+### Task 1: 认证状态与会话
+
+Files: api/prisma/schema.prisma、迁移、api/src/auth/account-access.ts/new.spec、auth.service/controller/types/dto/tests。
+Interfaces: LoginResponse/user含loginMode/authMethod/accountAccessState/personalPasswordConfigured/canManageEmployeeAccounts；GET/auth/me同；change-password返回新LoginResponse。
+
+- [x] 写状态策略/默认密码/旧版本拒绝的失败测试并观察RED。
+- [x] 新增User字段和DB约束，实现登录最终状态重核及authVersion。
+- [x] 新鲜本人钉钉5分钟可设密，普通改密验证currentPassword；更新递增版本并返回新token。
+- [x] 模块测试及API构建；虚构PG验证迁移/两会话/并发。
+
+### Task 2: 人事账号管理
+
+Files: api/src/users/account-access.service/controller DTO/tests、users.service/catalog/query、auth/hr-capabilities。
+Interfaces: GET/PATCH users/:id/account-access；PATCH{state:enabled|paused,version,reason?}；POST users/:id/account-password-reset{version,reason}；返回状态、版本、密码配置/关联状态和白名单审计。
+
+- [x] RED：有显式能力的正式人事可办，无关人/test/service目标拒绝；旧version409。
+- [x] 实现用户锁→fresh经办资格→目标状态/关联检查→版本递增→审计事务。
+- [x] 旧重置与绑定入口禁止绕过；只读目录增加状态筛选。
+- [x] 相关回归GREEN；不更改生产授予名单。
+
+### Task 3: Web入口与反馈（独立文件包）
+
+Owner: account_access_web；仅web/**，排除生成声明。消费Task1/2固定契约。
+
+- [x] RED：测试横幅、禁止强制改密、三状态按钮和员工本人设密。
+- [x] 更新auth.store/api/types、登录/改密、AppHeader、人员设置和列表筛选。
+- [x] types/组件及PC手机真实隔离后端；同一固定预览仅主负责人最终协调。
+
+### Task 4: 操作来源
+
+Owner: 主负责人；account_source_design先只读给方案。Files由原子性复核确定，落入本文补充。
+
+- [x] 确定可追溯创建/修改字段与事务内来源，列覆盖边界。
+- [x] RED：test创建、test修改正式、formal修改test、回滚、批量/嵌套、后台来源。
+- [x] 实现持久标记、查询/详情和筛选，不写自动删除/生产清理。
+- [x] 虚构PG回归证明来源与业务同提交/同回滚。
+
+### Task 5: 切换准备和验收
+
+- [x] 只读初始化预览脚本，识别旧0000/000000且不输出摘要/密码，排除ADMIN；不默认生产执行。
+- [x] 集中全量API/构建、Web类型、迁移/恢复和真实隔离角色/PC手机验证。
+- [x] 记录失败与剩余边界；独立复核差异，修复后复验受影响场景。
+- [x] 固定预览交用户；仅暂存本批文件。无本批发布授权，不发布、不改真实账号。
+
+## 当前步骤/任务卡
+
+- 负责人：本会话主智能体；发布不适用。Task1～4实现并已隔离验证，当前Task5最终本人设密页面专项与交付记录。
+- 生产只读API/Web5a2a05da/0.9.3，外网JSON DB正常；未把该健康结果当业务验收。
+- 已实现：认证/会话、HR账号管理、来源元数据及Web入口；已提交：独立功能分支，未合main/推送；已上线：无；业务验收：待用户隔离预览。
+- 下一步：完成本人设密页面专项、只提交本批改动，固定5180给用户。未关联员工的便利关联码入口仍待选择；当前已有身份的开通/暂停/恢复可用，旧手工关联保留且受正式HR账号管理能力保护，不自动按姓名认领。
+
+## 2026-12-07 集中验证回执
+
+- 原问题与需求：共享默认密码不能用于已交付账号，暂停仍需测试、恢复保留本人密码/权限/数据，测试来源可追踪。服务账号ADMIN独立。
+- API最终集中全量324套6430项通过；快照951个文件可追溯。之后仅auth.service及account-login.service.spec追加canonical身份关联id回归（不依赖旧User身份副本），先RED后3套49项及API构建、真实Nest/PG13场景通过。未变范围复用全量结果，不声称最终6431项全量又执行。
+- 来源3套9项、真实PG15场景及全仓迁移104表覆盖；迁移/备份恢复专项4个检查通过。最初断言把原有updated_at触发器维护时间视为业务变动；确认仅enabled映射行更新时间后，改为精确验证该例外，密码/权限/其他原字段和未映射行均不变。
+- Web生产构建和类型检查通过；纯测试40项及本人钉钉错误helper6项通过，实际Vue mock HTTP6场景只列组件证据。真实隔离PC1440/手机390账号状态/来源2场景通过，0console/pageerror、0失败API、0红色提示、0外部业务请求。修掉关闭的未授权档案编辑组件仍预加载岗位目录导致红toast的问题，实际岗位越权请求已归零。
+- 最终新API本人设密真实UI专项PC/手机2场景通过：页面输入→正式密码表单登录→暂停旧会话401→0000测试无设密→恢复原本人密码登录。虚构EMP已GET确认paused，自有临时5181已关闭；没有通过拦截模块或mock API改变产品逻辑。
+- 集成/静态独立复核4个P1（旧公共密码改密回退、权限修改锁后资格、测试管理员薪酬授权与集成配置写旁路）已修复并回归；最终canonical关联id增量复核无新阻断。技术检查不等于真实钉钉平台或HR业务签收。
+- 固定预览http://localhost:5180/login?redirect=/users；原5173属于其他worktree，未更改。5180是本轮虚构库/文件与模拟外部钉钉身份，可选虚构HR与员工；非通用全站预览。owner/pid/随机容器及端口只在本地test-results/account-access-real-preview.json记录，不入库凭据。
+- 生产切换仍需用户发布指令和当前绑定/旧密码分类清单核定、备份、最终镜像与回滚基线。无真实员工、权限、密码、生产迁移或部署变更；旧强密码摘要保留但不自动标为本人可信。后台任务后续来源unknown、业务TRUNCATE/DBA/文件本体不在逐行覆盖内；不提供自动删除。

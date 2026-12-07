@@ -93,7 +93,7 @@ for (const failure of ['missing-code', 'auth-error']) test(`archive OAuth ${fail
   if (failure === 'auth-error') await page.route('**/api/v1/auth/dingtalk', route => route.fulfill({ status: 403, json: { message: '账号未开通' } }));
   await page.goto(path + '#preview=signed-token');
   await page.getByRole('button', { name: '选择钉钉账号/组织登录' }).click();
-  await expect(page.getByText(failure === 'missing-code' ? '缺少钉钉授权码' : '该钉钉账号尚未同步到系统，请联系 HR 或系统管理员后重试')).toBeVisible();
+  await expect(page.getByText(failure === 'missing-code' ? '缺少钉钉授权码' : '该账号尚未开通正式使用，请联系人事开通后重试')).toBeVisible();
   await expect(page).toHaveURL(`/login?redirect=${path}`);
   expect(await page.evaluate(() => sessionStorage.getItem('archive-assistant:oauth-return'))).toBeNull();
   expect(await page.evaluate(reference => sessionStorage.getItem(`archive-assistant:${reference}`), ref)).toBe('signed-token');
@@ -112,7 +112,7 @@ test('ordinary callback error retains query redirect', async ({ page }) => {
   await page.route('**/api/v1/auth/dingtalk', route => route.fulfill({ status: 403, json: { message: '账号未开通' } }));
   await page.goto('/auth/callback?code=mock-code&redirect=%2Fusers');
   await expect(page).toHaveURL('/login?redirect=/users');
-  await expect(page.getByText('该钉钉账号尚未同步到系统，请联系 HR 或系统管理员后重试')).toBeVisible();
+  await expect(page.getByText('该账号尚未开通正式使用，请联系人事开通后重试')).toBeVisible();
 });
 
 test('ordinary callback rejects external query redirect', async ({ page }) => {

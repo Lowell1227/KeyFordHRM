@@ -9,7 +9,7 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 describe('JwtAuthGuard live employee authorization', () => {
   function setup(overrides: Record<string, unknown> = {}) {
     const currentUser = {
-      id: 'employee-1', name: 'Virtual employee', employeeNo: '300', accountType: 'employee',
+      id: 'employee-1', name: 'Virtual employee', employeeNo: '300', accountType: 'employee', accountAccessState: 'enabled', authVersion: 0,
       status: 'active', archivedAt: null, deletedAt: null, sysRole: 'employee', deptId: 'dept-current',
       isAssessorOnly: false, canViewAll: false, hrCapabilities: [], ...overrides,
     };
@@ -23,7 +23,7 @@ describe('JwtAuthGuard live employee authorization', () => {
     const reflector = { getAllAndOverride: jest.fn().mockReturnValue(false) };
     const guard = new (JwtAuthGuard as any)(reflector as unknown as Reflector, jwt, auth) as JwtAuthGuard;
     const payload = {
-      sub: currentUser.id, name: 'Old name', employeeNo: '300', sysRole: 'hr', deptId: 'dept-old',
+      loginMode: 'formal', authMethod: 'password', authVersion: 0, authenticatedAt: 1, sub: currentUser.id, name: 'Old name', employeeNo: '300', sysRole: 'hr', deptId: 'dept-old',
       isAssessorOnly: true, canViewAll: true, hrCapabilities: ['employee_archive_review'],
     };
     const request: any = { headers: { authorization: `Bearer ${jwt.sign(payload)}` } };
@@ -38,7 +38,7 @@ describe('JwtAuthGuard live employee authorization', () => {
     const { guard, context, request } = setup({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] });
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(request.user).toEqual({
-      id: 'employee-1', name: 'Virtual employee', sysRole: 'hr_user', deptId: 'dept-current',
+      loginMode: 'formal', authMethod: 'password', authVersion: 0, authenticatedAt: 1, id: 'employee-1', name: 'Virtual employee', sysRole: 'hr_user', deptId: 'dept-current',
       isAssessorOnly: false, canViewAll: false, hrCapabilities: ['employee_archive_edit'],
     });
   });

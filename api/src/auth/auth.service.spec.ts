@@ -41,6 +41,7 @@ const eligibleUser = {
   sysRole: 'employee',
   status: 'active',
   accountType: 'employee',
+  accountAccessState: 'enabled', authVersion: 0, personalPasswordVerifiedAt: new Date('2026-01-01'),
   archivedAt: null,
   deletedAt: null,
   dingtalkId: null,
@@ -60,9 +61,10 @@ function createService(enabled: boolean, effectiveDates?: any) {
     user: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
-      findUnique: jest.fn(),
+      findUnique: jest.fn().mockResolvedValue(eligibleUser),
       update: jest.fn(),
     },
+    $queryRaw: jest.fn().mockResolvedValue([]),
     auditLog: { create: jest.fn() },
     externalIdentityBinding: {
       findFirst: jest.fn(),
@@ -292,6 +294,7 @@ describe('AuthService local identity boundary', () => {
   it('独立系统服务账号不要求人事任职记录', async () => {
     const { service, prisma } = createService(false);
     prisma.user.findFirst.mockResolvedValue({ ...eligibleUser, accountType: 'service' });
+    prisma.user.findUnique.mockResolvedValue({ ...eligibleUser, accountType: 'service' });
     prisma.employmentRecord.findFirst.mockResolvedValue(null);
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     await expect(service.localLogin({ employeeNo: eligibleUser.employeeNo, password: 'virtual-password' }))
@@ -312,10 +315,8 @@ describe('AuthService local identity boundary', () => {
 
   it('工号密码与当前有效任职都通过时签发令牌', async () => {
     const { service, prisma, jwt } = createService(false);
-    prisma.user.findFirst.mockResolvedValue({
-      ...eligibleUser,
-      hrCapabilities: ['employee_archive_edit'],
-    });
+    prisma.user.findFirst.mockResolvedValue({ ...eligibleUser, hrCapabilities: ['employee_archive_edit'] });
+    prisma.user.findUnique.mockResolvedValue({ ...eligibleUser, hrCapabilities: ['employee_archive_edit'] });
     prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'employment-1', employeeStatus: 'active' });
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
@@ -324,7 +325,7 @@ describe('AuthService local identity boundary', () => {
       password: 'correct-password',
     })).resolves.toMatchObject({
       token: 'test-token',
-      passwordChangeRequired: true,
+      passwordChangeRequired: false,
       user: { id: eligibleUser.id },
     });
     expect(jwt.signAsync).toHaveBeenCalledWith(expect.objectContaining({
@@ -333,33 +334,36 @@ describe('AuthService local identity boundary', () => {
     }));
   });
 
-  it('修改密码只接受4至6位数字且不能继续使用0000', async () => {
+  it('个人密码拒绝过短或全零值', async () => {
     const { service, prisma } = createService(false);
     prisma.user.findUnique.mockResolvedValue(eligibleUser);
 
     await expect((service as any).changePassword(
       eligibleUser.id,
       { password: '0000', confirmPassword: '0000' },
-    )).rejects.toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('0000') }) });
+    )).rejects.toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('全零') }) });
     await expect((service as any).changePassword(
       eligibleUser.id,
       { password: '12ab', confirmPassword: '12ab' },
-    )).rejects.toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('4至6位数字') }) });
+    )).rejects.toMatchObject({ response: expect.objectContaining({ message: expect.stringContaining('8至64') }) });
   });
 
   it('修改密码成功后清除首次改密标记并写审计', async () => {
     const { service, prisma } = createService(false);
     prisma.user.findUnique.mockResolvedValue(eligibleUser);
-    prisma.user.update.mockResolvedValue({ ...eligibleUser, mustChangePassword: false });
+    prisma.user.update.mockResolvedValue({ ...eligibleUser, mustChangePassword: false, authVersion: 1 });
+    prisma.employmentRecord.findFirst.mockResolvedValue({ employeeStatus: 'active' });
     (bcrypt.hash as jest.Mock).mockResolvedValue('new-hash');
 
     await expect((service as any).changePassword(
       eligibleUser.id,
-      { password: '12345', confirmPassword: '12345' },
-    )).resolves.toEqual({ success: true });
+      { password: 'fictional-personal-pass', confirmPassword: 'fictional-personal-pass' },
+      { id: eligibleUser.id, loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now(), authVersion: 0 },
+    )).resolves.toMatchObject({ token: 'test-token', passwordChangeRequired: false });
     expect(prisma.user.update).toHaveBeenCalledWith({
       where: { id: eligibleUser.id },
-      data: { passwordHash: 'new-hash', mustChangePassword: false },
+      data: { passwordHash: 'sha256-bcrypt$new-hash', mustChangePassword: false, personalPasswordVerifiedAt: expect.any(Date), authVersion: { increment: 1 } },
+      include: { dept: true },
     });
     expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ action: 'change_password', userId: eligibleUser.id }),

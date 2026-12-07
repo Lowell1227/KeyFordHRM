@@ -9,6 +9,10 @@ export interface AuthUser {
   isAssessorOnly: boolean;
   canViewAll: boolean;
   hrCapabilities?: string[];
+  loginMode?: 'test' | 'formal';
+  authMethod?: 'test_password' | 'password' | 'dingtalk' | 'service' | 'preview';
+  authVersion?: number;
+  authenticatedAt?: number;
 }
 
 /** JWT 签发载荷（sub=用户id）。 */
@@ -24,4 +28,8 @@ export interface JwtPayload {
   hrCapabilities?: string[];
   iat?: number;
   exp?: number;
+  loginMode?: 'test' | 'formal';
+  authMethod?: 'test_password' | 'password' | 'dingtalk' | 'service' | 'preview';
+  authVersion?: number;
+  authenticatedAt?: number;
 }

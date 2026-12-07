@@ -23,13 +23,13 @@ export class AuthController {
   /** 当前登录用户信息。 */
   @Get('me')
   async me(@CurrentUser() authUser: AuthUser) {
-    return this.authService.getMe(authUser.id);
+    return this.authService.getMe(authUser.id, authUser);
   }
 
   @Post('change-password')
   @HttpCode(200)
   async changePassword(@Body() dto: ChangePasswordDto, @CurrentUser() authUser: AuthUser) {
-    return this.authService.changePassword(authUser.id, dto);
+    return this.authService.changePassword(authUser.id, dto, authUser);
   }
 
   /** 钉钉免密登录（占位）。 */

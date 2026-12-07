@@ -7,9 +7,9 @@ defineProps<{
   permissionLabel: string;
   dingtalkLabel: string;
   canEdit: boolean;
-  canReset?: boolean;
+  canViewRelations?: boolean;
 }>();
-const emit = defineEmits<{ settings: []; password: [] }>();
+const emit = defineEmits<{ settings: [] }>();
 </script>
 
 <template>
@@ -20,11 +20,10 @@ const emit = defineEmits<{ settings: []; password: [] }>();
       <dl>
         <div><dt>系统权限</dt><dd>{{ permissionLabel }}<span v-if="user.canViewAll"> · 全量只读</span></dd></div>
         <div><dt>钉钉登录</dt><dd>{{ dingtalkLabel }}</dd></div>
-        <div><dt>直属下属</dt><dd><DirectReportsPopover :user-id="user.id" :user-name="user.name" :count="user.directReportCount" /></dd></div>
+        <div v-if="canViewRelations !== false"><dt>直属下属</dt><dd><DirectReportsPopover :user-id="user.id" :user-name="user.name" :count="user.directReportCount" /></dd></div>
       </dl>
-      <div v-if="canEdit || canReset" class="personnel-more__commands">
+      <div v-if="canEdit" class="personnel-more__commands">
         <el-button v-if="canEdit" link type="primary" @click="emit('settings')">人员设置</el-button>
-        <el-button v-if="canReset" link type="primary" @click="emit('password')">重置密码</el-button>
       </div>
     </section>
   </el-popover>

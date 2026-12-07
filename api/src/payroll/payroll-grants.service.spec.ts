@@ -10,7 +10,7 @@ const subjectId = '33333333-3333-4333-8333-333333333333';
 const grantId = '44444444-4444-4444-8444-444444444444';
 const unknownId = '55555555-5555-4555-8555-555555555555';
 const timestamp = '2037-01-01T00:00:00.000Z';
-const actor = { id: adminId, sysRole: 'system_admin', isAssessorOnly: false } as any;
+const actor = { id: adminId, loginMode: 'formal', authVersion: 0, sysRole: 'system_admin', isAssessorOnly: false } as any;
 
 function matches(row: any, where: any): boolean {
   return !!row && Object.entries(where).every(([key, value]: [string, any]) => {
@@ -28,7 +28,7 @@ function project(row: any, select: any): any {
 }
 function fixture(existing?: Record<string, any>) {
   const person = (id: string, role = 'employee') => ({ id, name: 'Fictional person', employeeNo: id === adminId ? 'ADMIN-F' : 'STAFF-F',
-    sysRole: role, status: 'active', isAssessorOnly: false, deletedAt: null, archivedAt: null, privateField: 'not-for-grant-metadata' });
+    sysRole: role, authVersion: 0, accountType: 'employee', accountAccessState: 'enabled', status: 'active', isAssessorOnly: false, deletedAt: null, archivedAt: null, privateField: 'not-for-grant-metadata' });
   const state = { users: [person(adminId, 'system_admin'), person(userId)], subjects: [{ id: subjectId, name: 'Fictional directory', isActive: true }],
     grant: existing ? { id: grantId, subjectId, userId, capabilities: ['payroll_view'], revokedAt: null, grantedById: adminId,
       createdAt: new Date(timestamp), updatedAt: new Date(timestamp), ...existing } : null as any, events: [] as any[] };
@@ -78,6 +78,11 @@ function fixture(existing?: Record<string, any>) {
 const input = (overrides: any = {}) => ({ subjectId, userId, capabilities: ['payroll_view'], expectedUpdatedAt: null, reason: 'Fictional approved access', ...overrides });
 
 describe('payroll grant administration metadata', () => {
+  it('test login cannot save grants even when the current database role is administrator', async () => {
+    const f = fixture();
+    await expect(f.service().save(input(), { ...actor, loginMode: 'test' })).rejects.toThrow(ForbiddenException);
+    expect(f.state.events).toEqual([]);
+  });
   it.each(['list', 'options', 'save', 'revoke', 'events'])('does not trust a claimed admin role for %s', async operation => {
     const f = fixture(); f.state.users[0].sysRole = 'employee';
     const service = f.service();

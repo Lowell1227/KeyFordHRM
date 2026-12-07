@@ -89,10 +89,9 @@ export const useAuthStore = defineStore('auth', {
       this.user = user;
       useNotificationStore().setSession(user.id);
     },
-    async changePassword(password: string, confirmPassword: string) {
-      await authApi.changePassword(password, confirmPassword);
-      this.passwordChangeRequired = false;
-      localStorage.setItem(PASSWORD_CHANGE_REQUIRED_KEY, 'false');
+    async changePassword(password: string, confirmPassword: string, currentPassword?: string) {
+      const res = await authApi.changePassword(password, confirmPassword, currentPassword);
+      this.setSession(res.token, res.user, res.expiresIn, res.passwordChangeRequired);
     },
     /**
      * 启动期 hydration：token 已存在但 user 为空时，拉取当前用户信息。

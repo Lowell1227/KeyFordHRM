@@ -17,6 +17,8 @@ export type NavigationUser = {
   hrCapabilities?: HrCapability[];
   isAssessorOnly?: boolean;
   payrollAccess?: PayrollAccess;
+  canManageEmployeeAccounts?: boolean;
+  loginMode?: 'test' | 'formal';
 };
 
 export function navigationTarget(path: string, current: { path: string; query: Record<string, unknown> }): string | { path: string; query: Record<string, string> } {
@@ -45,9 +47,10 @@ const moduleDefinitions: Record<
 };
 
 export function canAccessRoute(
-  route: Pick<RouteRecordRaw, 'meta'>,
+  route: Pick<RouteRecordRaw, 'meta'> & { name?: unknown },
   user: NavigationUser,
 ): boolean {
+  if (route.name === 'Users' && user.loginMode === 'formal' && user.canManageEmployeeAccounts && !user.isAssessorOnly) return true;
   const access = user.payrollAccess;
   if (route.meta?.payrollOnly) {
     return Boolean(access?.enabled && route.meta.payrollCapabilities?.length

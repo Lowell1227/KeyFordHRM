@@ -11,6 +11,7 @@ import { Roles } from '@/common/decorators/roles.decorator';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { AuthUser } from '@/common/types/auth.types';
 import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
+import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
 
 @Controller('users')
 export class UsersController {
@@ -19,7 +20,7 @@ export class UsersController {
   /** GET /users — 查询用户列表（HR / system_admin） */
   @Get()
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review', 'organization_edit', 'cycle_plan_edit', 'cycle_plan_review')
+  @HrCapabilities('employee_archive_edit', 'employee_archive_review', 'organization_edit', 'cycle_plan_edit', 'cycle_plan_review', 'employee_account_manage')
   findAll(@Query() dto: UserQueryDto, @CurrentUser() viewer: AuthUser) {
     return this.usersService.findAll(dto, viewer);
   }
@@ -79,6 +80,7 @@ export class UsersController {
 
   /** PATCH /users/:id/settings — 更新系统权限；关系字段只作旧客户端拦截。 */
   @Patch(':id/settings')
+  @FormalLoginRequired()
   @Roles(SysRole.system_admin, SysRole.hr)
   updateSettings(
     @Param('id', new ParseUUIDPipe()) id: string,
@@ -90,16 +92,19 @@ export class UsersController {
 
   /** PATCH /users/:id/role — 更新系统权限（system_admin，旧路径保留兼容） */
   @Patch(':id/role')
+  @FormalLoginRequired()
   @Roles(SysRole.system_admin)
   updateRole(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateRoleDto,
+    @CurrentUser() operator: AuthUser,
   ) {
-    return this.usersService.updateRole(id, dto);
+    return this.usersService.updateRole(id, dto, operator);
   }
 
   /** PATCH /users/:id/password — 设置密码（system_admin / HR） */
   @Patch(':id/password')
+  @FormalLoginRequired()
   @Roles(SysRole.system_admin, SysRole.hr)
   setPassword(
     @Param('id', new ParseUUIDPipe()) id: string,

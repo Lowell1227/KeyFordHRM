@@ -2,7 +2,8 @@ import { BadRequestException, ForbiddenException, Injectable, NotFoundException,
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { AccountType, ExternalIdentityProvider, ExternalIdentityStatus, User, UserStatus } from '@prisma/client';
-import * as bcrypt from 'bcrypt';
+import { hashPersonalPassword, verifyPersonalPassword } from './personal-password';
+import { accountLoginMode, canManageEmployeeAccounts, canUseCredentialProof, validatePersonalPassword, type AuthMethod, type LoginMode } from './account-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { DingtalkService } from '../dingtalk/dingtalk.service';
 import { ERROR_CODE } from '../common/constants/error-codes';
@@ -48,6 +49,12 @@ export interface LoginResponse {
     businessCapabilities: BusinessCapabilities;
     hrCapabilities: HrCapability[];
     payrollAccess?: PayrollAccess;
+    loginMode: LoginMode;
+    authMethod: AuthMethod;
+    accountAccessState: string | null;
+    personalPasswordConfigured: boolean;
+    canManageEmployeeAccounts: boolean;
+    credentialSetupAllowed: boolean;
   };
 }
 
@@ -74,15 +81,7 @@ export class AuthService {
       include: { dept: true },
     });
 
-    if (!user || !user.passwordHash) {
-      throw new UnauthorizedException({
-        code: ERROR_CODE.UNAUTHORIZED,
-        message: '工号或密码错误',
-      });
-    }
-
-    const valid = await bcrypt.compare(dto.password, user.passwordHash);
-    if (!valid) {
+    if (!user) {
       throw new UnauthorizedException({
         code: ERROR_CODE.UNAUTHORIZED,
         message: '工号或密码错误',
@@ -98,14 +97,33 @@ export class AuthService {
     if (refreshedUser.employeeNo !== dto.employeeNo) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '请使用当前任职工号登录' });
     }
-    await this.assertLoginEligibility(refreshedUser);
-    return this.issueToken(refreshedUser, refreshedUser.mustChangePassword);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
+      const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: true } });
+      if (!current || current.employeeNo !== dto.employeeNo) throw new UnauthorizedException('工号或密码错误');
+      await this.assertLoginEligibility(current);
+      const mode = accountLoginMode(current, dto.password);
+      if (mode === 'formal' && (!current.passwordHash || (current.accountType !== AccountType.service && !current.personalPasswordVerifiedAt)
+        || !await verifyPersonalPassword(dto.password, current.passwordHash))) throw new UnauthorizedException('工号或密码错误');
+      return this.issueToken(current, false, { loginMode: mode,
+        authMethod: current.accountType === AccountType.service ? 'service' : mode === 'test' ? 'test_password' : 'password', authenticatedAt: Date.now() });
+    });
   }
 
   /** 钉钉免密登录（结构占位）。 */
   async dingtalkLogin(dto: DingTalkLoginDto): Promise<LoginResponse> {
     const user = await this.resolveUserByAuthCode(dto.authCode, dto.loginMode);
-    return this.issueToken(user, false);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
+      const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: true } });
+      const binding = await tx.externalIdentityBinding.findFirst({ where: { id: user.authenticatedBindingId, userId: user.id, provider: ExternalIdentityProvider.dingtalk,
+        status: ExternalIdentityStatus.enabled, endedAt: null } });
+      if (!current || !binding || current.accountAccessState !== 'enabled' || current.accountType === AccountType.service) {
+        throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
+      }
+      await this.assertLoginEligibility(current);
+      return this.issueToken(current, false, { loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now() });
+    });
   }
 
   /** 返回由后端开关控制的固定测试身份，不向浏览器下发任何密码。 */
@@ -183,11 +201,11 @@ export class AuthService {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '账号不是受控测试身份' });
     }
 
-    return this.issueToken(user, false);
+    return this.issueToken(user, false, { loginMode: 'test', authMethod: 'preview', authenticatedAt: Date.now() });
   }
 
   /** 获取当前登录用户详情（含部门、直属上级）。 */
-  async getMe(userId: string) {
+  async getMe(userId: string, session?: AuthUser) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId, deletedAt: null },
       include: {
@@ -224,30 +242,31 @@ export class AuthService {
       avatarUrl: user.avatarUrl,
       businessCapabilities,
       hrCapabilities: user.hrCapabilities as HrCapability[],
+      ...this.authenticationMetadata(user, session),
       ...(this.payroll?.enabled() ? { payrollAccess: await this.payroll.getAccess(user) } : {}),
     };
   }
 
-  async changePassword(userId: string, dto: ChangePasswordDto): Promise<{ success: boolean }> {
-    if (dto.password !== dto.confirmPassword) {
-      throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '两次输入的密码不一致' });
-    }
-    if (!/^\d{4,6}$/.test(dto.password)) {
-      throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '密码必须为4至6位数字' });
-    }
-    if (dto.password === '0000') {
-      throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '新密码不能继续使用0000' });
-    }
-
-    const user = await this.prisma.user.findUnique({ where: { id: userId, deletedAt: null } });
-    if (!user) {
-      throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '用户不存在或已被禁用' });
-    }
-    const passwordHash = await bcrypt.hash(dto.password, 10);
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({
+  async changePassword(userId: string, dto: ChangePasswordDto, session?: AuthUser): Promise<LoginResponse> {
+    validatePersonalPassword(dto.password, dto.confirmPassword);
+    if (!session || session.id !== userId || session.loginMode !== 'formal') throw new ForbiddenException('测试登录不能设置个人密码，请先由人事开通并通过本人钉钉验证');
+    const passwordHash = await hashPersonalPassword(dto.password);
+    return this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+      const user = await tx.user.findUnique({ where: { id: userId } });
+      if (!user || user.authVersion !== session.authVersion) throw new UnauthorizedException('登录状态已更新，请重新登录');
+      await this.assertLoginEligibility(user);
+      if (user.accountType !== AccountType.service && user.accountAccessState !== 'enabled') throw new ForbiddenException('账号尚未开通正式使用');
+      const proof = user.accountType !== AccountType.service && canUseCredentialProof(session);
+      if (!proof && (!dto.currentPassword || /^0+$/.test(dto.currentPassword) || !user.passwordHash
+        || (user.accountType !== AccountType.service && !user.personalPasswordVerifiedAt)
+        || !await verifyPersonalPassword(dto.currentPassword, user.passwordHash))) {
+        throw new ForbiddenException('请重新通过本人钉钉验证，或输入正确的当前个人密码');
+      }
+      const updated = await tx.user.update({
         where: { id: userId },
-        data: { passwordHash, mustChangePassword: false },
+        data: { passwordHash, mustChangePassword: false, personalPasswordVerifiedAt: new Date(), authVersion: { increment: 1 } },
+        include: { dept: true },
       });
       await tx.auditLog.create({
         data: {
@@ -259,15 +278,15 @@ export class AuthService {
           newValue: { changedAt: Date.now() },
         },
       });
+      return this.issueToken(updated, false, { loginMode: 'formal', authMethod: user.accountType === AccountType.service ? 'service' : 'password', authenticatedAt: Date.now() });
     });
-    return { success: true };
   }
 
   /**
    * 根据钉钉 authCode 解析用户：
    * 调钉钉 API 换 unionId → 查当前启用身份关联 → 校验权威任职 → 返回 User。
    */
-  private async resolveUserByAuthCode(authCode: string, loginMode: DingTalkLoginDto['loginMode']): Promise<User> {
+  private async resolveUserByAuthCode(authCode: string, loginMode: DingTalkLoginDto['loginMode']): Promise<User & { authenticatedBindingId: string }> {
     const unionId = await this.dingtalk.getAuthCodeUnionId(authCode, loginMode);
 
     const binding = await this.prisma.externalIdentityBinding.findFirst({
@@ -308,6 +327,7 @@ export class AuthService {
     if (!refreshedBinding || refreshedBinding.status !== ExternalIdentityStatus.enabled) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
     }
+    if (refreshedBinding.user.accountAccessState !== 'enabled') throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
     await this.assertLoginEligibility(refreshedBinding.user);
 
     await this.prisma.externalIdentityBinding.update({
@@ -315,7 +335,7 @@ export class AuthService {
       data: { lastLoginAt: new Date() },
     });
 
-    return refreshedBinding.user;
+    return { ...refreshedBinding.user, authenticatedBindingId: refreshedBinding.id };
   }
 
   /** 所有真实登录方式都以员工主数据中的当前有效任职作为准入依据。 */
@@ -367,10 +387,20 @@ export class AuthService {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
     }
     await this.assertLoginEligibility(user, at);
+    if (user.authVersion !== undefined && (payload.authVersion !== user.authVersion
+      || !payload.loginMode || !payload.authMethod)) throw new UnauthorizedException('登录状态已更新，请重新登录');
+    if (user.accountType !== AccountType.service) {
+      const expectedMode = user.accountAccessState === 'enabled' ? 'formal' : 'test';
+      if (payload.loginMode !== expectedMode || (expectedMode === 'formal' && !['password', 'dingtalk'].includes(payload.authMethod ?? ''))
+        || (expectedMode === 'test' && !['test_password', 'preview'].includes(payload.authMethod ?? ''))) {
+        throw new UnauthorizedException('账号使用状态已变更，请重新登录');
+      }
+    }
     return {
       id: user.id, name: user.name, sysRole: user.sysRole, deptId: user.deptId,
       isAssessorOnly: user.isAssessorOnly, canViewAll: user.canViewAll,
       hrCapabilities: user.hrCapabilities ?? [],
+      loginMode: payload.loginMode, authMethod: payload.authMethod, authVersion: payload.authVersion, authenticatedAt: payload.authenticatedAt,
     };
   }
 
@@ -378,6 +408,10 @@ export class AuthService {
   async issueToken(
     user: User & { dept?: { name: string } | null },
     passwordChangeRequired = false,
+    authentication: { loginMode: LoginMode; authMethod: AuthMethod; authenticatedAt: number } = {
+      loginMode: user.accountType === AccountType.service ? 'formal' : 'test',
+      authMethod: user.accountType === AccountType.service ? 'service' : 'preview', authenticatedAt: Date.now(),
+    },
   ): Promise<LoginResponse> {
     const payload: JwtPayload = {
       sub: user.id,
@@ -388,6 +422,7 @@ export class AuthService {
       isAssessorOnly: user.isAssessorOnly,
       canViewAll: user.canViewAll,
       hrCapabilities: user.hrCapabilities as HrCapability[],
+      ...authentication, authVersion: user.authVersion ?? 0,
     };
 
     const token = await this.jwt.signAsync(payload);
@@ -411,8 +446,19 @@ export class AuthService {
         canViewAll: user.canViewAll,
         businessCapabilities,
         hrCapabilities: user.hrCapabilities as HrCapability[],
+        ...this.authenticationMetadata(user, authentication),
         ...(this.payroll?.enabled() ? { payrollAccess: await this.payroll.getAccess(user) } : {}),
       },
+    };
+  }
+
+  private authenticationMetadata(user: User, session?: Partial<AuthUser>) {
+    const loginMode: LoginMode = session?.loginMode ?? (user.accountType === AccountType.service ? 'formal' : 'test');
+    const authMethod: AuthMethod = session?.authMethod ?? (user.accountType === AccountType.service ? 'service' : 'preview');
+    return { loginMode, authMethod, accountAccessState: user.accountType === AccountType.service ? null : user.accountAccessState,
+      personalPasswordConfigured: Boolean(user.passwordHash && (user.accountType === AccountType.service || user.personalPasswordVerifiedAt)),
+      canManageEmployeeAccounts: canManageEmployeeAccounts({ ...user, loginMode }),
+      credentialSetupAllowed: user.accountType !== AccountType.service && user.accountAccessState === 'enabled' && canUseCredentialProof(session ?? {}),
     };
   }
 

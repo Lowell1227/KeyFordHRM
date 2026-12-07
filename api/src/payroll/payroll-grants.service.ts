@@ -37,13 +37,18 @@ export class PayrollGrantsService {
     }
     return value;
   }
-  private async administrator(tx: Prisma.TransactionClient, actor: AuthUser) {
+  private async administrator(tx: Prisma.TransactionClient, actor: AuthUser, writing = false) {
     if (!actor || !isUUID(actor.id) || actor.isAssessorOnly) throw new ForbiddenException('仅有效系统管理员可维护薪酬授权');
+    if (writing && actor.loginMode !== 'formal') throw new ForbiddenException('测试登录不能修改薪酬授权');
     const current = await tx.user.findUnique({ where: { id: actor.id.toLowerCase() }, select: {
       id: true, sysRole: true, status: true, isAssessorOnly: true, archivedAt: true, deletedAt: true,
+      authVersion: true, accountType: true, accountAccessState: true,
     } });
     if (!current || current.sysRole !== SysRole.system_admin || current.status !== 'active' || current.isAssessorOnly || current.archivedAt || current.deletedAt) {
       throw new ForbiddenException('仅有效系统管理员可维护薪酬授权');
+    }
+    if (writing && (current.authVersion !== actor.authVersion || (current.accountType !== 'service' && current.accountAccessState !== 'enabled'))) {
+      throw new ForbiddenException('系统管理资格已变更，请重新登录');
     }
     return current;
   }
@@ -107,9 +112,9 @@ export class PayrollGrantsService {
   async save(value: unknown, actor: AuthUser): Promise<PayrollGrantRow> {
     const input = this.input(PayrollGrantSaveDto, value);
     return this.write(async tx => {
-      await this.administrator(tx, actor);
+      await this.administrator(tx, actor, true);
       await this.lock(tx, input.subjectId, input.userId, actor.id);
-      const admin = await this.administrator(tx, actor);
+      const admin = await this.administrator(tx, actor, true);
       const subject = await tx.contractSubject.findUnique({ where: { id: input.subjectId }, select: { isActive: true } });
       if (!subject?.isActive) throw new BadRequestException('请选择有效公司目录');
       const user = await tx.user.findUnique({ where: { id: input.userId }, select: { id: true, status: true, isAssessorOnly: true, deletedAt: true, archivedAt: true } });
@@ -131,11 +136,11 @@ export class PayrollGrantsService {
     if (!isUUID(id)) throw new BadRequestException('授权记录标识无效');
     const input = this.input(PayrollGrantRevokeDto, value);
     return this.write(async tx => {
-      await this.administrator(tx, actor);
+      await this.administrator(tx, actor, true);
       const identity = await tx.payrollGrant.findUnique({ where: { id: id.toLowerCase() }, select: { subjectId: true, userId: true } });
       if (!identity) throw new NotFoundException('授权记录不存在');
       await this.lock(tx, identity.subjectId, identity.userId, actor.id);
-      await this.administrator(tx, actor);
+      await this.administrator(tx, actor, true);
       const before = await tx.payrollGrant.findUnique({ where: { id: id.toLowerCase() }, select: grantSelect });
       if (!before) throw new NotFoundException('授权记录不存在');
       this.checkVersion(before, input.expectedUpdatedAt);

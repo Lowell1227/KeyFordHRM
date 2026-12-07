@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, HttpException, Injectable, Int
 import { ConfigService } from '@nestjs/config';
 import { createDecipheriv, createHash } from 'crypto';
 import { Worker } from 'worker_threads';
-import * as bcrypt from 'bcrypt';
+import { verifyPersonalPassword } from '../auth/personal-password';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/common/types/auth.types';
 import { canExportArchiveFields } from './roster-export-catalog';
@@ -18,6 +18,7 @@ export class RosterSensitiveExportService {
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
 
   async authorize(viewer: AuthUser, input: SensitiveExportCredentials): Promise<void> {
+    if (viewer.loginMode !== 'formal') throw new ForbiddenException('测试登录不能导出身份证号或银行卡号，请使用正式身份');
     if (!['system_admin', 'hr', 'hr_user'].includes(viewer.sysRole) || !canExportArchiveFields(viewer)) {
       throw new ForbiddenException('没有导出身份证号或银行卡号的权限');
     }
@@ -36,12 +37,15 @@ export class RosterSensitiveExportService {
     entry.count++; this.attempts.set(viewer.id, entry);
     const actor = await this.prisma.user.findUnique({ where: { id: viewer.id }, select: {
       passwordHash: true, mustChangePassword: true, status: true, deletedAt: true, archivedAt: true,
+      authVersion: true, accountAccessState: true, accountType: true, personalPasswordVerifiedAt: true,
     } });
     if (!actor || actor.deletedAt || actor.archivedAt || !['active', 'probation'].includes(actor.status)) {
       throw new ForbiddenException('当前账号不可导出身份证号或银行卡号');
     }
+    if (actor.authVersion !== viewer.authVersion || (actor.accountType !== 'service'
+      && (actor.accountAccessState !== 'enabled' || !actor.personalPasswordVerifiedAt))) throw new ForbiddenException('账号状态已更新或尚未设置本人密码，请重新验证');
     if (!actor.passwordHash || actor.mustChangePassword) throw new ForbiddenException('请先设置或修改当前账号密码，再导出身份证号或银行卡号');
-    if (!await bcrypt.compare(input.accountPassword, actor.passwordHash)) throw new ForbiddenException('账号密码不正确');
+    if (!await verifyPersonalPassword(input.accountPassword, actor.passwordHash)) throw new ForbiddenException('账号密码不正确');
     this.attempts.delete(viewer.id);
   }
 

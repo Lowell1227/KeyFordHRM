@@ -20,7 +20,7 @@ describe('calibration HTTP authorization', () => {
     ...Object.fromEntries(['A', 'B', 'C', 'D'].map(grade => [`grade${grade}MaxRatio`, new Prisma.Decimal(0.25)])) };
   const prisma: any = {
     user: { findUnique: jest.fn(async ({ where }: { where: { id: string } }) => ({
-      id: where.id, name: 'Virtual user', employeeNo: where.id, accountType: 'test', status: 'active',
+      id: where.id, name: 'Virtual user', employeeNo: where.id, accountType: 'test', accountAccessState: 'pending', authVersion: 0, status: 'active',
       archivedAt: null, deletedAt: null, sysRole: 'hr_user', deptId: null,
       isAssessorOnly: false, canViewAll: false, hrCapabilities: ['cycle_plan_edit'],
     })) },
@@ -33,7 +33,7 @@ describe('calibration HTTP authorization', () => {
     ['get', `/cycles/${cycleId}/grade-distribution`], ['get', `/cycles/${cycleId}/calibration/tasks/${taskId}`],
     ['post', `/cycles/${cycleId}/calibration/confirm`], ['post', `/cycles/${cycleId}/calibration/reject`],
   ] as const;
-  const token = (id: string) => jwt.sign({ sub: id, employeeNo: id, name: 'Virtual user', sysRole: 'hr_user', hrCapabilities: ['cycle_plan_edit'] });
+  const token = (id: string) => jwt.sign({ loginMode: 'test', authMethod: 'preview', authVersion: 0, sub: id, employeeNo: id, name: 'Virtual user', sysRole: 'hr_user', hrCapabilities: ['cycle_plan_edit'] });
 
   beforeAll(async () => {
     const module = await Test.createTestingModule({

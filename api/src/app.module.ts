@@ -5,7 +5,8 @@ import { SystemConfigurationController } from './system-configuration.controller
 import { SystemConfigurationModule } from './system-configuration/system-configuration.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { JwtModule } from '@nestjs/jwt';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { OperationSourceInterceptor } from './common/operation-source/operation-source.interceptor';
 import { PrismaModule } from './prisma/prisma.module';
 import { IndicatorsModule } from './indicators/indicators.module';
 import { TemplatesModule } from './templates/templates.module';
@@ -113,6 +114,7 @@ import { PerformanceLifecycleModule } from './performance-lifecycle/performance-
   ],
   controllers: [SystemConfigurationController],
   providers: [
+    { provide: APP_INTERCEPTOR, useClass: OperationSourceInterceptor },
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
   ],

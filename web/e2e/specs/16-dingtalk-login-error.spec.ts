@@ -56,7 +56,7 @@ test.describe('DingTalk login error message', () => {
     );
   });
 
-  test('turns an unsynced DingTalk identity into an actionable message', () => {
+  test('turns a legacy account-not-open error into an HR authorization message', () => {
     const error = {
       response: {
         data: {
@@ -66,7 +66,19 @@ test.describe('DingTalk login error message', () => {
     };
 
     expect(dingtalkLoginErrorMessage(error)).toBe(
-      '该钉钉账号尚未同步到系统，请联系 HR 或系统管理员后重试',
+      '该账号尚未开通正式使用，请联系人事开通后重试',
+    );
+  });
+
+  test('turns the formal account access rejection into an HR authorization message', () => {
+    expect(dingtalkLoginErrorMessage({ response: { data: { message: '账号尚未开通正式使用，请联系人事' } } })).toBe(
+      '该账号尚未开通正式使用，请联系人事开通后重试',
+    );
+  });
+
+  test('keeps the safe fallback when an identity is not associated', () => {
+    expect(dingtalkLoginErrorMessage({ response: { data: { message: '钉钉身份尚未关联' } } })).toBe(
+      '钉钉登录失败，请重试；如持续失败请联系 HR 或系统管理员',
     );
   });
 

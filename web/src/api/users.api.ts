@@ -7,6 +7,8 @@ import type {
   UpdateUserSettingsBody,
   UpdateRoleBody,
   SetPasswordBody,
+  EmployeeAccountAccess,
+  AccountAccessState,
 } from '@/types/api.types';
 
 export interface RosterExportModule {
@@ -24,6 +26,15 @@ function apiPatch<T>(url: string, data?: unknown): Promise<T> {
 }
 
 export const usersApi = {
+  getAccountAccess(id: string): Promise<EmployeeAccountAccess> {
+    return apiGet(`/users/${id}/account-access`);
+  },
+  updateAccountAccess(id: string, body: { state: Exclude<AccountAccessState, 'pending'>; version: number; reason?: string }): Promise<Pick<EmployeeAccountAccess, 'state' | 'version'>> {
+    return apiPatch(`/users/${id}/account-access`, body);
+  },
+  resetAccountPassword(id: string, body: { version: number; reason: string }): Promise<{ success: boolean }> {
+    return http.post(`/users/${id}/account-password-reset`, body) as unknown as Promise<{ success: boolean }>;
+  },
   /** 当前操作人可导出的模块和字段。 */
   rosterExportFields(): Promise<RosterExportModule[]> {
     return apiGet('/users/export-fields');

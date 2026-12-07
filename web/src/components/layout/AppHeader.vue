@@ -47,6 +47,11 @@ async function onLogout() {
   await router.push('/login');
   auth.logout();
 }
+
+async function onAccountCommand(command: string) {
+  if (command === 'security') await router.push('/change-password');
+  else if (command === 'logout') await onLogout();
+}
 </script>
 
 <template>
@@ -61,7 +66,7 @@ async function onLogout() {
     <div class="app-header__right">
       <NotificationBell />
 
-      <el-dropdown @command="onLogout">
+      <el-dropdown @command="onAccountCommand">
         <span class="user-chip" data-testid="header-user-menu">
           <UserAvatar :name="userName" :src="auth.user?.avatarUrl" :size="28" />
           <span class="user-name">{{ userName }}</span>
@@ -96,6 +101,7 @@ async function onLogout() {
                 </dl>
               </div>
             </div>
+            <el-dropdown-item command="security" data-testid="header-account-security">账号安全</el-dropdown-item>
             <el-dropdown-item command="logout" data-testid="header-logout">退出登录</el-dropdown-item>
           </el-dropdown-menu>
         </template>

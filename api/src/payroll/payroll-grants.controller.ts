@@ -2,6 +2,7 @@ import { BadRequestException, Body, Controller, Get, Header, Param, ParseUUIDPip
 import { SysRole } from '@prisma/client';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { Roles } from '@/common/decorators/roles.decorator';
+import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
 import type { AuthUser } from '@/common/types/auth.types';
 import { PayrollExceptionFilter } from './payroll-exception.filter';
 import { PayrollResponseInterceptor } from './payroll-response.interceptor';
@@ -26,10 +27,12 @@ export class PayrollGrantsController {
   }
 
   @Post() @Header('Cache-Control', 'no-store, private')
+  @FormalLoginRequired()
   save(@Body(new ValidationPipe({ expectedType: PayrollGrantSaveDto, whitelist: true, forbidNonWhitelisted: true, transform: true })) input: unknown,
     @CurrentUser() actor: AuthUser) { return this.grants.save(input, actor); }
 
   @Post(':id/revoke') @Header('Cache-Control', 'no-store, private')
+  @FormalLoginRequired()
   revoke(@Param('id', new ParseUUIDPipe()) id: string,
     @Body(new ValidationPipe({ expectedType: PayrollGrantRevokeDto, whitelist: true, forbidNonWhitelisted: true, transform: true })) input: unknown,
     @CurrentUser() actor: AuthUser) { return this.grants.revoke(id, input, actor); }

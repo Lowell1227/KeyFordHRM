@@ -11,6 +11,7 @@ import { Prisma } from "@prisma/client";
 import { createHash, randomUUID } from "crypto";
 import { isISO8601 } from "class-validator";
 import { PrismaService } from "@/prisma/prisma.service";
+import { AuthUser } from "@/common/types/auth.types";
 import { AiConfigService } from "@/ai-progress/ai-config.service";
 import { DingtalkService } from "@/dingtalk/dingtalk.service";
 import { DingtalkRecruitmentService } from "@/dingtalk/dingtalk-recruitment.service";
@@ -205,11 +206,12 @@ export class SystemConfigurationsService {
       return views;
     });
   }
-  async createMailbox(actorId: string): Promise<SystemConfigurationView> {
+  async createMailbox(actorId: string, session?: AuthUser): Promise<SystemConfigurationView> {
     return this.save(
       `recruitment-mail:${randomUUID()}`,
       { expectedRevision: 0, values: { RECRUITMENT_MAIL_ENABLED: false } },
       actorId,
+      session,
     );
   }
 
@@ -244,6 +246,7 @@ export class SystemConfigurationsService {
     id: string,
     dto: SaveConfiguration,
     actorId: string,
+    session?: AuthUser,
   ): Promise<SystemConfigurationView> {
     const def = definition(id);
     this.revision(dto?.expectedRevision);
@@ -258,7 +261,7 @@ export class SystemConfigurationsService {
     )
       throw new BadRequestException("配置格式不正确");
     const changes = this.validateValues(def, dto.values);
-    await this.mutate(actorId, async (tx) => {
+    await this.mutateForSession(session, actorId, async (tx) => {
       const old = await this.read(tx, def, dto.expectedRevision);
       const values = old
         ? decryptConfiguration(this.config, def.id, old.draft)
@@ -302,10 +305,11 @@ export class SystemConfigurationsService {
     id: string,
     dto: VerifyConfiguration,
     actorId: string,
+    session?: AuthUser,
   ): Promise<SystemConfigurationView> {
     const def = definition(id);
     this.testDto(dto, true);
-    const initial = await this.mutate(actorId, async (tx) => {
+    const initial = await this.mutateForSession(session, actorId, async (tx) => {
       const stored = await this.read(tx, def, dto.expectedRevision);
       if (!stored) throw new BadRequestException("请先保存配置草稿");
       const shared = def.dependency ? await this.sharedInDb(tx) : null;
@@ -374,7 +378,7 @@ export class SystemConfigurationsService {
             ? "连接核验未通过，请检查凭据、平台权限及网络配置"
             : "只读核验未通过，请检查样本、字段、平台权限及读取范围";
     }
-    await this.mutate(actorId, async (tx) => {
+    await this.mutateForSession(session, actorId, async (tx) => {
       const current = await this.read(tx, def, dto.expectedRevision);
       if (
         !current ||
@@ -405,13 +409,14 @@ export class SystemConfigurationsService {
     id: string,
     dto: VerifyConfiguration,
     actorId: string,
+    session?: AuthUser,
   ): Promise<SystemConfigurationView> {
     const def = definition(id);
     this.testDto(dto, false);
     // Capture only UIDVALIDITY/high-water, outside the DB transaction; stale drafts cannot apply it.
     let inboxCutover:{draft:string;values:ConfigurationValues}|undefined;
     if(isMailConfiguration(def.id)) {
-      const initial=await this.mutate(actorId,async tx=>this.read(tx,def,dto.expectedRevision));
+      const initial=await this.mutateForSession(session,actorId,async tx=>this.read(tx,def,dto.expectedRevision));
       if(initial?.verification==='passed') {
         const values=decryptConfiguration(this.config,def.id,initial.draft);
         if(values.RECRUITMENT_MAIL_ENABLED===true&&values.RECRUITMENT_MAIL_FOLDER==='INBOX'&&!values.__inboxStartCursor) {
@@ -424,7 +429,7 @@ export class SystemConfigurationsService {
         }
       }
     }
-    const result = await this.mutate(actorId, async (tx) => {
+    const result = await this.mutateForSession(session, actorId, async (tx) => {
       const stored = await this.read(tx, def, dto.expectedRevision);
       if (
         !stored ||
@@ -924,6 +929,7 @@ export class SystemConfigurationsService {
   private async assertAdmin(
     tx: Pick<PrismaService, "user"> | Prisma.TransactionClient,
     actorId: string,
+    session?: AuthUser,
   ) {
     if (typeof actorId !== "string" || !actorId)
       throw new ForbiddenException("当前账号无权限维护系统配置");
@@ -935,6 +941,9 @@ export class SystemConfigurationsService {
         deletedAt: true,
         archivedAt: true,
         isAssessorOnly: true,
+        accountType: true,
+        accountAccessState: true,
+        authVersion: true,
       },
     });
     if (
@@ -946,16 +955,22 @@ export class SystemConfigurationsService {
       actor.isAssessorOnly
     )
       throw new ForbiddenException("当前账号无权限维护系统配置");
+    if (session && (session.id !== actorId || session.loginMode !== 'formal' || session.authVersion !== actor.authVersion
+      || (actor.accountType !== 'service' && actor.accountAccessState !== 'enabled'))) throw new ForbiddenException('账号状态已变更，不能修改系统集成凭据');
+  }
+  private mutateForSession<T>(session: AuthUser | undefined, actorId: string, work: (tx: Prisma.TransactionClient) => Promise<T>) {
+    return this.mutate(actorId, work, session);
   }
   private mutate<T>(
     actorId: string,
     work: (tx: Prisma.TransactionClient) => Promise<T>,
+    session?: AuthUser,
   ): Promise<T> {
     return this.safe(() =>
       this.prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(126012, 19)`;
         await tx.$queryRaw`SELECT id FROM users WHERE id = ${actorId}::uuid FOR SHARE`;
-        await this.assertAdmin(tx, actorId);
+        await this.assertAdmin(tx, actorId, session);
         return work(tx);
       }),
     );

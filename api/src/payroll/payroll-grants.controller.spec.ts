@@ -33,7 +33,7 @@ describe('payroll grant administration HTTP contract', () => {
   });
   beforeEach(() => {
     jest.clearAllMocks();
-    actor = { id: userId, sysRole: 'system_admin', isAssessorOnly: false };
+    actor = { id: userId, loginMode: 'formal', authVersion: 0, sysRole: 'system_admin', isAssessorOnly: false };
     service.list.mockResolvedValue([]);
     service.options.mockResolvedValue({ subjects: [{ id: subjectId, name: 'Fictional directory' }], users: [{ id: userId, name: 'Fictional person', employeeNo: 'F001' }], capabilities: ['payroll_view'] });
     service.save.mockResolvedValue({ id: grantId, updatedAt: timestamp });

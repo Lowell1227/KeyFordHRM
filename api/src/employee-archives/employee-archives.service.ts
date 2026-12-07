@@ -43,6 +43,7 @@ import {
   type DirectApplyProfileField,
 } from './direct-apply-profile-fields';
 import { hasHrCapability } from '@/auth/hr-capabilities';
+import { canManageEmployeeAccounts } from '@/auth/account-access';
 import { CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
 
 export interface UpsertEmployeeProfileInput {
@@ -1745,12 +1746,20 @@ export class EmployeeArchivesService {
   }
 
   async bindDingtalkIdentity(userId: string, input: BindDingtalkIdentityInput, operator: AuthUser) {
+    if (!canManageEmployeeAccounts(operator)) throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '请使用获授权的正式账号办理身份关联' });
     const user = await this.prisma.user.findUnique({ where: { id: userId, deletedAt: null } });
     if (!user) {
       throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '员工不存在' });
     }
 
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id IN (${userId}::uuid, ${operator.id}::uuid) ORDER BY id FOR UPDATE`;
+      const actor = await tx.user.findUnique({ where: { id: operator.id } });
+      const target = await tx.user.findUnique({ where: { id: userId } });
+      if (!actor || actor.authVersion !== operator.authVersion || actor.isAssessorOnly || actor.deletedAt || actor.archivedAt
+        || !CURRENT_WORKER_STATUSES.includes(actor.status) || !canManageEmployeeAccounts({ ...actor, loginMode: operator.loginMode })
+        || (actor.accountType !== 'service' && actor.accountAccessState !== 'enabled')) throw new ForbiddenException('账号管理资格已变更');
+      if (!target || target.accountType === 'service' || target.sysRole === 'system_admin' || target.deletedAt || target.archivedAt) throw new ForbiddenException('该账号不使用员工身份关联流程');
       const conflict = await tx.externalIdentityBinding.findFirst({
         where: {
           provider: ExternalIdentityProvider.dingtalk,
@@ -1801,51 +1810,9 @@ export class EmployeeArchivesService {
     });
   }
 
-  async setDingtalkIdentityEnabled(
-    userId: string,
-    enabled: boolean,
-    reason: string | null,
-    operator: AuthUser,
-  ) {
-    const current = await this.prisma.externalIdentityBinding.findFirst({
-      where: { userId, provider: ExternalIdentityProvider.dingtalk, endedAt: null },
-    });
-    if (!current) {
-      throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '该员工尚未关联钉钉' });
-    }
-
-    const now = new Date();
-    return this.prisma.$transaction(async (tx) => {
-      const binding = await tx.externalIdentityBinding.update({
-        where: { id: current.id },
-        data: enabled
-          ? {
-            status: ExternalIdentityStatus.enabled,
-            disabledAt: null,
-            disabledById: null,
-            disabledReason: null,
-          }
-          : {
-            status: ExternalIdentityStatus.disabled,
-            disabledAt: now,
-            disabledById: operator.id,
-            disabledReason: reason,
-          },
-      });
-      await tx.auditLog.create({
-        data: {
-          userId: operator.id,
-          action: enabled ? 'enable_dingtalk_identity' : 'disable_dingtalk_identity',
-          entityType: 'external_identity_binding',
-          entityId: current.id,
-          oldValue: { status: current.status },
-          newValue: { status: binding.status, reason },
-        },
-      });
-      return binding;
-    });
+  async setDingtalkIdentityEnabled(_userId: string, _enabled: boolean, _reason: string | null, _operator: AuthUser) {
+    throw new BadRequestException('请在人员设置的账号使用管理中办理开通或暂停，钉钉关联本身保持不变');
   }
-
   private assertEmployeeEditable(user: { archivedAt?: Date | null }) {
     if (user.archivedAt) {
       throw new BadRequestException({

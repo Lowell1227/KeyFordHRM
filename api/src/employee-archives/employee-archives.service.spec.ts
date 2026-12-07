@@ -346,7 +346,7 @@ describe('EmployeeArchivesService', () => {
       employeeNo: '001',
       deptId: 'dept-1',
       position: '项目经理',
-      deletedAt: null,
+      deletedAt: null, archivedAt: null, accountType: 'employee', sysRole: SysRole.employee,
     };
     const binding = {
       id: 'binding-1',
@@ -357,13 +357,16 @@ describe('EmployeeArchivesService', () => {
       status: 'enabled',
       endedAt: null,
     };
+    const actor = { id: '20000000-0000-4000-8000-000000000001', accountType: 'employee', status: 'active', accountAccessState: 'enabled', authVersion: 0, sysRole: SysRole.hr, hrCapabilities: ['employee_account_manage'] };
     const tx = {
+      $queryRaw: jest.fn(),
       externalIdentityBinding: {
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn(async ({ data }: any) => ({ ...binding, ...data })),
         update: jest.fn(async ({ data }: any) => ({ ...binding, ...data })),
       },
       user: {
+        findUnique: jest.fn(async ({ where }: any) => where.id === actor.id ? actor : user),
         update: jest.fn(async ({ data }: any) => ({ ...user, ...data })),
       },
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
@@ -377,7 +380,7 @@ describe('EmployeeArchivesService', () => {
     const operator = {
       id: '20000000-0000-4000-8000-000000000001',
       name: 'HR',
-      sysRole: SysRole.hr,
+      sysRole: SysRole.hr, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: ['employee_account_manage'],
       deptId: null,
       isAssessorOnly: false,
       canViewAll: true,
@@ -387,16 +390,10 @@ describe('EmployeeArchivesService', () => {
       externalUserId: 'ding-user-1',
       externalUnionId: 'ding-union-1',
     }, operator);
-    await service.setDingtalkIdentityEnabled(user.id, false, '暂停登录', operator);
+    await expect(service.setDingtalkIdentityEnabled(user.id, false, '暂停登录', operator)).rejects.toThrow('账号使用管理');
 
     expect(tx.externalIdentityBinding.create).toHaveBeenCalledTimes(1);
-    expect(tx.externalIdentityBinding.update).toHaveBeenCalledWith({
-      where: { id: 'binding-1' },
-      data: expect.objectContaining({
-        status: 'disabled',
-        disabledReason: '暂停登录',
-      }),
-    });
+    expect(tx.externalIdentityBinding.update).not.toHaveBeenCalled();
     expect(tx.user.update).toHaveBeenCalledWith({
       where: { id: user.id },
       data: { dingtalkId: 'ding-user-1', dingtalkUnionId: 'ding-union-1' },

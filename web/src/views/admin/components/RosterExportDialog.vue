@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue';
 import { Lock } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth.store';
-import { isLocalPreview } from '@/utils/preview-mode';
 import { usersApi, type RosterExportModule } from '@/api/users.api';
 import type { UserQuery } from '@/types/api.types';
 import { useExport } from '@/composables/useExport';
@@ -13,9 +12,9 @@ const props = defineProps<{ query: UserQuery; total: number }>();
 const auth = useAuthStore();
 const router = useRouter();
 function openAccountPasswordSettings() {
-  if (!isLocalPreview) return;
+  if (auth.user?.loginMode !== 'formal') return;
   clearPasswords(); visible.value = false;
-  void router.push({ path: '/change-password', query: { purpose: 'export' } });
+  void router.push({ path: '/change-password' });
 }
 const modules = ref<RosterExportModule[]>([]);
 const selected = ref<string[]>([]);
@@ -81,6 +80,10 @@ async function exportRoster() {
   exportError.value = '';
   passwordErrors.value = {};
   if (sensitive.value) {
+    if (auth.user?.loginMode === 'test') {
+      passwordErrors.value.account = '当前为测试登录，敏感资料导出需使用正式登录和本人密码';
+      return;
+    }
     if (!accountPassword.value) passwordErrors.value.account = '请输入当前账号密码';
     if (filePassword.value.length < 4 || filePassword.value.length > 64 || !filePassword.value.trim()) passwordErrors.value.file = '请输入4至64位Excel打开密码';
     else if (filePassword.value === accountPassword.value) passwordErrors.value.file = '不能与账号密码相同';
@@ -139,8 +142,8 @@ async function exportRoster() {
       </div>
       <p class="roster-export-note">验证本人账号，为Excel设置独立的打开密码。</p>
       <p class="roster-export-account">当前账号：{{ auth.user?.name }}<span v-if="auth.user?.employeeNo">（{{ auth.user.employeeNo }}）</span></p>
-      <p v-if="isLocalPreview" class="roster-export-note">预览账号与正式账号独立。快捷进入预览后，请先设置当前预览账号密码。</p>
-      <el-button v-if="isLocalPreview" link type="primary" :disabled="busy" class="roster-export-settings" @click="openAccountPasswordSettings">设置当前账号密码</el-button>
+      <p v-if="auth.user?.loginMode === 'test'" class="roster-export-note">当前为测试登录，不能设置本人密码；敏感资料导出需使用正式登录和本人密码。</p>
+      <el-button v-else-if="auth.user?.loginMode === 'formal' && auth.user?.personalPasswordConfigured === false" link type="primary" :disabled="busy" class="roster-export-settings" @click="openAccountPasswordSettings">设置本人密码</el-button>
       <div class="roster-export-password-grid">
         <div class="roster-export-account-password roster-export-password-field">
           <label for="roster-account-verification">当前账号密码</label>

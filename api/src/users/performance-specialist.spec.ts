@@ -12,7 +12,7 @@ describe('assigning performance specialist', () => {
     const service = new UsersService(prisma as any,
       { getVisibleEmployeeFilter: jest.fn().mockResolvedValue(scope) } as any,
       { getIdentitySummariesForUsers: jest.fn().mockResolvedValue(new Map()) } as any);
-    await service.findAll(Object.assign(new UserQueryDto(), { eligibleFor: 'cycle_owner' }), { id: 'admin', sysRole: 'system_admin' } as any);
+    await service.findAll(Object.assign(new UserQueryDto(), { eligibleFor: 'cycle_owner' }), { id: 'admin', sysRole: 'system_admin', loginMode: 'formal', authVersion: 0 } as any);
     expect(prisma.user.findMany.mock.calls[0][0].where.AND).toEqual([scope, {
       status: { in: ['active', 'probation'] }, archivedAt: null, OR: [
         { sysRole: 'hr' }, { sysRole: 'hr_user', hrCapabilities: { has: 'cycle_plan_edit' } },
@@ -26,13 +26,13 @@ describe('assigning performance specialist', () => {
   it('only admin may assign and the exact permission change is audited', async () => {
     const target = { id: 'target', name: '专员', sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'], status: 'active' };
     const updated = { ...target, hrCapabilities: ['employee_archive_edit', 'cycle_plan_edit', 'performance_publish'] };
-    const tx = { user: { update: jest.fn().mockResolvedValue(updated) }, auditLog: { create: jest.fn() } };
+    const tx = { $queryRaw: jest.fn(), user: { findUnique: jest.fn(async ({ where }: any) => where.id === 'admin' ? { id: 'admin', sysRole: 'system_admin', status: 'active', accountType: 'service', authVersion: 0 } : target), update: jest.fn().mockResolvedValue(updated) }, auditLog: { create: jest.fn() } };
     const prisma = { user: { findUnique: jest.fn().mockResolvedValue(target) }, $transaction: jest.fn((fn) => fn(tx)) };
     const service = new UsersService(prisma as any, {} as any, {} as any);
     const dto = { hrCapabilities: updated.hrCapabilities };
     await expect(service.updateSettings('target', dto, { id: 'hr', sysRole: 'hr' } as any)).rejects.toThrow(ForbiddenException);
     expect(tx.user.update).not.toHaveBeenCalled();
-    await service.updateSettings('target', dto, { id: 'admin', sysRole: 'system_admin' } as any);
+    await service.updateSettings('target', dto, { id: 'admin', sysRole: 'system_admin', loginMode: 'formal', authVersion: 0 } as any);
     expect(tx.auditLog.create).toHaveBeenCalledWith({ data: {
       userId: 'admin', action: 'user_permissions_updated', entityType: 'user', entityId: 'target',
       oldValue: { sysRole: 'hr_user', hrCapabilities: target.hrCapabilities },

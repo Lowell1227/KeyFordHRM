@@ -1,4 +1,5 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException, StreamableFile } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional, StreamableFile } from '@nestjs/common';
+import { EmployeeAccountAccessService } from './employee-account-access.service';
 import { Prisma } from '@prisma/client';
 import { archiveIssueSourceSystems, archiveIssueStates } from '@/employee-archives/employee-archive-issues';
 import { currentArchiveFactsSelect, loadCurrentArchiveIssues } from '@/employee-archives/employee-archive-current-issues';
@@ -23,7 +24,6 @@ import {
   BusinessIdentity,
 } from '@/auth/business-capabilities.service';
 import { hasHrCapability } from '@/auth/hr-capabilities';
-import * as bcrypt from 'bcrypt';
 import { currentWorkerWhere, CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
 import { cancelledOnboardingIds, firstHireArrivalCount, firstHireArrivalUnconfirmed } from '@/employee-archives/cancelled-onboarding-directory';
 import { activeApplicationWhere } from '@/employee-archives/employee-data-change-view';
@@ -85,6 +85,7 @@ export interface UserListItem {
   entryDate: Date | null;
   companyTenure: string;
   dingtalkBindingState: 'unbound' | 'enabled' | 'disabled';
+  accountAccessState?: string;
   archivedAt: Date | null;
   matchedHistoricalEmployeeNo: string | null;
   archiveWarnings?: Array<{ field: string; message: string }>;
@@ -97,6 +98,7 @@ export interface UserListItem {
 
 /** 用户详情字段 */
 export interface UserDetail {
+  accountAccessState?: string | null;
   id: string;
   employeeNo: string | null;
   name: string;
@@ -148,6 +150,7 @@ export class UsersService {
     private readonly dataScope: DataScopeService,
     private readonly businessCapabilities: BusinessCapabilitiesService,
     private readonly sensitiveExport?: RosterSensitiveExportService,
+    @Optional() private readonly accounts?: EmployeeAccountAccessService,
   ) {}
 
   /** 构建用户列表查询条件（列表与导出共用，保证所见即所得）。 */
@@ -161,6 +164,7 @@ export class UsersService {
     }
     const where: Prisma.UserWhereInput = {
       deletedAt: null,
+      ...(dto.accountAccessState ? { accountAccessState: dto.accountAccessState } : {}),
       archivedAt: dto.archived ? { not: null } : null,
       ...(dto.includeTestAccounts
         ? { accountType: { in: [AccountType.employee, AccountType.test] } }
@@ -244,6 +248,27 @@ export class UsersService {
 
   /** GET /users — 查询用户列表 */
   async findAll(dto: UserQueryDto, viewer: AuthUser): Promise<Paginated<UserListItem>> {
+    if (hasHrCapability(viewer, 'employee_account_manage') && !['hr', 'system_admin'].includes(viewer.sysRole)
+      && !viewer.hrCapabilities?.some(value => ['employee_archive_edit', 'employee_archive_review', 'organization_edit', 'cycle_plan_edit', 'cycle_plan_review'].includes(value))) {
+      if (!this.accounts) throw new ForbiddenException('账号管理目录尚未就绪');
+      await this.accounts.assertManager(this.prisma, viewer);
+      const where: Prisma.UserWhereInput = { deletedAt: null, archivedAt: null, accountType: 'employee',
+        ...(dto.status ? { status: dto.status } : !dto.includeResigned ? { status: { not: UserStatus.resigned } } : {}),
+        ...(dto.accountAccessState ? { accountAccessState: dto.accountAccessState } : {}),
+        ...(dto.keyword ? { OR: [{ name: { contains: dto.keyword, mode: 'insensitive' } }, { employeeNo: { contains: dto.keyword, mode: 'insensitive' } }] } : {}) };
+      const [users, total] = await this.prisma.$transaction([
+        this.prisma.user.findMany({ where, skip: dto.skip, take: dto.take, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { id: true, name: true, employeeNo: true, status: true, accountAccessState: true, sysRole: true, deptId: true, position: true,
+            dept: { select: { name: true } }, employmentType: true, externalIdentityBindings: { where: { provider: 'dingtalk', endedAt: null }, select: { status: true }, take: 1 } } }),
+        this.prisma.user.count({ where }),
+      ]);
+      return paginated(users.map(u => ({ id: u.id, employeeNo: u.employeeNo, name: u.name, phone: null, email: null, avatarUrl: null,
+        deptId: u.deptId, deptName: u.dept?.name ?? null, position: u.position, sysRole: u.sysRole, systemPermission: toSystemPermission(u.sysRole),
+        hrCapabilities: [], businessIdentities: [], status: u.status, employmentType: u.employmentType, directManagerId: null, directManagerName: null,
+        directReportCount: 0, isAssessorOnly: false, canViewAll: false, entryDate: null, companyTenure: '', archivedAt: null,
+        matchedHistoricalEmployeeNo: null, accountAccessState: u.accountAccessState,
+        dingtalkBindingState: (u.externalIdentityBindings[0]?.status ?? 'unbound') as UserListItem['dingtalkBindingState'] })), total, dto);
+    }
     const { where, scopeFilter, cancelled } = await this.buildUserListWhere(dto, viewer);
 
     const [total, users] = await Promise.all([
@@ -322,6 +347,7 @@ export class UsersService {
       isAssessorOnly: u.isAssessorOnly,
       canViewAll: u.canViewAll,
       dingtalkBindingState: u.externalIdentityBindings[0]?.status ?? 'unbound',
+      accountAccessState: u.accountAccessState,
       archivedAt: u.archivedAt,
       ...(canViewArchive ? { archiveWarnings: archiveWarnings.get(u.id) ?? [], archiveIssueCount: archiveWarnings.get(u.id)?.length ?? 0 } : {}),
       currentApplications: hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review')
@@ -565,6 +591,7 @@ export class UsersService {
 
     const identities = await this.businessCapabilities.getIdentitySummariesForUsers([user.id]);
     return {
+      accountAccessState: user.accountType === AccountType.service ? null : user.accountAccessState,
       id: user.id,
       employeeNo: user.employeeNo,
       name: user.name,
@@ -703,6 +730,14 @@ export class UsersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (!operator || operator.loginMode !== 'formal') throw new ForbiddenException('测试登录不能修改系统权限');
+      await tx.$queryRaw`SELECT id FROM users WHERE id IN (${id}::uuid, ${operator.id}::uuid) ORDER BY id FOR UPDATE`;
+      const actor = await tx.user.findUnique({ where: { id: operator.id } });
+      const currentTarget = await tx.user.findUnique({ where: { id } });
+      if (!actor || actor.sysRole !== SysRole.system_admin || actor.isAssessorOnly || actor.archivedAt || actor.deletedAt
+        || !CURRENT_WORKER_STATUSES.includes(actor.status) || actor.authVersion !== operator.authVersion
+        || (actor.accountType !== AccountType.service && actor.accountAccessState !== 'enabled')) throw new ForbiddenException('系统管理资格已变更，请重新登录');
+      if (!currentTarget || currentTarget.deletedAt) throw new NotFoundException('用户不存在');
       const assignedUser = await tx.user.update({
         where: { id },
         data: updateData,
@@ -713,7 +748,7 @@ export class UsersService {
           action: 'user_permissions_updated',
           entityType: 'user',
           entityId: id,
-          oldValue: { sysRole: targetUser.sysRole, hrCapabilities: targetUser.hrCapabilities ?? [] },
+          oldValue: { sysRole: currentTarget.sysRole, hrCapabilities: currentTarget.hrCapabilities ?? [] },
           newValue: { sysRole: assignedUser.sysRole, hrCapabilities: assignedUser.hrCapabilities ?? [] },
         } });
       }
@@ -724,84 +759,14 @@ export class UsersService {
   }
 
   /** PATCH /users/:id/role — 更新系统权限（旧路由兼容）。 */
-  async updateRole(id: string, dto: UpdateRoleDto): Promise<UserSummary> {
-    const targetUser = await this.prisma.user.findUnique({
-      where: { id, deletedAt: null },
-    });
-    if (!targetUser) {
-      throw new NotFoundException({
-        code: ERROR_CODE.NOT_FOUND,
-        message: '用户不存在',
-      });
-    }
-
-    if (!EDITABLE_SYSTEM_ROLES.has(dto.sysRole)) {
-      throw new BadRequestException({
-        code: ERROR_CODE.PARAM_INVALID,
-        message: '系统权限仅支持标准用户、普通 HR、HR 管理员或系统管理员',
-      });
-    }
-
-    const updated = await this.prisma.user.update({
-      where: { id },
-      data: { sysRole: dto.sysRole },
-    });
-
-    return this.toSummary(updated);
+  async updateRole(id: string, dto: UpdateRoleDto, operator?: AuthUser): Promise<UserSummary> {
+    return this.updateSettings(id, { sysRole: dto.sysRole }, operator);
   }
 
   /** PATCH /users/:id/password — 设置密码 */
-  async setPassword(id: string, _dto: SetPasswordDto, operator: AuthUser): Promise<{ success: boolean }> {
-    const targetUser = await this.prisma.user.findUnique({
-      where: { id, deletedAt: null },
-    });
-    if (!targetUser) {
-      throw new NotFoundException({
-        code: ERROR_CODE.NOT_FOUND,
-        message: '用户不存在',
-      });
-    }
-
-    if (targetUser.sysRole === SysRole.system_admin && operator.sysRole !== SysRole.system_admin) {
-      throw new ForbiddenException({
-        code: ERROR_CODE.FORBIDDEN,
-        message: '仅系统管理员可以重置系统管理员密码',
-      });
-    }
-
-    const passwordHash = await bcrypt.hash('0000', 10);
-
-    await this.prisma.$transaction(async (tx) => {
-      const updated = await tx.user.updateMany({
-        where: {
-          id,
-          deletedAt: null,
-          ...(operator.sysRole !== SysRole.system_admin ? { sysRole: { not: SysRole.system_admin } } : {}),
-        },
-        data: { passwordHash, mustChangePassword: true },
-      });
-      if (updated.count !== 1) {
-        throw new ForbiddenException({
-          code: ERROR_CODE.FORBIDDEN,
-          message: '无权重置该用户密码',
-        });
-      }
-
-      await tx.auditLog.create({
-        data: {
-          userId: operator.id,
-          action: 'reset_password',
-          entityType: 'user',
-          entityId: id,
-          oldValue: { userId: id },
-          newValue: { resetAt: Date.now() },
-        },
-      });
-    });
-
-    return { success: true };
+  async setPassword(_id: string, _dto: SetPasswordDto, _operator: AuthUser): Promise<{ success: boolean }> {
+    throw new BadRequestException('请在账号使用管理中选择“要求本人重新设密”，不再恢复公共默认密码');
   }
-
   private toSummary(user: {
     id: string;
     employeeNo: string | null;

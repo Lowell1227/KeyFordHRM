@@ -6,6 +6,25 @@ export interface DingTalkOAuthOptions {
 
 const ARCHIVE_RETURN_KEY = 'archive-assistant:oauth-return';
 const ARCHIVE_RETURN_TTL = 10 * 60 * 1000;
+const ACCOUNT_SECURITY_RETURN_KEY = 'account-security:oauth-return';
+
+export function rememberAccountSecurityOAuthReturn(target: unknown): void {
+  try {
+    sessionStorage.removeItem(ACCOUNT_SECURITY_RETURN_KEY);
+    if (target === '/change-password') sessionStorage.setItem(ACCOUNT_SECURITY_RETURN_KEY, JSON.stringify({ expiresAt: Date.now() + ARCHIVE_RETURN_TTL }));
+  } catch { /* Login still works when storage is unavailable. */ }
+}
+
+export function takeAccountSecurityOAuthReturn(): string | undefined {
+  try {
+    const raw = sessionStorage.getItem(ACCOUNT_SECURITY_RETURN_KEY);
+    sessionStorage.removeItem(ACCOUNT_SECURITY_RETURN_KEY);
+    if (!raw) return;
+    const { expiresAt } = JSON.parse(raw);
+    const remaining = expiresAt - Date.now();
+    if (typeof expiresAt === 'number' && remaining > 0 && remaining <= ARCHIVE_RETURN_TTL) return '/change-password';
+  } catch { /* Malformed or expired return state is discarded. */ }
+}
 
 export function clearArchiveOAuthReturn(): void {
   try { sessionStorage.removeItem(ARCHIVE_RETURN_KEY); } catch { /* Storage may be disabled. */ }

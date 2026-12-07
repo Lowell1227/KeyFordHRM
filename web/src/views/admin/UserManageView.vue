@@ -6,7 +6,6 @@ import { isAxiosError } from 'axios';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   ArrowRight,
-  Key,
   QuestionFilled,
   Search,
   Setting,
@@ -53,11 +52,14 @@ import EmployeeArrivalConfirmation from './components/EmployeeArrivalConfirmatio
 import EmployeeChangeHistory from './components/EmployeeChangeHistory.vue';
 import PersonnelPendingReviews from './components/PersonnelPendingReviews.vue';
 import PersonnelMoreActions from './components/PersonnelMoreActions.vue';
+import EmployeeAccountPanel from './components/EmployeeAccountPanel.vue';
+import EmployeeAccountSourcesDrawer from './components/EmployeeAccountSourcesDrawer.vue';
+import { accountAccessLabels } from '@/utils/account-access';
 import OnboardingHandoffList from './components/OnboardingHandoffList.vue';
 import { applicationProgress, applicationType, archiveSubmissionMessage, canReviseArrivalDate, isCancelledNewHireArrival, isPendingArrival, isPersonnelLifecycleRequest } from '@/utils/employee-lifecycle';
 import { formatBusinessIdentityLabel } from '@/components/layout/business-identity';
 import { useAuthStore } from '@/stores/auth.store';
-import type { Attachment, BusinessIdentity, Department, HrCapability, SystemPermission, UpdateDepartmentStructureBody, User as ManagedUser, UserQuery } from '@/types/api.types';
+import type { AccountAccessState, Attachment, BusinessIdentity, Department, HrCapability, SystemPermission, UpdateDepartmentStructureBody, User as ManagedUser, UserQuery } from '@/types/api.types';
 import type { SysRole, UserStatus } from '@/types/enums';
 import { formatDate, formatDateTime } from '@/utils/date';
 import { isTopLevelDepartmentLeader } from '@/utils/organization-relations';
@@ -107,7 +109,9 @@ const employmentTypeLabels: Record<string, string> = {
 
 const activeView = ref<PersonnelView>(props.mode);
 const isSystemAdmin = computed(() => auth.user?.sysRole === 'system_admin');
-const canResetPassword = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? ''));
+const canManageEmployeeAccounts = computed(() => auth.user?.loginMode === 'formal' && auth.user.canManageEmployeeAccounts === true);
+const accountSourcesVisible = ref(false);
+const accountSaving = ref(false);
 const hasHrCapability = (capability: HrCapability) => (
   ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
   || Boolean(auth.user?.hrCapabilities?.includes(capability))
@@ -116,6 +120,7 @@ const canEditArchive = computed(() => hasHrCapability('employee_archive_edit'));
 const canReviewArchive = computed(() => hasHrCapability('employee_archive_review'));
 const canViewArchive = computed(() => canEditArchive.value || canReviewArchive.value);
 const canEditOrganization = computed(() => hasHrCapability('organization_edit'));
+const accountManagementOnly = computed(() => canManageEmployeeAccounts.value && !canViewArchive.value && !canEditOrganization.value && !isSystemAdmin.value);
 const canReviewDepartmentChanges = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? ''));
 
 const roleLabels: Record<SysRole, string> = {
@@ -284,7 +289,7 @@ const processingCategory = ref<PersonnelProcessingCategory>('applications');
 const userArchiveView = computed(() => employeeCategory.value === 'archived');
 const isResignedCategory = computed(() => employeeCategory.value === 'resigned');
 const isDraftCategory = computed(() => activeView.value === 'processing' && processingCategory.value === 'draft');
-const isArchiveApplications = computed(() => activeView.value === 'users' && route.query.tab === 'changes');
+const isArchiveApplications = computed(() => !accountManagementOnly.value && activeView.value === 'users' && route.query.tab === 'changes');
 const isApplicationsCategory = computed(() => isArchiveApplications.value || (activeView.value === 'processing' && ['applications', 'arrivals'].includes(processingCategory.value)));
 const isReviewsCategory = computed(() => activeView.value === 'processing' && processingCategory.value === 'reviews');
 const visibleProcessingCategoryOptions = computed(() => processingCategoryOptions.filter((item) => (
@@ -720,7 +725,6 @@ function refreshCurrentView() {
 const employeeArchiveDrawer = ref({
   visible: false,
   loading: false,
-  dingtalkSaving: false,
   data: null as EmployeeArchive | null,
 });
 const archiveCurrentEmployment = computed(() => (
@@ -882,7 +886,6 @@ async function openEmployeeArchive(row: ArchiveTarget, keepQueue = false) {
   expandedContractDetails.value = [];
   archiveContractOnly.value = false;
   employeeArchiveDrawer.value.visible = true;
-  employeeArchiveDrawer.value.dingtalkSaving = false;
   archiveEditing.value = false;
   activeArchiveDraft.value = null;
   employeeArchiveDrawer.value.loading = true;
@@ -1004,6 +1007,7 @@ async function beforeCloseEmployeeArchive(done: () => void) {
 }
 
 async function preparePersonnelLeave() {
+  if (accountSaving.value || personSettingsDialog.value.saving) return false;
   if (applicationSaving.value) return false;
   if (employeeArchiveDrawer.value.visible && !await prepareArchiveLeave()) return false;
   if (employeeCreateDrawerVisible.value && !await employeeCreateRef.value?.prepareToLeave()) return false;
@@ -1013,7 +1017,7 @@ async function preparePersonnelLeave() {
 }
 onBeforeRouteLeave(preparePersonnelLeave);
 onBeforeRouteUpdate(async (to, from) => {
-  if (applicationSaving.value) return false;
+  if (applicationSaving.value || accountSaving.value) return false;
   if (to.path !== from.path || to.query.talentId !== from.query.talentId || to.query.employeeId !== from.query.employeeId
     || (employmentRecordDrawerVisible.value && to.fullPath !== from.fullPath)) {
     if (!await preparePersonnelLeave()) return false;
@@ -1868,52 +1872,20 @@ async function openContractMaterial(item: Attachment) {
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-async function setArchiveDingtalkState(enabled: boolean) {
+async function openArchiveAccountSettings() {
   const archive = employeeArchiveDrawer.value.data;
-  if (!archive?.dingtalkBinding || employeeArchiveDrawer.value.dingtalkSaving) return;
-  const generation = archiveLoadGeneration;
-  const isCurrentArchive = () => generation === archiveLoadGeneration
-    && employeeArchiveDrawer.value.visible && employeeArchiveDrawer.value.data?.id === archive.id;
-
-  let reason: string | undefined;
-  if (!enabled) {
-    try {
-      const result = await ElMessageBox.prompt(
-        '停用后，该员工不能再使用钉钉登录，但 HRM 员工档案、组织任职和历史数据不会改变。',
-        '停用钉钉登录',
-        {
-          confirmButtonText: '确认停用',
-          cancelButtonText: '取消',
-          inputPlaceholder: '填写停用原因',
-          inputValidator: (value) => Boolean(value.trim()) || '请填写停用原因',
-          type: 'warning',
-        },
-      );
-      reason = result.value.trim();
-    } catch {
-      return;
-    }
-  }
-
-  if (!isCurrentArchive()) return;
-  employeeArchiveDrawer.value.dingtalkSaving = true;
+  if (!archive || !canManageEmployeeAccounts.value) return;
   try {
-    await employeeArchivesApi.setDingtalkState(archive.id, enabled, reason);
-    const refreshed = await employeeArchivesApi.getArchive(archive.id);
-    if (isCurrentArchive()) employeeArchiveDrawer.value.data = refreshed;
-    await loadUsers();
-    ElMessage.success(`${archive.name}的钉钉登录已${enabled ? '启用' : '停用'}`);
-  } catch {
-    // 由 HTTP 拦截器展示错误
-  } finally {
-    if (isCurrentArchive()) employeeArchiveDrawer.value.dingtalkSaving = false;
-  }
+    const person = await usersApi.findOne(archive.id);
+    if (employeeArchiveDrawer.value.data?.id === archive.id) openPersonSettingsDialog(person);
+  } catch { /* HTTP interceptor shows the error. */ }
 }
 
 const personSettingsDialog = ref({
   visible: false,
   userId: '',
   userName: '',
+  accountAccessState: null as AccountAccessState | null,
   deptName: '',
   position: '',
   status: 'active' as UserStatus,
@@ -1976,6 +1948,12 @@ function setCycleDeletion(enabled: string | number | boolean) {
   personSettingsDialog.value.hrCapabilities = capabilities;
 }
 
+function setEmployeeAccountManagement(enabled: string | number | boolean) {
+  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'employee_account_manage');
+  if (enabled === true) capabilities.push('employee_account_manage');
+  personSettingsDialog.value.hrCapabilities = capabilities;
+}
+
 function toggleOrgMemberSelection(item: ManagedUser, checked: boolean) {
   selectedOrgMembers.value = checked
     ? [...selectedOrgMembers.value.filter((row) => row.id !== item.id), item]
@@ -1987,6 +1965,7 @@ function openPersonSettingsDialog(row: ManagedUser) {
     visible: true,
     userId: row.id,
     userName: row.name,
+    accountAccessState: row.accountAccessState ?? null,
     deptName: row.deptName || '未分配部门',
     position: row.position || '未设置岗位',
     status: row.status,
@@ -2021,7 +2000,7 @@ async function loadSelectedManager(managerId: string | undefined) {
 watch(
   () => [personSettingsDialog.value.visible, personSettingsDialog.value.directManagerId] as const,
   ([visible, managerId]) => {
-    if (visible) void loadSelectedManager(managerId);
+    if (visible && !accountManagementOnly.value && auth.user?.loginMode === 'formal') void loadSelectedManager(managerId);
   },
 );
 
@@ -2030,6 +2009,7 @@ const selectedManagerRelationChanged = computed(() =>
 );
 
 async function confirmPersonSettings() {
+  if (auth.user?.loginMode !== 'formal') return;
   if (!personSettingsDialog.value.userId) return;
   if (selectedManagerRelationChanged.value && !personSettingsDialog.value.directManagerId && !personSettingsDialog.value.isTopLevelLeader) {
     ElMessage.warning('请选择绩效直属上级');
@@ -2078,20 +2058,6 @@ async function confirmPersonSettings() {
     // 由 HTTP 拦截器展示错误
   } finally {
     personSettingsDialog.value.saving = false;
-  }
-}
-
-async function resetPassword(row: ManagedUser) {
-  try {
-    await ElMessageBox.confirm(
-      `确认将 ${row.name} 的密码重置为 0000？重置后，下次使用密码登录时必须修改密码。`,
-      '重置登录密码',
-      { confirmButtonText: '确认重置', cancelButtonText: '取消', type: 'warning' },
-    );
-    await usersApi.setPassword(row.id, {});
-    ElMessage.success('密码已重置为 0000');
-  } catch {
-    // 用户取消或由 HTTP 拦截器展示错误
   }
 }
 
@@ -2236,12 +2202,14 @@ watch(() => props.mode, async (mode) => {
 });
 
 function refreshAfterPersonnelReview() {
+  if (accountManagementOnly.value) { void loadUsers(); return; }
   void Promise.all([loadDepartments(), loadUsers(), loadApplications(), loadOrgMembers(), loadUnassignedMemberTotal()]);
 }
 
 onMounted(async () => {
   document.addEventListener('click', closeDepartmentContextMenu);
   window.addEventListener('personnel-data-changed', refreshAfterPersonnelReview);
+  if (accountManagementOnly.value) { await loadUsers(); return; }
   const initialLoads: Promise<unknown>[] = [loadDepartments(), loadUnassignedMemberTotal()];
   if (activeView.value === 'users') initialLoads.push(loadUsers());
   if (activeView.value === 'processing') {
@@ -2288,6 +2256,7 @@ onBeforeUnmount(() => {
             </template>
             <el-button v-if="activeView !== 'processing' && canReviewArchive" @click="router.push({ path: '/entry-exit', query: { tab: 'reviews', category: activeView === 'org' ? 'department' : 'employee' } })">待我审核</el-button>
             <el-button :icon="Search" @click="refreshCurrentView">刷新</el-button>
+            <el-button v-if="activeView === 'users' && canManageEmployeeAccounts" @click="accountSourcesVisible = true">测试来源</el-button>
           </div>
       </template>
 
@@ -2470,7 +2439,7 @@ onBeforeUnmount(() => {
       <section v-else class="directory-view">
         <el-alert v-if="talentPrefillError" :title="talentPrefillError" type="error" :closable="false"><el-button link @click="applyTalentCreatePrefill">重试读取</el-button></el-alert>
         <QueryFilterPanel v-if="activeView === 'users' || isApplicationsCategory" class="roster-filter-panel">
-          <div class="light-filter">
+          <div class="light-filter" :class="{ 'light-filter--with-accounts': activeView === 'users' && canManageEmployeeAccounts, 'light-filter--accounts-only': accountManagementOnly }">
             <el-input
               v-model="userQuery.keyword"
               :prefix-icon="Search"
@@ -2479,7 +2448,7 @@ onBeforeUnmount(() => {
               class="filter-keyword"
               @keyup.enter="onUserQueryChange"
             />
-            <el-select v-model="userQuery.deptId" aria-label="部门" placeholder="全部部门" clearable filterable>
+            <el-select v-if="!accountManagementOnly" v-model="userQuery.deptId" aria-label="部门" placeholder="全部部门" clearable filterable>
               <el-option
                 v-for="dept in flattenedDepartments"
                 :key="dept.id"
@@ -2487,13 +2456,16 @@ onBeforeUnmount(() => {
                 :value="dept.id"
               />
             </el-select>
-            <el-select v-if="activeView === 'users'" v-model="userQuery.sysRole" placeholder="全部系统权限" clearable>
+            <el-select v-if="activeView === 'users' && !accountManagementOnly" v-model="userQuery.sysRole" placeholder="全部系统权限" clearable>
               <el-option v-for="opt in sysRoleOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
+            </el-select>
+            <el-select v-if="activeView === 'users' && canManageEmployeeAccounts" v-model="userQuery.accountAccessState" aria-label="账号状态" placeholder="全部账号状态" clearable>
+              <el-option v-for="(label, value) in accountAccessLabels" :key="value" :label="label" :value="value" />
             </el-select>
             <el-button type="primary" @click="onUserQueryChange">查询</el-button>
             <el-button @click="resetUserFilters">重置</el-button>
             <el-button
-              v-if="activeView === 'users' && !isApplicationsCategory"
+              v-if="activeView === 'users' && !isApplicationsCategory && canViewArchive"
               :disabled="userLoading || !!userLoadError || !appliedUserQuery"
               @click="openRosterExport"
             >导出花名册</el-button>
@@ -2501,7 +2473,7 @@ onBeforeUnmount(() => {
           <el-checkbox v-if="activeView === 'users' && canViewArchive && !userArchiveView" v-model="userQuery.needsMaintenance" @change="onUserQueryChange">仅看待完善</el-checkbox>
         </QueryFilterPanel>
 
-        <nav v-if="activeView === 'users'" class="employee-category-tabs" role="tablist" aria-label="员工档案分类">
+        <nav v-if="activeView === 'users' && !accountManagementOnly" class="employee-category-tabs" role="tablist" aria-label="员工档案分类">
           <button
             v-for="item in employeeCategoryOptions.filter(option => canViewArchive || option.value !== 'cancelled_onboarding')"
             :key="item.value"
@@ -2516,7 +2488,7 @@ onBeforeUnmount(() => {
           <button v-if="canViewArchive" type="button" role="tab" :class="{ active: isArchiveApplications }" :aria-selected="isArchiveApplications" @click="router.replace({ query: { tab: 'changes' } })">办理中变更</button>
         </nav>
 
-        <nav v-else class="employee-category-tabs" role="tablist" aria-label="入离职分类">
+        <nav v-else-if="activeView !== 'users'" class="employee-category-tabs" role="tablist" aria-label="入离职分类">
           <button
             v-for="item in visibleProcessingCategoryOptions"
             :key="item.value"
@@ -2604,8 +2576,11 @@ onBeforeUnmount(() => {
               <el-table-column label="岗位" min-width="140" show-overflow-tooltip>
                 <template #default="{ row }">{{ (row as ManagedUser).position || '未设置' }}</template>
               </el-table-column>
-              <el-table-column label="绩效直属上级" min-width="140">
+              <el-table-column v-if="!accountManagementOnly" label="绩效直属上级" min-width="140">
                 <template #default="{ row }">{{ (row as ManagedUser).directManagerName || '未设置' }}</template>
+              </el-table-column>
+              <el-table-column v-if="canManageEmployeeAccounts" label="账号状态" min-width="125">
+                <template #default="{ row }">{{ (row as ManagedUser).accountAccessState ? accountAccessLabels[(row as ManagedUser).accountAccessState!] : '独立账号' }}</template>
               </el-table-column>
               <el-table-column label="操作" width="270" fixed="right">
                 <template #default="{ row }">
@@ -2623,9 +2598,9 @@ onBeforeUnmount(() => {
                   <span v-else-if="canEditArchive && archiveBlockedByApplication(row as ManagedUser)" class="muted-text">完成办理后可归档</span>
                   <el-button v-if="canEditArchive && userArchiveView" link type="primary" size="small" @click="restoreSelection(row.id)">取消归档</el-button>
                   <PersonnelMoreActions :user="row as ManagedUser" :permission-label="systemPermissionLabel(row as ManagedUser)" :dingtalk-label="dingtalkStateLabels[(row as ManagedUser).dingtalkBindingState ?? 'unbound']"
-                    :can-edit="canEditArchive && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
-                    :can-reset="canResetPassword && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
-                    @settings="openPersonSettingsDialog(row as ManagedUser)" @password="resetPassword(row as ManagedUser)" />
+                    :can-edit="(canEditArchive || canManageEmployeeAccounts || isSystemAdmin) && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
+                    :can-view-relations="!accountManagementOnly"
+                    @settings="openPersonSettingsDialog(row as ManagedUser)" />
                 </template>
               </el-table-column>
             </el-table>
@@ -2640,7 +2615,8 @@ onBeforeUnmount(() => {
               </template>
               <template #status><el-tag :type="item.cancelledOnboardingId ? 'info' : statusTagType[item.status]" size="small">{{ directoryStatus(item) }}</el-tag></template>
               <div class="mobile-result-field"><span class="mobile-result-field__label">部门 / 岗位</span><span class="mobile-result-field__value">{{ item.deptName || '未分配部门' }} · {{ item.position || '未设置' }}</span></div>
-              <div class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
+              <div v-if="!accountManagementOnly" class="mobile-result-field"><span class="mobile-result-field__label">绩效上级</span><span class="mobile-result-field__value">{{ item.directManagerName || '未设置' }}</span></div>
+              <div v-if="canManageEmployeeAccounts" class="mobile-result-field"><span class="mobile-result-field__label">账号状态</span><span class="mobile-result-field__value">{{ item.accountAccessState ? accountAccessLabels[item.accountAccessState] : '独立账号' }}</span></div>
               <template #actions>
                 <el-button v-if="canViewArchive" link type="primary" @click="openEmployeeArchive(item)">查看档案</el-button>
                 <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openResignation(item)">办理离职</el-button>
@@ -2650,9 +2626,9 @@ onBeforeUnmount(() => {
                 <span v-else-if="canEditArchive && archiveBlockedByApplication(item)" class="muted-text">完成办理后可归档</span>
                 <el-button v-if="canEditArchive && userArchiveView" link type="primary" @click="restoreSelection(item.id)">取消归档</el-button>
                 <PersonnelMoreActions :user="item" :permission-label="systemPermissionLabel(item)" :dingtalk-label="dingtalkStateLabels[item.dingtalkBindingState ?? 'unbound']"
-                  :can-edit="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)"
-                  :can-reset="canResetPassword && !userArchiveView && ['active', 'probation'].includes(item.status)"
-                  @settings="openPersonSettingsDialog(item)" @password="resetPassword(item)" />
+                  :can-edit="(canEditArchive || canManageEmployeeAccounts || isSystemAdmin) && !userArchiveView && ['active', 'probation'].includes(item.status)"
+                  :can-view-relations="!accountManagementOnly"
+                  @settings="openPersonSettingsDialog(item)" />
               </template>
             </MobileResultCard>
           </div>
@@ -2911,19 +2887,11 @@ onBeforeUnmount(() => {
             <summary class="section-head">
               <div>
                 <h3>钉钉账号关联</h3>
-                <span>仅影响钉钉登录和消息通知，不读取或同步钉钉组织</span>
+                <span>仅展示身份关联；正式登录统一在员工账号管理中办理</span>
               </div>
             </summary>
             <div class="employee-archive__identity">
-              <el-switch
-                v-if="isSystemAdmin && employeeArchiveDrawer.data.dingtalkBinding && !archiveReadOnly"
-                :model-value="employeeArchiveDrawer.data.dingtalkBindingState === 'enabled'"
-                :loading="employeeArchiveDrawer.dingtalkSaving"
-                inline-prompt
-                active-text="启用"
-                inactive-text="停用"
-                @change="setArchiveDingtalkState(Boolean($event))"
-              />
+              <el-button v-if="canManageEmployeeAccounts && !archiveReadOnly" @click="openArchiveAccountSettings">前往账号使用管理</el-button>
               <el-tag :type="dingtalkStateTagType[employeeArchiveDrawer.data.dingtalkBindingState]" effect="plain">
                 {{ dingtalkStateLabels[employeeArchiveDrawer.data.dingtalkBindingState] }}
               </el-tag>
@@ -2931,7 +2899,7 @@ onBeforeUnmount(() => {
                 最近登录 {{ formatDateTime(employeeArchiveDrawer.data.dingtalkBinding.lastLoginAt) }}
               </span>
               <span v-else-if="employeeArchiveDrawer.data.dingtalkBinding">尚无登录记录</span>
-              <span v-else>完成身份核验和人工绑定后，才可启用钉钉登录。</span>
+              <span v-else>钉钉身份尚未关联；请联系账号管理员核验。</span>
             </div>
           </details>
 
@@ -3118,6 +3086,7 @@ onBeforeUnmount(() => {
     </el-dialog>
 
     <DepartmentEditDrawer
+      v-if="canEditOrganization"
       v-model="departmentEditDrawer.visible"
       :department="departmentEditDrawer.department"
       :departments="departments"
@@ -3126,6 +3095,7 @@ onBeforeUnmount(() => {
     />
 
     <DepartmentCreateDrawer
+      v-if="canEditOrganization"
       v-model="departmentCreateDrawer.visible"
       :parent="departmentCreateDrawer.parent"
       :departments="flattenedDepartments"
@@ -3133,6 +3103,7 @@ onBeforeUnmount(() => {
     />
 
     <EmployeeCreateDrawer
+      v-if="canEditArchive"
       ref="employeeCreateRef"
       v-model="employeeCreateDrawerVisible"
       :departments="departments"
@@ -3154,6 +3125,7 @@ onBeforeUnmount(() => {
     />
 
     <EmployeeReentryDrawer
+      v-if="canEditArchive"
       ref="employeeReentryRef"
       v-model="employeeReentryDrawerVisible"
       :employee="employeeReentryEmployee"
@@ -3164,6 +3136,7 @@ onBeforeUnmount(() => {
     />
 
     <EmploymentRecordDrawer
+      v-if="canEditArchive"
       ref="employmentRecordRef"
       v-model="employmentRecordDrawerVisible"
       :archive="employmentRecordDrawerArchive"
@@ -3213,7 +3186,8 @@ onBeforeUnmount(() => {
       <button type="button" class="is-danger" @click="removeDepartment(departmentContextMenu.department!)">停用</button>
     </div>
 
-    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" width="520px" :close-on-click-modal="false" destroy-on-close>
+    <EmployeeAccountSourcesDrawer v-if="canManageEmployeeAccounts" v-model="accountSourcesVisible" />
+    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" width="min(680px, calc(100vw - 24px))" :close-on-click-modal="false" :close-on-press-escape="!accountSaving && !personSettingsDialog.saving" :show-close="!accountSaving && !personSettingsDialog.saving" destroy-on-close>
       <div class="person-settings__summary">
         <span class="avatar">{{ personSettingsDialog.userName.slice(0, 1) }}</span>
         <div class="person-settings__summary-content">
@@ -3228,7 +3202,7 @@ onBeforeUnmount(() => {
             </el-tag>
             <el-tag size="small" type="info" effect="plain">{{ personSettingsDialog.position }}</el-tag>
             <el-select
-              v-if="isSystemAdmin"
+              v-if="isSystemAdmin && auth.user?.loginMode === 'formal'"
               v-model="personSettingsDialog.sysRole"
               aria-label="系统权限"
               size="small"
@@ -3254,7 +3228,12 @@ onBeforeUnmount(() => {
           <small>{{ personSettingsDialog.deptName }}</small>
         </div>
       </div>
-      <el-form label-position="top" class="person-settings__form">
+      <el-alert v-if="auth.user?.loginMode === 'test'" type="warning" :closable="false" title="测试登录仅用于业务测试，不能修改人员身份、系统权限或账号设置。" />
+      <el-form v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" label-position="top" class="person-settings__form">
+        <el-form-item v-if="isSystemAdmin && auth.user?.loginMode === 'formal' && ['hr', 'hr_user'].includes(personSettingsDialog.sysRole)" label="员工账号管理授权">
+          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('employee_account_manage')" data-testid="employee-account-manage-capability" @change="setEmployeeAccountManagement">管理员工账号</el-checkbox>
+          <small class="dialog-tip">仅开通、暂停和重置员工本人密码，不授予 HR、系统管理员或业务审批权限。</small>
+        </el-form-item>
         <el-form-item v-if="isSystemAdmin && personSettingsDialog.sysRole === 'hr_user'" label="职责角色">
           <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('cycle_plan_edit') && personSettingsDialog.hrCapabilities.includes('performance_publish')"
             data-testid="performance-specialist-role" @change="setPerformanceSpecialist">
@@ -3352,9 +3331,11 @@ onBeforeUnmount(() => {
           </div>
         </el-form-item>
       </el-form>
+      <EmployeeAccountPanel v-if="canManageEmployeeAccounts && personSettingsDialog.accountAccessState && personSettingsDialog.originalSysRole !== 'system_admin'" :user-id="personSettingsDialog.userId" :user-name="personSettingsDialog.userName" @changed="loadUsers" @busy="accountSaving = $event" />
+      <p v-else-if="canManageEmployeeAccounts" class="dialog-tip">独立应急账号通过专用流程维护，不在员工账号流程中开通、暂停或重置。</p>
       <template #footer>
-        <el-button @click="personSettingsDialog.visible = false">取消</el-button>
-        <el-button type="primary" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">{{ selectedManagerRelationChanged ? '提交' : '保存权限' }}</el-button>
+        <el-button :disabled="accountSaving || personSettingsDialog.saving" @click="personSettingsDialog.visible = false">关闭</el-button>
+        <el-button v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">{{ selectedManagerRelationChanged ? '提交' : '保存权限' }}</el-button>
       </template>
     </el-dialog>
 
@@ -3981,6 +3962,9 @@ onBeforeUnmount(() => {
   border-radius: 0;
   background: transparent;
 }
+
+.light-filter--with-accounts { grid-template-columns: minmax(220px, 1.5fr) repeat(3, minmax(140px, 1fr)) auto auto auto; }
+.light-filter--accounts-only { grid-template-columns: minmax(220px, 1fr) minmax(160px, 240px) auto auto; }
 
 .directory-view {
   display: flex;

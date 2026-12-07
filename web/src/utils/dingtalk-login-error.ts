@@ -11,8 +11,8 @@ export function dingtalkLoginErrorMessage(error: unknown): string {
     return '钉钉应用缺少“获取用户通讯录个人信息”权限，请联系应用管理员开通并重新发布应用';
   }
 
-  if (typeof message === 'string' && message.includes('账号未开通')) {
-    return '该钉钉账号尚未同步到系统，请联系 HR 或系统管理员后重试';
+  if (typeof message === 'string' && (message.includes('账号未开通') || message.includes('账号尚未开通正式使用'))) {
+    return '该账号尚未开通正式使用，请联系人事开通后重试';
   }
 
   if (typeof message === 'string' && message.includes('钉钉组织不属于本系统企业')) {

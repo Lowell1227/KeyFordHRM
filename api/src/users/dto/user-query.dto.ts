@@ -5,6 +5,9 @@ import { BooleanQuery } from '../../common/dto/boolean-query';
 
 export class UserQueryDto extends PaginationDto {
   @IsOptional()
+  @IsIn(['pending', 'enabled', 'paused'])
+  accountAccessState?: 'pending' | 'enabled' | 'paused';
+  @IsOptional()
   @IsBoolean()
   @BooleanQuery()
   needsMaintenance?: boolean;

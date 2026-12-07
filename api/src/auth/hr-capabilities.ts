@@ -1,4 +1,5 @@
 export const HR_CAPABILITIES = [
+  'employee_account_manage',
   'employee_archive_edit',
   'employee_archive_review',
   'organization_edit',
@@ -29,6 +30,8 @@ export function hasHrCapability(
   subject: HrCapabilitySubject,
   capability: HrCapability,
 ): boolean {
+  if (capability === 'employee_account_manage') return subject.sysRole === 'system_admin'
+    || (['hr', 'hr_user'].includes(subject.sysRole) && Boolean(subject.hrCapabilities?.includes(capability)));
   if (capability === 'cycle_terminate' || capability === 'cycle_delete') return ['hr_user', 'hr', 'system_admin'].includes(subject.sysRole)
     && Boolean(subject.hrCapabilities?.includes(capability));
   if (capability === 'recruitment_edit' || capability === 'recruitment_demand_review') return Boolean(subject.hrCapabilities?.includes(capability));

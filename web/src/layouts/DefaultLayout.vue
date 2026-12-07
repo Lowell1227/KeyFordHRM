@@ -4,8 +4,10 @@ import { useRoute } from 'vue-router';
 import AppHeader from '@/components/layout/AppHeader.vue';
 import AppSidebar from '@/components/layout/AppSidebar.vue';
 import { isPerformanceWorkspacePath } from '@/router/performance-workspace';
+import { useAuthStore } from '@/stores/auth.store';
 
 const route = useRoute();
+const auth = useAuthStore();
 const isPerformanceWorkspace = computed(() => isPerformanceWorkspacePath(route.path));
 </script>
 
@@ -14,6 +16,9 @@ const isPerformanceWorkspace = computed(() => isPerformanceWorkspacePath(route.p
     <AppSidebar />
     <el-container class="app-content">
       <AppHeader />
+      <div v-if="auth.user?.loginMode === 'test'" class="test-session-banner" role="status" data-testid="test-session-banner">
+        测试登录 · 当前使用同一系统的数据，操作会保存。不能设置本人密码、修改人员身份权限或管理员工账号。
+      </div>
       <el-main class="app-main" :class="{ 'app-main--workspace': isPerformanceWorkspace }">
         <slot />
       </el-main>
@@ -46,6 +51,16 @@ const isPerformanceWorkspace = computed(() => isPerformanceWorkspacePath(route.p
   overflow: auto;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+}
+
+.test-session-banner {
+  flex-shrink: 0;
+  padding: 8px 18px;
+  color: var(--el-color-warning-dark-2);
+  background: var(--el-color-warning-light-9);
+  border-bottom: 1px solid var(--el-color-warning-light-5);
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .app-main--workspace {

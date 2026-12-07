@@ -5,7 +5,7 @@ import { ElMessage } from 'element-plus';
 import { useAuthStore } from '@/stores/auth.store';
 import { loadDingTalkJsApi } from '@/utils/dingtalk-jsapi';
 import { dingtalkLoginErrorMessage } from '@/utils/dingtalk-login-error';
-import { buildDingTalkOAuthUrl, clearArchiveOAuthReturn, rememberArchiveOAuthReturn } from '@/utils/dingtalk-oauth';
+import { buildDingTalkOAuthUrl, clearArchiveOAuthReturn, rememberArchiveOAuthReturn, rememberAccountSecurityOAuthReturn } from '@/utils/dingtalk-oauth';
 import { authApi, type DingTalkPublicConfig, type TestAccount } from '@/api/auth.api';
 import { isLocalPreview } from '@/utils/preview-mode';
 
@@ -103,6 +103,7 @@ function isAuthFailure(err: unknown): boolean {
 
 async function redirectAfterLogin(): Promise<void> {
   clearArchiveOAuthReturn();
+  rememberAccountSecurityOAuthReturn(undefined);
   const target = (route.query.redirect as string) || '/dashboard';
   const failure = await router.replace(target);
   if (isNavigationFailure(failure)) throw failure;
@@ -164,6 +165,7 @@ async function onDingTalkLogin() {
 
   loading.value = true;
   rememberArchiveOAuthReturn(route.query.redirect);
+  rememberAccountSecurityOAuthReturn(route.query.redirect);
   window.location.href = buildDingTalkOAuthUrl({
     redirectUri: dingTalkRedirectUri.value,
     appKey: effectiveConfig.appKey!,
@@ -180,15 +182,9 @@ async function onPasswordLogin() {
   loading.value = true;
   let loginSucceeded = false;
   try {
-    const passwordChangeRequired = await auth.loginWithPassword(form.employeeNo, form.password);
+    await auth.loginWithPassword(form.employeeNo, form.password);
     loginSucceeded = true;
-    if (passwordChangeRequired) {
-      clearArchiveOAuthReturn();
-      const failure = await router.replace({ name: 'ChangePassword' });
-      if (isNavigationFailure(failure)) throw failure;
-    } else {
-      await redirectAfterLogin();
-    }
+    await redirectAfterLogin();
   } catch (err) {
     // 401 拦截器静默处理，这里把凭据错误就近显示在密码框下方。
     if (loginSucceeded) {
@@ -290,7 +286,7 @@ async function onPasswordLogin() {
             </span>
             <span class="auth-option__copy">
               <strong>密码登录</strong>
-              <small>账号为工号，初始密码为 0000</small>
+              <small>使用工号和本人密码登录</small>
             </span>
             <span class="auth-option__arrow" :class="{ 'is-open': showPasswordForm }" aria-hidden="true">⌄</span>
           </button>
