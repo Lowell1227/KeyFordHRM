@@ -240,7 +240,9 @@ test('a publication conflict gives the reviewer the verified reason after refres
   await section.getByRole('button', { name: '发布工资条' }).click();
   await page.getByRole('dialog', { name: '发布工资条', exact: true }).getByRole('button', { name: '发布给员工' }).click();
   await expect(section.getByText('封账来源已更新，请重新核对批准结果')).toBeVisible();
-  await expect(section.getByText('未发布', { exact: true })).toBeVisible();
+  const unpublished = section.getByText('未发布', { exact: true });
+  await expect(unpublished).toHaveCount(1);
+  await expect(unpublished).toBeVisible();
   expect(writes).toHaveLength(1);
 });
 
