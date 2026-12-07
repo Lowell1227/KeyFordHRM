@@ -21,8 +21,10 @@ import { PayrollRecoveryController } from './payroll-recovery.controller';
 import { PayrollRecoveryService } from './payroll-recovery.service';
 import { PayrollMonthlyController } from './payroll-monthly.controller';
 import { PayrollMonthlyService } from './payroll-monthly.service';
+import { MyPayslipsController, PayrollPayslipsController } from './payroll-payslips.controller';
+import { PayrollPayslipsService } from './payroll-payslips.service';
 
-@Module({ imports: [PrismaModule, PayrollAccessModule, DingtalkModule], controllers: [PayrollController, PayrollGrantsController, PayrollAttendanceSyncController, PayrollReadinessController, PayrollAbsenceController, PayrollRecoveryController, PayrollMonthlyController], providers: [PayrollDataService, PayrollGrantsService, PayrollAttendanceSyncService, PayrollReadinessService, PayrollAbsenceService, PayrollRecoveryService, PayrollMonthlyService,
+@Module({ imports: [PrismaModule, PayrollAccessModule, DingtalkModule], controllers: [PayrollController, PayrollGrantsController, PayrollAttendanceSyncController, PayrollReadinessController, PayrollAbsenceController, PayrollRecoveryController, PayrollMonthlyController, PayrollPayslipsController, MyPayslipsController], providers: [PayrollDataService, PayrollGrantsService, PayrollAttendanceSyncService, PayrollReadinessService, PayrollAbsenceService, PayrollRecoveryService, PayrollMonthlyService, PayrollPayslipsService,
   PayrollSourcesService, { provide: 'PAYROLL_SOURCE_READER', useExisting: PayrollSourcesService }, PayrollBatchesService,
   RosterSensitiveExportService, PayrollExportService, PayrollParameterReleasesService] })
 export class PayrollModule {}

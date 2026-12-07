@@ -31,6 +31,18 @@ export const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/my-payslips/:id?',
+    name: 'MyPayslips',
+    component: () => import('@/views/compensation/payroll/MyPayslipsView.vue'),
+    meta: {
+      requiresAuth: true,
+      title: '我的工资条',
+      myPayslipsOnly: true,
+      activeNavigationPath: '/my-payslips',
+      navigation: { module: 'workbench', label: '我的工资条', path: '/my-payslips', order: 20 },
+    },
+  },
+  {
     path: '/cycles',
     name: 'Cycles',
     component: () => import('@/views/admin/CycleManageView.vue'),

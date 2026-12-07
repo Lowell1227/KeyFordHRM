@@ -560,6 +560,7 @@ model User {
   archiveIssueExemptions EmployeeArchiveIssueExemption[] @relation("ArchiveIssueEmployee")
   updatedArchiveIssueExemptions EmployeeArchiveIssueExemption[] @relation("ArchiveIssueEditor")
   payrollNetPayments PayrollNetPayment[]
+  payrollPayslips PayrollPayslip[]
   payrollGrants PayrollGrant[]
   payrollStandards PayrollStandard[]
   payrollLines PayrollLine[]
@@ -3086,8 +3087,30 @@ model PayrollVersion {
   exports PayrollExportRecord[]
   netPayments PayrollNetPayment[]
   netReservations PayrollNetReservation[]
+  payslipPublication PayrollPayslipPublication?
   @@unique([batchId, version])
   @@map("payroll_versions")
+}
+
+model PayrollPayslipPublication {
+  versionId String @id @map("version_id") @db.Uuid
+  publishedById String @map("published_by_id") @db.Uuid
+  publishedAt DateTime @default(now()) @map("published_at") @db.Timestamptz(6)
+  version PayrollVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+  receipts PayrollPayslip[]
+  @@map("payroll_payslip_publications")
+}
+
+model PayrollPayslip {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  versionId String @map("version_id") @db.Uuid
+  employeeId String @map("employee_id") @db.Uuid
+  viewedAt DateTime? @map("viewed_at") @db.Timestamptz(6)
+  publication PayrollPayslipPublication @relation(fields: [versionId], references: [versionId], onDelete: Restrict)
+  employee User @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  @@unique([versionId, employeeId])
+  @@index([employeeId])
+  @@map("payroll_payslips")
 }
 
 model PayrollLine {
