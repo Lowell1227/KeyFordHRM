@@ -5,6 +5,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { usersApi } from '@/api/users.api';
 import type { EmployeeAccountAccess } from '@/types/api.types';
 import { formatDateTime } from '@/utils/date';
+import { accountAccessLabels as stateLabels } from '@/utils/account-access';
 
 const props = defineProps<{ userId: string; userName: string }>();
 const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
@@ -14,9 +15,9 @@ const account = ref<EmployeeAccountAccess | null>(null);
 const loading = ref(false), saving = ref(false), error = ref('');
 const action = ref<'enabled' | 'paused' | 'reset' | null>(null);
 const reason = ref(''), reasonError = ref('');
-const stateLabels = { pending: '待交付测试', enabled: '已开通', paused: '已暂停' };
 const bindingLabels = { unbound: '未关联', enabled: '已关联·启用', disabled: '已关联·停用' };
 const actionLabels: Record<string, string> = {
+  initialize_employee_account_delivery: '调整初始开通范围',
   enable_employee_account: '开通正式登录', pause_employee_account: '暂停正式登录', require_employee_password_reset: '要求本人重新设密',
   enable: '开通正式登录', enabled: '开通正式登录', pause: '暂停正式登录', paused: '暂停正式登录',
   password_reset: '重置本人密码', reset_password: '重置本人密码', password_set: '本人设置密码', password_change: '本人修改密码',

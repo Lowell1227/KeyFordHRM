@@ -206,7 +206,7 @@ test('员工分类贴近列表，草稿页内维护，归档动作统一', async
   await expect.poll(() => userQueryUrls.some((url) => (
     new URL(url).searchParams.get('deptId') === activeEmployee.deptId
   ))).toBeTruthy();
-  await expect(categoryTabs.getByRole('tab')).toHaveText(['全部', '在职', '试用期', '待入职', '已离职', '已归档']);
+  await expect(categoryTabs.getByRole('tab')).toHaveText(['全部', '在职', '试用期', '待入职', '已离职', '历史记录']);
   await expect(categoryTabs.getByRole('tab', { name: '全部' })).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('button', { name: '新增员工', exact: true })).toHaveCount(0);
   await expect(page.getByRole('columnheader', { name: '办理进度', exact: true })).toHaveCount(0);
@@ -255,7 +255,7 @@ test('员工分类贴近列表，草稿页内维护，归档动作统一', async
   await page.getByRole('dialog', { name: '归档离职员工' }).getByRole('button', { name: '确认归档' }).click();
   await expect.poll(() => archivedEmployeeIds).toEqual([resignedEmployee.id]);
 
-  await categoryTabs.getByRole('tab', { name: '已归档' }).click();
+  await categoryTabs.getByRole('tab', { name: '历史记录' }).click();
   await expect.poll(() => userQueryUrls.some((url) => new URL(url).searchParams.get('archived') === 'true')).toBeTruthy();
   await expect(archiveAction).toHaveCount(0);
   await expect(page.locator('.page-title__actions').getByRole('button', { name: '取消归档', exact: true })).toBeDisabled();

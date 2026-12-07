@@ -29,7 +29,16 @@ async function pageFor(t, options = {}) {
   const employee = { id: 'fictional-person', name: '虚构员工', employeeNo: 'FICTIONAL-2', status: 'active',
     deptName: '虚构部门', position: '虚构岗位', employmentType: 'full_time', sysRole: 'employee', isAssessorOnly: false,
     canViewAll: false, accountAccessState: 'pending' };
-  const account = { state: 'pending', version: 3, personalPasswordConfigured: true, bindingState: 'enabled', events: [] };
+  const account = { state: 'pending', version: 3, personalPasswordConfigured: true, bindingState: 'enabled', events: [
+    { id: 'fictional-initialization', action: 'initialize_employee_account_delivery', operatorName: '虚构管理员',
+      createdAt: '2026-12-07T01:00:00Z', reason: '虚构初始开通范围核对', fromState: 'enabled', toState: 'pending' },
+  ] };
+  const archiveRequest = { id: 'dddd1111-1111-4111-8111-111111111111', userId: employee.id,
+    employeeName: employee.name, employeeNo: employee.employeeNo, sourceType: 'manual_archive_change', intakeType: null,
+    onboardingStatus: null, recordStatus: 'submitted', profileReviewStatus: 'rejected', performanceReviewStatus: 'not_required',
+    validationErrors: [], baseValue: { profile: { education: '专科' } }, proposedValue: { profile: { education: '本科' } },
+    changedFields: ['profile.education'], events: [], requestVersion: 1, rejectedReason: '虚构退回核对原因',
+    createdAt: '2026-12-07T01:00:00Z', updatedAt: '2026-12-07T01:00:00Z', canResume: false, canCancel: false };
   await page.addInitScript(required => { localStorage.setItem('token', 'fictional-token'); localStorage.setItem('expiresAt', String(Date.now() + 3600000)); localStorage.setItem('passwordChangeRequired', String(required)); }, options.oldPasswordChangeRequired === true);
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url()), p = url.pathname.replace('/api/v1', '');
@@ -37,7 +46,12 @@ async function pageFor(t, options = {}) {
     let data = [];
     if (p === '/auth/me') data = user;
     if (p === '/auth/dingtalk/config') data = { enabled: false };
-    if (p === '/users') data = { items: [{ ...employee, accountAccessState: account.state }], total: 1, page: 1, pageSize: 20 };
+    if (p === '/users') data = { items: [{ ...employee, accountAccessState: account.state,
+      ...(url.searchParams.get('archived') === 'true' ? { status: 'resigned', archivedAt: '2026-12-01' } : {}),
+      ...(url.searchParams.get('cancelledOnboarding') === 'true' ? { status: 'pending_entry', cancelledOnboardingId: archiveRequest.id } : {}),
+    }], total: 1, page: 1, pageSize: 20 };
+    if (p === '/employee-archives/applications/list') data = { items: [archiveRequest], total: 1, page: 1, pageSize: 100 };
+    if (p === `/employee-archives/applications/${archiveRequest.id}`) data = archiveRequest;
     if (p === '/employee-account-sources') data = { page: Number(url.searchParams.get('page')), pageSize: 20, total: 41,
       items: [{ id: 'fictional-source', tableName: 'talent_candidates', entityId: 'fictional-talent', generation: 1,
         createdLoginMode: url.searchParams.get('createdLoginMode') === 'unknown' ? 'unknown' : 'test',
@@ -65,7 +79,7 @@ async function pageFor(t, options = {}) {
     await route.fulfill({ json: { code: 0, data } });
   });
   await page.goto(`${origin}${options.path ?? 'users'}`);
-  return { page, user, employee, account, calls, errors };
+  return { page, user, employee, account, archiveRequest, calls, errors };
 }
 
 for (const width of [1440, 1024, 390]) {
@@ -81,7 +95,7 @@ for (const width of [1440, 1024, 390]) {
     await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
     const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
     const panel = dialog.getByRole('region', { name: '员工账号管理', exact: true });
-    await expect(panel).toContainText('待交付测试');
+    await expect(panel).toContainText('未开通');
     await expect(dialog.getByRole('combobox', { name: '系统权限', exact: true })).toHaveCount(0);
     await expect(dialog.getByText('绩效直属上级', { exact: true })).toHaveCount(0);
     await panel.getByRole('button', { name: '开通正式登录', exact: true }).click();
@@ -137,6 +151,90 @@ for (const width of [1440, 1024, 390]) {
     await page.screenshot({ path: sourceScreenshot, fullPage: true }); t.diagnostic(sourceScreenshot);
     assert.deepEqual(errors, []);
     assert.equal(calls.some(call => call.path.startsWith('/employee-archives') || call.path.startsWith('/departments')), false);
+  });
+
+  test(`active default ${width}: first query, explicit all tab and reset preserve selected scope`, async t => {
+    const { page, calls, errors } = await pageFor(t, { viewport: { width, height: width === 390 ? 844 : width === 1024 ? 768 : 900 } });
+    await expect(page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true })).toBeVisible();
+    const requests = () => calls.filter(call => call.path === '/users');
+    assert.equal(requests()[0].query.get('status'), 'active');
+    assert.equal(requests()[0].query.get('includeResigned'), null);
+    const active = page.getByRole('tab', { name: '在职', exact: true });
+    const all = page.getByRole('tab', { name: '全部', exact: true });
+    await expect(active).toHaveAttribute('aria-selected', 'true');
+    await page.getByPlaceholder('搜索姓名、当前工号或历史工号').fill('虚构查询');
+    await page.getByRole('button', { name: '查询', exact: true }).click();
+    await expect.poll(() => requests().at(-1)?.query.get('keyword')).toBe('虚构查询');
+    await page.getByRole('button', { name: '重置', exact: true }).click();
+    await expect.poll(() => requests().at(-1)?.query.get('keyword')).toBe(null);
+    assert.equal(requests().at(-1).query.get('status'), 'active');
+    await expect(active).toHaveAttribute('aria-selected', 'true');
+    await all.click();
+    await expect.poll(() => requests().at(-1)?.query.get('includeResigned')).toBe('true');
+    assert.equal(requests().at(-1).query.get('status'), null);
+    await page.getByRole('button', { name: '重置', exact: true }).click();
+    await expect(all).toHaveAttribute('aria-selected', 'true');
+    assert.equal(requests().at(-1).query.get('status'), null);
+    await active.click();
+    await expect.poll(() => requests().at(-1)?.query.get('status')).toBe('active');
+    await expect(page.getByRole('tab', { name: '已离职', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+    const panel = page.getByRole('region', { name: '员工账号管理', exact: true });
+    await expect(panel).toContainText('未开通');
+    await expect(panel).not.toContainText('待交付测试');
+    await expect(panel).toContainText('调整初始开通范围');
+    await expect(page.locator('.el-message--error')).toHaveCount(0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.equal(calls.every(call => call.method === 'GET'), true);
+    assert.deepEqual(errors, []);
+    const screenshot = path.join(os.tmpdir(), `hrm-account-active-${process.pid}-${width}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true }); t.diagnostic(screenshot);
+  });
+
+  test(`history and archive tasks ${width}: compact tabs, unchanged queries and deep link remain usable`, async t => {
+    const { page, calls, errors, archiveRequest } = await pageFor(t, { viewport: { width, height: width === 390 ? 844 : width === 1024 ? 768 : 900 },
+      user: { sysRole: 'hr', canManageEmployeeAccounts: false } });
+    const users = () => calls.filter(call => call.path === '/users');
+    await expect(page.getByRole('tab', { name: '在职', exact: true })).toHaveAttribute('aria-selected', 'true');
+    assert.equal(users()[0].query.get('status'), 'active');
+    const mainTabs = page.getByRole('tablist', { name: '员工档案分类', exact: true });
+    await expect(mainTabs.getByRole('tab')).toHaveText(['全部', '在职', '试用期', '待入职', '已离职', '历史记录']);
+    await mainTabs.getByRole('tab', { name: '历史记录', exact: true }).click();
+    await expect.poll(() => users().at(-1)?.query.get('archived')).toBe('true');
+    const historyTabs = page.getByRole('tablist', { name: '历史记录分类', exact: true });
+    await expect(historyTabs.getByRole('tab', { name: '已归档员工', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await historyTabs.getByRole('tab', { name: '取消入职记录', exact: true }).click();
+    await expect.poll(() => users().at(-1)?.query.get('cancelledOnboarding')).toBe('true');
+    assert.equal(users().at(-1).query.get('status'), 'pending_entry');
+    assert.equal(users().at(-1).query.get('archived'), null);
+    await expect(mainTabs.getByRole('tab', { name: '历史记录', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('未实际入职，不计为离职', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '查看取消记录', exact: true }).filter({ visible: true })).toBeVisible();
+    const historyScreenshot = path.join(os.tmpdir(), `hrm-account-history-${process.pid}-${width}.png`);
+    await page.screenshot({ path: historyScreenshot, fullPage: true }); t.diagnostic(historyScreenshot);
+    await page.getByRole('button', { name: '档案变更待办', exact: true }).click();
+    await expect(page).toHaveURL(url => url.pathname === '/users' && url.searchParams.get('tab') === 'changes');
+    await expect(page.getByRole('heading', { name: '档案变更待办', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '导出花名册', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '返回员工列表', exact: true }).click();
+    await expect(page).toHaveURL(url => url.pathname === '/users' && !url.searchParams.has('tab'));
+    await expect(mainTabs.getByRole('tab', { name: '在职', exact: true })).toHaveAttribute('aria-selected', 'true');
+    assert.equal(users().at(-1).query.get('status'), 'active');
+    await page.goto(`${origin}users?tab=changes&requestId=${archiveRequest.id}`);
+    const detail = page.getByRole('dialog', { name: /办理详情/ });
+    await expect(detail).toContainText('虚构员工');
+    await expect(detail).toContainText('虚构退回核对原因');
+    await detail.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(detail).not.toBeVisible();
+    await expect(page).toHaveURL(url => url.searchParams.get('tab') === 'changes' && !url.searchParams.has('requestId'));
+    await expect(page.getByRole('heading', { name: '档案变更待办', exact: true })).toBeVisible();
+    await expect(page.locator('.el-message--error')).toHaveCount(0);
+    assert.equal(calls.every(call => call.method === 'GET'), true);
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    const screenshot = path.join(os.tmpdir(), `hrm-account-tasks-${process.pid}-${width}.png`);
+    await page.screenshot({ path: screenshot, fullPage: true }); t.diagnostic(screenshot);
   });
 }
 

@@ -149,7 +149,8 @@ for (const width of [1280, 390]) {
     });
     await page.getByRole('tab', { name: '待入职', exact: true }).click();
     await expect(page.getByRole('button', { name: '查看取消记录' })).toHaveCount(0);
-    await page.getByRole('tab', { name: '入职已取消', exact: true }).click();
+    await page.getByRole('tab', { name: '历史记录', exact: true }).click();
+    await page.getByRole('tab', { name: '取消入职记录', exact: true }).click();
     await page.getByRole('button', { name: '查看取消记录' }).filter({ visible: true }).click();
     await expect(page.getByText(request.reopenBlock.message)).toBeVisible();
     await expect(page.getByRole('button', { name: '重新办理入职' })).toHaveCount(0);
@@ -384,7 +385,7 @@ test('查询失败有明确提示和重试，不伪装成空名单', async ({ pa
 
 test('办理中变更不提供与当前内容无关的花名册导出', async ({ page }) => {
   await mockPage(page);
-  await page.getByRole('tab', { name: '办理中变更', exact: true }).click();
+  await page.getByRole('button', { name: '档案变更待办', exact: true }).click();
   await expect(page.getByRole('button', { name: '导出花名册', exact: true })).toHaveCount(0);
 });
 

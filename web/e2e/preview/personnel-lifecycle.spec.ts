@@ -911,7 +911,7 @@ test('full UI personnel lifecycle selects active and probation interview partici
   const archived = responseFor(page, 'POST', '/employee-archives/archive');
   await page.getByRole('dialog', { name: '归档离职员工', exact: true }).getByRole('button', { name: '确认归档', exact: true }).click();
   expect((await archived).status()).toBe(201);
-  await page.getByRole('tab', { name: '已归档', exact: true }).click();
+  await page.getByRole('tab', { name: '历史记录', exact: true }).click();
   const archivedRow = resultRow(page, info, candidate.name);
   await expect(archivedRow.getByRole('button', { name: '取消归档', exact: true })).toBeVisible();
   const persisted = await read(page, `/employee-archives/${userId}`);

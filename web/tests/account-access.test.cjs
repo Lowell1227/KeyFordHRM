@@ -158,10 +158,16 @@ function accountPanel(t, user, api, emit = () => {}) {
     '@/stores/auth.store': { useAuthStore: () => ({ user }) },
     '@/api/users.api': { usersApi: api },
     '@/utils/date': { formatDateTime: value => value },
+    '@/utils/account-access': load('utils/account-access.ts'),
     'element-plus': { ElMessage: { success() {} } },
     emit,
   }, { userId: 'person-1', userName: '虚构员工' });
 }
+
+test('pending account state uses the same unopened label as the directory', () => {
+  const { accountAccessLabels } = load('utils/account-access.ts');
+  assert.deepEqual(accountAccessLabels, { pending: '未开通', enabled: '已开通', paused: '已暂停' });
+});
 
 const managedAccount = { state: 'enabled', version: 7, personalPasswordConfigured: true, bindingState: 'enabled', events: [] };
 const manager = { loginMode: 'formal', canManageEmployeeAccounts: true };

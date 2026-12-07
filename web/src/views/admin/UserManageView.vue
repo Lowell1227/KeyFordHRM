@@ -217,9 +217,8 @@ const employeeCategoryOptions: { label: string; value: EmployeeDirectoryCategory
   { label: '在职', value: 'active' },
   { label: '试用期', value: 'probation' },
   { label: '待入职', value: 'pending_entry' },
-  { label: '入职已取消', value: 'cancelled_onboarding' },
   { label: '已离职', value: 'resigned' },
-  { label: '已归档', value: 'archived' },
+  { label: '历史记录', value: 'archived' },
 ];
 
 const processingCategoryOptions: { label: string; value: PersonnelProcessingCategory }[] = [
@@ -284,9 +283,10 @@ const userLoading = ref(false);
 const userLoadError = ref('');
 const appliedUserQuery = ref<UserQuery | null>(null);
 let userLoadGeneration = 0;
-const employeeCategory = ref<EmployeeDirectoryCategory>('all');
+const employeeCategory = ref<EmployeeDirectoryCategory>('active');
 const processingCategory = ref<PersonnelProcessingCategory>('applications');
 const userArchiveView = computed(() => employeeCategory.value === 'archived');
+const isHistoryCategory = computed(() => userArchiveView.value || employeeCategory.value === 'cancelled_onboarding');
 const isResignedCategory = computed(() => employeeCategory.value === 'resigned');
 const isDraftCategory = computed(() => activeView.value === 'processing' && processingCategory.value === 'draft');
 const isArchiveApplications = computed(() => !accountManagementOnly.value && activeView.value === 'users' && route.query.tab === 'changes');
@@ -2190,7 +2190,7 @@ watch(() => props.mode, async (mode) => {
     return;
   }
   if (mode === 'users') {
-    employeeCategory.value = 'all';
+    employeeCategory.value = 'active';
     await loadUsers();
     return;
   }
@@ -2210,8 +2210,8 @@ onMounted(async () => {
   document.addEventListener('click', closeDepartmentContextMenu);
   window.addEventListener('personnel-data-changed', refreshAfterPersonnelReview);
   if (accountManagementOnly.value) { await loadUsers(); return; }
-  const initialLoads: Promise<unknown>[] = [loadDepartments(), loadUnassignedMemberTotal()];
-  if (activeView.value === 'users') initialLoads.push(loadUsers());
+  const initialLoads: Promise<unknown>[] = activeView.value === 'users' ? [loadUsers()] : [];
+  initialLoads.push(loadDepartments(), loadUnassignedMemberTotal());
   if (activeView.value === 'processing') {
     processingCategory.value = visibleProcessingCategoryOptions.value.find(item => item.value === route.query.tab)?.value
       ?? visibleProcessingCategoryOptions.value[0]?.value ?? 'applications';
@@ -2243,6 +2243,7 @@ onBeforeUnmount(() => {
               <el-button v-if="canEditOrganization" type="primary" @click="openDepartmentCreate(selectedOrgIsUnassigned ? null : selectedDept)">新增部门</el-button>
             </template>
             <template v-else-if="activeView === 'users'">
+              <el-button v-if="canViewArchive && !isArchiveApplications" @click="router.replace({ query: { tab: 'changes' } })">档案变更待办</el-button>
               <el-button
                 v-if="canEditArchive && isResignedCategory"
                 :disabled="selectedArchiveCount === 0"
@@ -2438,6 +2439,10 @@ onBeforeUnmount(() => {
 
       <section v-else class="directory-view">
         <el-alert v-if="talentPrefillError" :title="talentPrefillError" type="error" :closable="false"><el-button link @click="applyTalentCreatePrefill">重试读取</el-button></el-alert>
+        <section v-if="isArchiveApplications" class="archive-tasks-context" aria-label="档案变更待办说明">
+          <div><h2>档案变更待办</h2><p>查看待审核、待生效或退回待补充的档案与任职变更；入离职事项仍在入离职页面办理。</p></div>
+          <el-button @click="changeEmployeeCategory('active')">返回员工列表</el-button>
+        </section>
         <QueryFilterPanel v-if="activeView === 'users' || isApplicationsCategory" class="roster-filter-panel">
           <div class="light-filter" :class="{ 'light-filter--with-accounts': activeView === 'users' && canManageEmployeeAccounts, 'light-filter--accounts-only': accountManagementOnly }">
             <el-input
@@ -2473,22 +2478,21 @@ onBeforeUnmount(() => {
           <el-checkbox v-if="activeView === 'users' && canViewArchive && !userArchiveView" v-model="userQuery.needsMaintenance" @change="onUserQueryChange">仅看待完善</el-checkbox>
         </QueryFilterPanel>
 
-        <nav v-if="activeView === 'users' && !accountManagementOnly" class="employee-category-tabs" role="tablist" aria-label="员工档案分类">
+        <nav v-if="activeView === 'users'" class="employee-category-tabs" role="tablist" aria-label="员工档案分类">
           <button
-            v-for="item in employeeCategoryOptions.filter(option => canViewArchive || option.value !== 'cancelled_onboarding')"
+            v-for="item in employeeCategoryOptions.filter(option => accountManagementOnly ? ['active', 'all'].includes(option.value) : canViewArchive || option.value !== 'cancelled_onboarding')"
             :key="item.value"
             type="button"
             role="tab"
-            :class="{ active: !isArchiveApplications && employeeCategory === item.value }"
-            :aria-selected="!isArchiveApplications && employeeCategory === item.value"
+            :class="{ active: !isArchiveApplications && (employeeCategory === item.value || (item.value === 'archived' && isHistoryCategory)) }"
+            :aria-selected="!isArchiveApplications && (employeeCategory === item.value || (item.value === 'archived' && isHistoryCategory))"
             @click="changeEmployeeCategory(item.value)"
           >
             {{ item.label }}
           </button>
-          <button v-if="canViewArchive" type="button" role="tab" :class="{ active: isArchiveApplications }" :aria-selected="isArchiveApplications" @click="router.replace({ query: { tab: 'changes' } })">办理中变更</button>
         </nav>
 
-        <nav v-else-if="activeView !== 'users'" class="employee-category-tabs" role="tablist" aria-label="入离职分类">
+        <nav v-else class="employee-category-tabs" role="tablist" aria-label="入离职分类">
           <button
             v-for="item in visibleProcessingCategoryOptions"
             :key="item.value"
@@ -2501,6 +2505,14 @@ onBeforeUnmount(() => {
             {{ item.label }}
           </button>
         </nav>
+
+        <div v-if="activeView === 'users' && isHistoryCategory && !isArchiveApplications" class="history-records">
+          <nav class="employee-category-tabs employee-history-tabs" role="tablist" aria-label="历史记录分类">
+            <button type="button" role="tab" :class="{ active: userArchiveView }" :aria-selected="userArchiveView" @click="changeEmployeeCategory('archived')">已归档员工</button>
+            <button v-if="canViewArchive" type="button" role="tab" :class="{ active: employeeCategory === 'cancelled_onboarding' }" :aria-selected="employeeCategory === 'cancelled_onboarding'" @click="changeEmployeeCategory('cancelled_onboarding')">取消入职记录</button>
+          </nav>
+          <p v-if="employeeCategory === 'cancelled_onboarding'" class="history-records__note">未实际入职，不计为离职</p>
+        </div>
 
         <OnboardingHandoffList v-if="activeView === 'processing' && processingCategory === 'handoff'" />
         <template v-else-if="isApplicationsCategory">
@@ -3965,6 +3977,11 @@ onBeforeUnmount(() => {
 
 .light-filter--with-accounts { grid-template-columns: minmax(220px, 1.5fr) repeat(3, minmax(140px, 1fr)) auto auto auto; }
 .light-filter--accounts-only { grid-template-columns: minmax(220px, 1fr) minmax(160px, 240px) auto auto; }
+
+.archive-tasks-context { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 12px; }
+.archive-tasks-context h2 { margin: 0 0 6px; font-size: 16px; }
+.archive-tasks-context p, .history-records__note { margin: 0 0 10px; color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; }
+.employee-history-tabs { margin-top: 0; }
 
 .directory-view {
   display: flex;

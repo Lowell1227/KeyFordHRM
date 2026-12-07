@@ -733,7 +733,7 @@ test('归档员工可批量取消归档，当前档案和任职合同变更分�
   await page.route('**/api/v1/employee-archives/archive-user', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse({ ...employee, dept: department, performanceManager: null, rosterManager: null, currentEmployment: null, employeeProfile: {}, employmentHistory: [{ id: 'employment-old', employeeNo: '88', effectiveFrom: '2025-01-01', effectiveTo: '2026-09-19', employeeStatus: 'resigned', changeType: 'hire', dept: department, position: '专员', entryDate: '2025-01-01' }], employeeContracts: [], dingtalkBinding: { id: 'binding', status: 'disabled' }, changeHistory: [{ ...completeDraft(), id: 'history-request', employeeName: '归档历史员工', userId: employee.id, profileReviewStatus: 'approved', recordStatus: 'submitted', appliedAt: '2026-09-19T00:00:00Z', onboardingStatus: 'effective' }], employeeNumberAssignments: [{ id: 'number88', employeeNo: '88', status: 'historical' }] })) }));
   await page.route('**/api/v1/employee-archives/restore', (route) => { restored = route.request().postDataJSON().ids; return route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse({ restored: 1, succeeded: [{ id: employee.id }], failed: [] })) }); });
   await page.goto('/users');
-  await page.getByRole('tab', { name: '已归档', exact: true }).click();
+  await page.getByRole('tab', { name: '历史记录', exact: true }).click();
   await page.locator('.desktop-result-table .el-table__row .el-checkbox').click();
   await page.locator('.page-title__actions').getByRole('button', { name: '取消归档', exact: true }).click();
   await page.getByRole('dialog', { name: '取消归档', exact: true }).getByRole('button', { name: '取消归档', exact: true }).click();
