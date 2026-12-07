@@ -1,5 +1,6 @@
 import { Body, Controller, Get, Header, Param, ParseUUIDPipe, Post, Query, UseFilters, UseInterceptors, ValidationPipe } from '@nestjs/common';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
 import { AuthUser } from '@/common/types/auth.types';
 import { PayrollAccessService } from './payroll-access.service';
 import { PayrollDataService } from './payroll-data.service';
@@ -117,5 +118,6 @@ export class PayrollController {
     await this.batches.cancelRemainder(id, input, actor); return this.batches.detail(id, actor);
   }
   @Post('batches/:id/export') @Header('Cache-Control', 'no-store, private')
+  @FormalLoginRequired()
   download(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: PayrollExportDto, @CurrentUser() actor: AuthUser) { return this.files.download(id, input, actor); }
 }

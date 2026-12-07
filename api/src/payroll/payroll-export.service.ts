@@ -25,6 +25,7 @@ function excelMoney(value: Prisma.Decimal): number {
 export class PayrollExportService {
   constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService, private readonly crypto: RosterSensitiveExportService) {}
   async download(id: string, input: { expectedVersion: number; filePassword: string }, actor: AuthUser) {
+    if (actor.loginMode !== 'formal') throw new ForbiddenException('测试登录不能导出工资，请使用正式身份');
     if (typeof input.filePassword !== 'string' || input.filePassword.length < 4 || input.filePassword.length > 64 || !input.filePassword.trim()) throw new BadRequestException('Excel打开密码须为4至64位');
     const approved = await this.prisma.$transaction(tx => this.approved(tx, id, input.expectedVersion, actor), { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
     const approvedHash = payrollHash({ batch: approved.batch, version: approved.version });
@@ -96,6 +97,15 @@ export class PayrollExportService {
     if (header.purpose !== 'validation' && header.purpose !== 'formal') throw new ForbiddenException('试算或真实资料对账不能下载最终工资表');
     const domain = header.purpose;
     await this.access.assertDomain(tx, domain); await lockPayrollSubject(tx, header.subjectId, domain);
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${actor.id}::uuid FOR SHARE`;
+    const currentActor = await tx.user.findUnique({ where: { id: actor.id }, select: {
+      authVersion: true, accountAccessState: true, accountType: true, status: true, deletedAt: true, archivedAt: true, isAssessorOnly: true,
+    } });
+    if (actor.loginMode !== 'formal' || !currentActor || currentActor.authVersion !== actor.authVersion
+      || currentActor.deletedAt || currentActor.archivedAt || currentActor.isAssessorOnly || !['active', 'probation'].includes(currentActor.status)
+      || (currentActor.accountType !== 'service' && currentActor.accountAccessState !== 'enabled')) {
+      throw new ForbiddenException('账号状态已变更，请使用正式身份重新登录后导出');
+    }
     const batch = await tx.payrollBatch.findUnique({ where: { id } });
     if (!batch || batch.subjectId !== header.subjectId || batch.purpose !== header.purpose) throw new ConflictException('批次归属已变化，请重新读取');
     if (batch.purpose === 'formal') await this.access.assertFormalPayrollReady(tx, batch.subjectId, batch.month);

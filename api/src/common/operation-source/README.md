@@ -71,3 +71,5 @@ node -r ts-node/register/transpile-only test/operation-source/operation-source.i
 专项结果：3套9项纯测试、15个真实隔离PG场景、全仓迁移及104表覆盖检查通过。先观察缺少模块/标记的 RED，另以实际失败覆盖 lazy thenable ALS、TRUNCATE 边界和 replica 触发器假覆盖后再修复；不以 mocks 代替事务证据。PG脚本每次创建自己的随机名、owner标签、256MB/1CPU、随机本地端口、无卷容器；finally 只清理自己的容器。没有操作既有5173/生产服务或真实员工数据。
 
 全API回归、应用构建、真实HTTP认证/授权及PC/手机页面验证由主集成负责。本包未提交、未部署，也不代表业务验收。
+
+发布集成追加：主线工资条迁移合入后重新执行全仓迁移检查，当前106张业务表全部安装有效来源触发器（增加payroll_payslip_publications、payroll_payslips）；旧104表结果属于本包初始基线。发布和角色验证由主集成记录。

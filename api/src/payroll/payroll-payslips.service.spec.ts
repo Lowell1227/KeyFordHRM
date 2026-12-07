@@ -6,6 +6,7 @@ import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { AuthService } from '@/auth/auth.service';
 import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
+import { RolesGuard } from '@/common/guards/roles.guard';
 import { PrismaService } from '@/prisma/prisma.service';
 import { PayrollAccessService } from './payroll-access.service';
 import { PAYROLL_ITEM_CODES } from './payroll-contracts';
@@ -19,9 +20,10 @@ const employeeId = '99ca40f8-f870-49eb-a527-faf0fe1a8229';
 const batchId = '2a6891a9-be4b-45f0-93ca-a91bd3bb4101';
 const slipId = '55d98000-2777-4fc2-8d65-9df0601e5486';
 const oldVersionId = 'c474643f-daf0-4d70-9934-ad97686d90da';
-const preparer = { id: 'preparer' };
-const viewer = { id: 'viewer' };
-const employee = { id: employeeId };
+const formalSession = { loginMode: 'formal' as const, authVersion: 1 };
+const preparer = { id: 'preparer', ...formalSession };
+const viewer = { id: 'viewer', ...formalSession };
+const employee = { id: employeeId, ...formalSession };
 
 const net = { gross: '400.00', socialInsurance: '30.00', housingFund: '20.00', incomeTax: '15.00', net: '335.00' };
 const snapshotBody = { schema: 1, subjectId, domain: 'formal', payDate: '2036-12-10', rows: [
@@ -49,6 +51,8 @@ function fixture() {
   const publication = { version: versionFacts, publishedAt: new Date('2036-12-09'), receipts: [{ employeeId, viewedAt: null as Date | null }] };
   const slip = { id: slipId, employeeId, viewedAt: null as Date | null, publication };
   const tx = {
+    user: { findUnique: jest.fn(async () => ({ authVersion: 1, accountType: 'employee', accountAccessState: 'enabled',
+      status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false })) },
     $queryRaw: jest.fn().mockImplementation((sql: TemplateStringsArray) => Promise.resolve(sql[0].includes('jsonb_array_elements') ? [{ ...net }] : [])),
     payrollGrant: { findMany: jest.fn(async ({ where }) => where.subjectId !== subjectId ? [] : [
       { userId: preparer.id, subjectId, revokedAt: null, capabilities: ['payroll_edit'] },
@@ -171,8 +175,10 @@ describe('payslip HTTP contract', () => {
     const module = await Test.createTestingModule({ controllers: [PayrollPayslipsController, MyPayslipsController], providers: [
       { provide: PayrollPayslipsService, useValue: service },
       { provide: APP_GUARD, useClass: JwtAuthGuard },
+      { provide: APP_GUARD, useClass: RolesGuard },
       { provide: JwtService, useValue: { verifyAsync: async (id: string) => ({ sub: id }) } },
-      { provide: AuthService, useValue: { validateSession: async ({ sub }: { sub: string }) => ({ id: sub }) } },
+      { provide: AuthService, useValue: { validateSession: async ({ sub }: { sub: string }) => ({ id: sub === 'test-employee' ? employeeId : sub,
+        ...formalSession, loginMode: sub === 'test-employee' ? 'test' : 'formal' }) } },
     ] }).compile();
     const app = module.createNestApplication();
     app.setGlobalPrefix('api/v1');
@@ -182,6 +188,9 @@ describe('payslip HTTP contract', () => {
       const http = request(app.getHttpServer()), own = `/api/v1/my-payslips/${slipId}`;
       const management = `/api/v1/payroll/batches/${batchId}/payslips`;
       await http.get(own).expect(401).expect('cache-control', 'no-store, private');
+      await http.get(own).set('Authorization', 'Bearer test-employee').expect(403).expect('cache-control', 'no-store, private');
+      await http.get('/api/v1/my-payslips').set('Authorization', 'Bearer test-employee').expect(403);
+      await http.post(`${own}/view`).set('Authorization', 'Bearer test-employee').expect(403);
       await http.get(own).set('Authorization', `Bearer ${viewer.id}`).expect(404).expect('cache-control', 'no-store, private');
       await http.get(own).set('Authorization', `Bearer ${employeeId}`).expect(200).expect('cache-control', 'no-store, private');
       await http.get('/api/v1/my-payslips?page=1&pageSize=20').set('Authorization', `Bearer ${employeeId}`).expect(200).expect('cache-control', 'no-store, private');
@@ -199,9 +208,38 @@ describe('payslip HTTP contract', () => {
 });
 
 describe('employee-owned payslips', () => {
+  it('test sessions cannot list wages, read amounts or claim an employee view', async () => {
+    const { service, tx } = fixture();
+    const actor = { ...employee, loginMode: 'test' as const };
+    await expect(service.listMine(1, 20, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.detailMine(slipId, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.viewMine(slipId, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.payrollPayslip.findFirst).not.toHaveBeenCalled();
+    expect(tx.payrollPayslip.findMany).not.toHaveBeenCalled();
+    expect(tx.payrollPayslip.updateMany).not.toHaveBeenCalled();
+  });
+  it.each(['version', 'paused'])('rejects %s sessions before reading wages', async change => {
+    const { service, tx } = fixture();
+    tx.user.findUnique.mockResolvedValue({ authVersion: change === 'version' ? 2 : 1, accountType: 'employee',
+      accountAccessState: change === 'paused' ? 'paused' : 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+    await expect(service.listMine(1, 20, employee)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.detailMine(slipId, employee)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.payrollPayslip.findFirst).not.toHaveBeenCalled();
+    expect(tx.payrollPayslip.findMany).not.toHaveBeenCalled();
+  });
+  it.each(['version', 'paused'])('rechecks %s after waiting to record a view', async change => {
+    const { service, tx } = fixture();
+    tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) => {
+      if (sql[0].includes('pg_advisory_xact_lock')) tx.user.findUnique.mockResolvedValue({ authVersion: change === 'version' ? 2 : 1,
+        accountType: 'employee', accountAccessState: change === 'paused' ? 'paused' : 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+      return [];
+    });
+    await expect(service.viewMine(slipId, employee)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(tx.payrollPayslip.updateMany).not.toHaveBeenCalled();
+  });
   it('lists and shows only the session employee, and read requests do not mark the slip viewed', async () => {
     const { service, tx } = fixture();
-    expect(await service.listMine(1, 20, { id: 'admin', sysRole: 'admin', canViewAll: true })).toMatchObject({ items: [], total: 0 });
+    expect(await service.listMine(1, 20, { id: 'admin', sysRole: 'admin', canViewAll: true, ...formalSession })).toMatchObject({ items: [], total: 0 });
     await expect(service.detailMine(slipId, preparer)).rejects.toBeInstanceOf(NotFoundException);
     await expect(service.viewMine(slipId, preparer)).rejects.toBeInstanceOf(NotFoundException);
     const detail = await service.detailMine(slipId, employee);

@@ -96,7 +96,10 @@ const showDeductionsPreview = computed(() => import.meta.env.VITE_PREVIEW_MODE =
   && !needsUpdate(batch.value) && version.value && version.value.gross !== null && !version.value.issues.length
   && !version.value.netSnapshot
   && version.value.lines.length > 0 && version.value.lines.every(line => ['ready', 'not_applicable'].includes(line.status) && (line.status === 'not_applicable' || line.amount !== null)));
-const actions = computed(() => batch.value && isCurrent.value && readable.value ? batchActions(batch.value, capabilities.value, auth.user?.id ?? '') : []);
+const formalSession = computed(() => auth.user?.loginMode === 'formal');
+const actions = computed(() => batch.value && isCurrent.value && readable.value
+  ? batchActions(batch.value, capabilities.value, auth.user?.id ?? '').filter(value => value !== 'export' || formalSession.value) : []);
+watch(formalSession, formal => { if (!formal && action.value === 'export') clearAction(); }, { flush: 'sync' });
 const currentActor = computed(() => version.value?.approvalPath[version.value.approvalStep]);
 const candidates = computed(() => (version.value?.lines ?? []).filter(line => line.status === 'ready' && line.amount !== null && line.reservation !== null));
 const cancelledNetIds = computed(() => batch.value ? cancelledNetEmployeeIds(batch.value, version.value) : []);
@@ -241,6 +244,7 @@ async function selectNetPayment(id: string) {
 async function cancelAction() { if (await mayLeave()) clearAction(); }
 async function refresh() { if (!paymentPending.value) { if (!await mayLeave()) return; clearAction(); } await load(); }
 async function download(id: string, expectedVersion: number, password: string) {
+  if (!formalSession.value) return;
   const response = await payrollApi.export(id, expectedVersion, password);
   if (String(response.headers['content-type']).includes('application/json')) throw { response: { data: response.data } };
   const blob = response.data;
@@ -254,6 +258,7 @@ async function download(id: string, expectedVersion: number, password: string) {
 }
 async function run() {
   const target = batch.value, selectedAction = action.value;
+  if (selectedAction === 'export' && !formalSession.value) return;
   if (!target || !selectedAction || busy.value || loading.value) return;
   const retryNet = selectedAction === 'net-payment' && netPaymentAttempt.value?.batchId === target.id && capabilities.value.includes('payroll_settle');
   if (!actions.value.includes(selectedAction) && !settlementAttempt.value && !retryNet) { error.value = '当前版本或授权已变化，请刷新核对'; return; }

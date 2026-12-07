@@ -52,7 +52,7 @@ export function canAccessRoute(
 ): boolean {
   if (route.name === 'Users' && user.loginMode === 'formal' && user.canManageEmployeeAccounts && !user.isAssessorOnly) return true;
   const access = user.payrollAccess;
-  if (route.meta?.myPayslipsOnly) return !!access?.enabled && !user.isAssessorOnly;
+  if (route.meta?.myPayslipsOnly) return user.loginMode === 'formal' && !!access?.enabled && !user.isAssessorOnly;
   if (route.meta?.payrollOnly) {
     return Boolean(access?.enabled && route.meta.payrollCapabilities?.length
       && access.subjects.some(subject => route.meta!.payrollCapabilities!.some(cap => subject.capabilities.includes(cap))));

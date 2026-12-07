@@ -14,7 +14,7 @@ const historicalVersionId = '99999999-9999-4999-8999-999999999999';
 async function mockPayroll(page: Page, options: {
   editor?: boolean; management?: boolean; history?: boolean; failReceipt?: boolean; withdrawOnView?: boolean;
   staleVersion?: boolean; failPublication?: boolean; delayFirstDetail?: Promise<void>; enabled?: boolean;
-  assessor?: boolean; correction?: boolean;
+  assessor?: boolean; correction?: boolean; loginMode?: 'formal' | 'test';
 } = {}) {
   const writes: Array<{ path: string; body: unknown }> = [];
   const reads: string[] = [];
@@ -45,7 +45,7 @@ async function mockPayroll(page: Page, options: {
     if (writing) writes.push({ path, body: request.postDataJSON() });
     else reads.push(path);
     let data: unknown = [];
-    if (path === '/auth/me') data = { id: 'fictional-employee', name: '虚构员工甲', status: 'active', sysRole: 'employee',
+    if (path === '/auth/me') data = { id: 'fictional-employee', name: '虚构员工甲', status: 'active', sysRole: 'employee', loginMode: options.loginMode ?? 'formal',
       businessCapabilities: {}, hrCapabilities: [], payrollAccess: access, isAssessorOnly: !!options.assessor };
     if (path === '/notifications/unread-count') data = { count: 0 };
     if (path === '/payroll/access') data = access;
@@ -246,7 +246,7 @@ test('a publication conflict gives the reviewer the verified reason after refres
   expect(writes).toHaveLength(1);
 });
 
-for (const options of [{ enabled: false }, { assessor: true }]) {
+for (const options of [{ enabled: false }, { assessor: true }, { loginMode: 'test' as const }]) {
   test(`self-payroll navigation and direct detail are unavailable with ${Object.keys(options)[0]}`, async ({ page }) => {
     const { reads, writes } = await mockPayroll(page, options);
     await page.goto(`/my-payslips/${pending.id}`);

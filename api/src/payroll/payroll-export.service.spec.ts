@@ -27,13 +27,47 @@ describe('locked payroll export', () => {
     const tx = { payrollBatch: { findUnique: jest.fn(async () => batch) }, payrollVersion: { findFirst: jest.fn(async () => version) },
       payrollEvent: { create: jest.fn(async () => ({})), findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
       payrollExportRecord: { create: jest.fn(async () => ({})) }, contractSubject: { findUniqueOrThrow: jest.fn(async () => ({ name: '虚构薪酬主体' })) },
-      $queryRaw: jest.fn(async () => []), payrollSettlement: { create: jest.fn() } };
+      user: { findUnique: jest.fn(async () => ({ authVersion: 1, accountType: 'employee', accountAccessState: 'enabled',
+        status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false })) },
+      $queryRaw: jest.fn(async (_sql: TemplateStringsArray) => []), payrollSettlement: { create: jest.fn() } };
     const prisma = { $transaction: async (work: (tx: any) => any) => work(tx) };
     const access = { assert: jest.fn(async () => undefined), assertDomain: jest.fn(async () => 'validation'), assertFormalPayrollReady: jest.fn(async () => undefined) };
     const crypto = { encryptWorkbook: jest.fn<Promise<Buffer>, [Buffer, string]>(async plain => Buffer.from(plain)) };
     return { batch, version, tx, access, crypto, service: new PayrollExportService(prisma as any, access as any, crypto as any) };
   }
-  const actor = { id: 'exporter', sysRole: 'employee' } as any;
+  const actor = { id: 'exporter', sysRole: 'employee', loginMode: 'formal', authVersion: 1 } as any;
+  it('rejects test sessions before constructing or encrypting a final payroll export', async () => {
+    const setup = netFixture(); setup.batch.purpose = 'formal';
+    setup.version.netSnapshot.domain = 'formal'; sealNet(setup.version.netSnapshot);
+    await expect(setup.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-only' }, { ...actor, loginMode: 'test' })).rejects.toBeInstanceOf(ForbiddenException);
+    expect(setup.tx.payrollBatch.findUnique).not.toHaveBeenCalled();
+    expect(setup.crypto.encryptWorkbook).not.toHaveBeenCalled();
+    expect(setup.tx.payrollExportRecord.create).not.toHaveBeenCalled();
+  });
+  it.each(['version', 'paused'])('rejects %s after waiting for the payroll lock', async change => {
+    const setup = netFixture();
+    setup.tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) => {
+      if (sql[0].includes('pg_advisory_xact_lock')) setup.tx.user.findUnique.mockResolvedValue({ authVersion: change === 'version' ? 2 : 1,
+        accountType: 'employee', accountAccessState: change === 'paused' ? 'paused' : 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+      return [];
+    });
+    await expect(setup.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-only' }, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(setup.crypto.encryptWorkbook).not.toHaveBeenCalled();
+    expect(setup.tx.payrollExportRecord.create).not.toHaveBeenCalled();
+  });
+  it('rechecks the session after encryption and discards bytes when the account was paused', async () => {
+    const setup = netFixture();
+    let encrypted: Buffer | undefined;
+    setup.crypto.encryptWorkbook.mockImplementation(async plain => {
+      encrypted = Buffer.from(plain);
+      setup.tx.user.findUnique.mockResolvedValue({ authVersion: 2, accountType: 'employee', accountAccessState: 'paused',
+        status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+      return encrypted;
+    });
+    await expect(setup.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-only' }, actor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(encrypted!.every(byte => byte === 0)).toBe(true);
+    expect(setup.tx.payrollExportRecord.create).not.toHaveBeenCalled();
+  });
   it('requires subject readiness before constructing a formal final Excel, even after payroll approval', async () => {
     const s = netFixture(); s.batch.purpose = 'formal';
     s.access.assertFormalPayrollReady.mockRejectedValue(new ConflictException('正式发薪待首月签收'));
@@ -178,6 +212,14 @@ describe('locked payroll export', () => {
     expect(file.getHeaders().disposition).toContain('payroll-formal-net-2026-11-v1.xlsx');
     expect(setup.access.assertDomain).toHaveBeenCalledWith(setup.tx, 'formal');
     expect(setup.access.assertDomain.mock.calls.every(call => (call as any[])[1] === 'formal')).toBe(true);
+  });
+  it('preserves independently authenticated service-account exports with an explicit payroll grant', async () => {
+    const setup = netFixture();
+    setup.tx.user.findUnique.mockResolvedValue({ authVersion: 1, accountType: 'service', accountAccessState: 'pending',
+      status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+    const file = await setup.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-file-password' }, actor);
+    expect((await readWorkbook(file)).getWorksheet('工资实发')).toBeDefined();
+    expect(setup.access.assert).toHaveBeenCalledWith(setup.tx, actor, setup.batch.subjectId, 'payroll_export');
   });
   it('denies formal net export when the server formal flag is off', async () => {
     const setup = netFixture(); setup.batch.purpose = 'formal';

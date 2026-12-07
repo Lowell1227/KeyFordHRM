@@ -15,6 +15,7 @@ import { payrollTime } from './payroll-workflow-presentation';
 const route = useRoute();
 const router = useRouter();
 const auth = useAuthStore();
+const formalSession = computed(() => auth.user?.loginMode === 'formal');
 const selectedId = computed(() => typeof route.params.id === 'string' ? route.params.id : '');
 const rows = ref<PayslipSummary[]>([]);
 const detail = ref<PayslipDetail>();
@@ -63,7 +64,7 @@ const attendanceFields = [
 function currentSession() {
   const token = auth.token;
   const userId = auth.user?.id;
-  return () => Boolean(token && userId && auth.token === token && auth.user?.id === userId);
+  return () => Boolean(formalSession.value && token && userId && auth.token === token && auth.user?.id === userId);
 }
 
 function withReceipt<T extends PayslipSummary>(slip: T): T {
@@ -169,7 +170,7 @@ function clearSessionReceipts() {
   viewedInSession.clear();
 }
 
-watch([() => auth.token, () => auth.user?.id], () => {
+watch([() => auth.token, () => auth.user?.id, () => auth.user?.loginMode], () => {
   clearSessionReceipts();
   page.value = 1;
   total.value = 0;
@@ -193,6 +194,7 @@ onBeforeUnmount(() => {
 });
 
 function openDetail(id: string) {
+  if (!formalSession.value) return;
   openedFromList = true;
   void router.push({ name: 'MyPayslips', params: { id } });
 }
@@ -204,7 +206,8 @@ function closeDetail() {
 </script>
 
 <template>
-  <BusinessListPage variant="record" :loading="listLoading">
+  <p v-if="!formalSession" role="status">请使用正式登录查看本人已发布工资条。</p>
+  <BusinessListPage v-else variant="record" :loading="listLoading">
     <template #summary>工资条发布后会在这里显示。</template>
     <template #feedback>
       <div v-if="listError" class="payslip-alert" role="alert">

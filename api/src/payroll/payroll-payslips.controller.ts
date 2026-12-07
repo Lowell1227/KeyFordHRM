@@ -2,6 +2,7 @@ import { ArgumentsHost, Body, Catch, Controller, Get, Header, HttpCode, Param, P
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, IsUUID, Max, Min } from 'class-validator';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
 import { AuthUser } from '@/common/types/auth.types';
 import { PayrollExceptionFilter } from './payroll-exception.filter';
 import { PayrollPayslipsService } from './payroll-payslips.service';
@@ -48,6 +49,7 @@ export class PayrollPayslipsController {
 }
 
 @Controller('my-payslips')
+@FormalLoginRequired()
 @UseFilters(PayslipExceptionFilter)
 export class MyPayslipsController {
   constructor(private readonly payslips: PayrollPayslipsService) {}

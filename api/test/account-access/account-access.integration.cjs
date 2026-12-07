@@ -36,6 +36,9 @@ const { hashPersonalPassword } = require('../../src/auth/personal-password');
 const { DingtalkPublicConfigurationController } = require('../../src/system-configuration/system-configurations.controller');
 const { SystemConfigurationsService } = require('../../src/system-configuration/system-configurations.service');
 const { RuntimeSettingsService } = require('../../src/system-configuration/runtime-settings.service');
+const { MyPayslipsController } = require('../../src/payroll/payroll-payslips.controller');
+const { PayrollPayslipsService } = require('../../src/payroll/payroll-payslips.service');
+const { PayrollAccessService } = require('../../src/payroll/payroll-access.service');
 
 const command = args => execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -92,12 +95,14 @@ async function run() {
   const notifications = new NotificationsService(db, { send: async () => { throw new Error('No external effects in isolated preview'); } });
   const previewConfig = new ConfigService({ HRM_PREVIEW: 'true' });
   const publicConfiguration = new SystemConfigurationsService(db, previewConfig, new RuntimeSettingsService(db, previewConfig), undefined);
-  const module = await Test.createTestingModule({ controllers: [AuthController, UsersController, NotificationsController, GoalChangesController, DingtalkPublicConfigurationController,
+  const payslips = new PayrollPayslipsService(db, new PayrollAccessService(db, new ConfigService({ PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'true' })));
+  const module = await Test.createTestingModule({ controllers: [AuthController, UsersController, NotificationsController, GoalChangesController, DingtalkPublicConfigurationController, MyPayslipsController,
     EmployeeAccountAccessController, EmployeeAccountSourcesController, RecordsController],
     providers: [{ provide: PrismaService, useValue: db }, { provide: AuthService, useValue: auth },
       { provide: UsersService, useValue: new UsersService(db, new DataScopeService(db), capabilities, undefined, accounts) },
       { provide: NotificationsService, useValue: notifications },
       { provide: SystemConfigurationsService, useValue: publicConfiguration },
+      { provide: PayrollPayslipsService, useValue: payslips },
       { provide: GoalChangesService, useValue: new GoalChangesService(db, notifications) },
       EmployeeAccountAccessService, OperationSourceService] }).compile();
   app = module.createNestApplication({ logger: false });
@@ -124,6 +129,12 @@ async function run() {
     assert.equal((await call('PATCH', `/users/${employee.id}/account-access`, login.token, { state: 'enabled', version: 0 })).status, 403);
     assert.equal((await call('GET', '/employee-account-sources', login.token)).status, 403);
   });
+  await test('shared test login cannot read formal payslips or impersonate an owner-view receipt', async () => {
+    assert.equal((await call('GET', '/my-payslips', login.token)).status, 403);
+    assert.equal((await call('GET', `/my-payslips/${unrelated.id}`, login.token)).status, 403);
+    assert.equal((await call('POST', `/my-payslips/${unrelated.id}/view`, login.token, {})).status, 403);
+    assert.equal(await native.payrollPayslip.count(), 0);
+  });
   await test('test-created row is captured in the same transaction using server identity, not forged body fields', async () => {
     const result = await call('POST', '/fictional-records', login.token, { name: '虚构测试来源', loginMode: 'formal', actorUserId: hr.id });
     assert.equal(result.status, 201); testRecord = result.data;
@@ -142,6 +153,8 @@ async function run() {
     assert.equal(personal.user.id, employee.id); assert.equal(personal.user.personalPasswordConfigured, true);
     assert.equal((await call('GET', '/auth/me', login.token)).status, 401);
     assert.equal((await native.user.findUnique({ where: { id: unrelated.id } })).personalPasswordVerifiedAt, null);
+    const slips = await call('GET', '/my-payslips', personal.token);
+    assert.equal(slips.status, 200); assert.equal(slips.data.total, 0);
   });
   const saved = await native.user.findUnique({ where: { id: employee.id } });
   await test('pausing preserves personal hash, roles and employee history while ending both formal sessions', async () => {

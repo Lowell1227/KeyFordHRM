@@ -30,6 +30,7 @@ type PaymentStatus = 'paid' | 'pending' | 'cancelled';
 type Slip = Prisma.PayrollPayslipGetPayload<{ select: ReturnType<typeof employeeSelect> }>;
 type NetAmounts = Record<'gross' | 'socialInsurance' | 'housingFund' | 'incomeTax' | 'net', string>;
 type AttendanceLine = Pick<PayrollLine, 'itemCode' | 'attributionMonth' | 'status' | 'evidence' | 'amount'>;
+type PayslipActor = PayrollActor & { loginMode?: string; authVersion?: number };
 const Units = Prisma.Decimal.clone({ precision: 40 });
 
 const isoDate = (date: Date) => date.toISOString().slice(0, 10);
@@ -196,9 +197,9 @@ export class PayrollPayslipsService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, maxWait: 5_000, timeout: 60_000 });
   }
 
-  listMine(page: number, pageSize: number, actor: PayrollActor) {
+  listMine(page: number, pageSize: number, actor: PayslipActor) {
     return this.prisma.$transaction(async tx => {
-      const domain = await this.mineDomain(tx, actor);
+      const domain = await this.mineDomain(tx, actor, true);
       const where = this.mineWhere(actor, domain);
       const total = await tx.payrollPayslip.count({ where });
       const rows = await tx.payrollPayslip.findMany({ where, select: employeeSelect(actor.id), skip: (page - 1) * pageSize, take: pageSize,
@@ -208,9 +209,9 @@ export class PayrollPayslipsService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  detailMine(id: string, actor: PayrollActor) {
+  detailMine(id: string, actor: PayslipActor) {
     return this.prisma.$transaction(async tx => {
-      const domain = await this.mineDomain(tx, actor);
+      const domain = await this.mineDomain(tx, actor, true);
       const row = await this.findMine(tx, id, actor, domain);
       const version = row.publication.version;
       const net = await tx.$queryRaw<NetAmounts[]>`
@@ -241,11 +242,12 @@ export class PayrollPayslipsService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
 
-  viewMine(id: string, actor: PayrollActor) {
+  viewMine(id: string, actor: PayslipActor) {
     return this.prisma.$transaction(async tx => {
       const domain = await this.mineDomain(tx, actor);
       const initial = await this.findMine(tx, id, actor, domain);
       await lockPayrollSubject(tx, initial.publication.version.batch.subjectId, domain);
+      await this.mineDomain(tx, actor, true);
       const current = await this.findMine(tx, id, actor, domain);
       if (current.viewedAt) return { viewedAt: current.viewedAt.toISOString() };
       const viewedAt = new Date();
@@ -284,8 +286,16 @@ export class PayrollPayslipsService {
       && (line.evidence as { applicability?: string } | null)?.applicability === 'not_applicable');
   }
 
-  private mineDomain(tx: Prisma.TransactionClient, actor: PayrollActor) {
-    if (actor.isAssessorOnly) throw new ForbiddenException('此账号无法查阅工资条');
+  private async mineDomain(tx: Prisma.TransactionClient, actor: PayslipActor, lock = false) {
+    if (actor.loginMode !== 'formal' || actor.isAssessorOnly) throw new ForbiddenException('请使用本人正式身份查阅工资条，测试登录不能办理');
+    if (lock) await tx.$queryRaw`SELECT id FROM users WHERE id = ${actor.id}::uuid FOR SHARE`;
+    const current = await tx.user.findUnique({ where: { id: actor.id }, select: {
+      authVersion: true, accountAccessState: true, accountType: true, status: true, deletedAt: true, archivedAt: true, isAssessorOnly: true,
+    } });
+    if (!current || current.authVersion !== actor.authVersion || current.deletedAt || current.archivedAt || current.isAssessorOnly
+      || !['active', 'probation'].includes(current.status) || (current.accountType !== 'service' && current.accountAccessState !== 'enabled')) {
+      throw new ForbiddenException('账号状态已变更，请使用本人正式身份重新登录');
+    }
     return this.access.assertDomain(tx, this.access.maintenancePurpose());
   }
 
