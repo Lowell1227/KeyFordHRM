@@ -19,6 +19,7 @@ import { RecruitmentPostingsController } from './recruitment-postings.controller
 import { backfillStateId, encodeBackfillCursor } from './recruitment-mail-backfill';
 import { recruitmentIntakeWorkbenchWhere } from './talent-workbench.service';
 import { RecruitmentDemandApplicationsService } from './recruitment-demand-applications.service';
+import { TalentFollowUpsService } from './talent-follow-ups.service';
 
 describe('resume intake isolated PostgreSQL and HTTP',()=>{
   let container:StartedPostgreSqlContainer|undefined,db:PrismaService,other:PrismaService,app:INestApplication;
@@ -66,13 +67,104 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     app=module.createNestApplication({logger:false});app.use((req,_res,next)=>{req.user=identities.get(req.headers['x-test-user']);next();});
     app.useGlobalPipes(new ValidationPipe({transform:true,transformOptions:{enableImplicitConversion:true},whitelist:true,forbidNonWhitelisted:true}));await app.init();
   },150000);
+  it('safety: rejects different people even when the manual confirmation is checked',async()=>{
+    const identity=candidate(),target=await new TalentsService(db).create(identity,editor);
+    const a=await manual({candidateDraft:identity}),b=await manual({candidateDraft:{...identity,name:'Synthetic different person'}});
+    await post(editor,'/recruitment-intakes/merge',{requestId:randomUUID(),existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision}]}).expect(400);
+    expect((await intakes.detail(a.id,editor)).candidateId).toBeNull();expect((await intakes.detail(b.id,editor)).candidateId).toBeNull();
+  });
+  it('safety: undoes a batch atomically and retains the talent, originals and audit',async()=>{
+    const identity=candidate(),target=await new TalentsService(db).create(identity,editor);
+    const a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:identity});
+    const mergeRequestId=randomUUID(),merged=await post(editor,'/recruitment-intakes/merge',{requestId:mergeRequestId,existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision}]}).expect(201);
+    const eventId=merged.body.events.find((event:{action:string})=>event.action==='merge_intakes').id;
+    const body={requestId:randomUUID(),eventId,expectedRevision:merged.body.revision,reason:'Synthetic wrong grouping correction'};
+    await expect(db.$transaction(async tx=>{await tx.$executeRaw`SELECT set_config('app.recruitment_merge_undo','on',true)`;await tx.recruitmentIntake.update({where:{id:a.id},data:{state:'pending_review',candidateId:null,confirmRequestId:null,confirmFingerprint:null,confirmedById:null,revision:{increment:1}}});})).rejects.toThrow('immutable');
+    await post(editor,`/recruitment-intakes/${a.id}/undo-merge`,body).expect(201);
+    await post(editor,`/recruitment-intakes/${a.id}/undo-merge`,body).expect(201);
+    for(const row of [a,b]){const restored=await intakes.detail(row.id,editor);expect(restored.state).toBe(row.state);expect(restored.candidateId).toBeNull();expect(restored.associatedToId).toBeNull();expect(restored.files).toHaveLength(1);}
+    expect(await db.talentCandidate.findUnique({where:{id:target.id}})).toBeTruthy();expect(await db.talentResumeFile.count({where:{candidateId:target.id}})).toBe(0);
+    expect(await db.recruitmentIntakeEvent.count({where:{intakeId:a.id,action:'undo_merge'}})).toBe(1);
+    await post(editor,'/recruitment-intakes/merge',{requestId:mergeRequestId,existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision}]}).expect(409);
+  });
+  it('safety: preflight and every entry point reject conflicting or unverified identities without filing',async()=>{
+    const identity=candidate(),target=await new TalentsService(db).create(identity,editor),known=await manual({candidateDraft:identity}),different=await manual({candidateDraft:{...identity,name:'Synthetic other person'}}),unknown=await manual();
+    const references=[known,different].map(row=>({id:row.id,expectedRevision:row.revision}));
+    const check=await post(editor,'/recruitment-intakes/merge-check',{intakes:references}).expect(201);expect(check.body.allowed).toBe(false);expect(check.body.issues.join(' ')).toContain('姓名');
+    await post(reader,'/recruitment-intakes/merge-check',{intakes:references}).expect(403);await post(editor,'/recruitment-intakes/merge-check',{intakes:[null]}).expect(400);
+    const before=await db.talentCandidate.count();
+    await post(editor,`/recruitment-intakes/${known.id}/confirm`,{requestId:randomUUID(),expectedRevision:known.revision,mode:'candidate_only',candidate:identity,samePersonConfirmed:true,relatedIntakes:[{id:different.id,expectedRevision:different.revision}]}).expect(400);
+    await post(editor,`/recruitment-intakes/${different.id}/confirm`,{requestId:randomUUID(),expectedRevision:different.revision,mode:'candidate_only',existingCandidateId:target.id}).expect(400);
+    await post(editor,`/recruitment-intakes/${unknown.id}/confirm`,{requestId:randomUUID(),expectedRevision:unknown.revision,mode:'candidate_only',existingCandidateId:target.id}).expect(400);
+    expect(await db.talentCandidate.count()).toBe(before);for(const row of [known,different,unknown])expect((await intakes.detail(row.id,editor)).state).toBe('pending_review');
+  });
+  it('safety: blocks unauthorized, stale or later-used undo and never detaches partially',async()=>{
+    const group=await safeBatch(),body={requestId:randomUUID(),eventId:group.eventId,expectedRevision:group.merged.revision,reason:'Synthetic undo review'};
+    await post(reader,`/recruitment-intakes/${group.a.id}/undo-merge`,body).expect(403);await post(editor,`/recruitment-intakes/${group.a.id}/undo-merge`,{...body,reason:'  '}).expect(400);await post(editor,`/recruitment-intakes/${group.a.id}/undo-merge`,{...body,expectedRevision:body.expectedRevision+1}).expect(409);
+    const file=await db.talentResumeFile.findFirstOrThrow({where:{candidateId:group.target.id}});await db.talentResumeFile.update({where:{id:file.id},data:{fileName:'Synthetic later attachment edit.pdf'}});
+    const blocked=await get(editor,`/recruitment-intakes/${group.a.id}/merge-undo`).expect(200);expect(blocked.body).toMatchObject({allowed:false});expect(blocked.body.reason).toContain('附件');await post(editor,`/recruitment-intakes/${group.a.id}/undo-merge`,body).expect(409);
+    expect((await intakes.detail(group.a.id,editor)).state).toBe('completed');expect((await intakes.detail(group.b.id,editor)).candidateId).toBe(group.target.id);
+    const used=await safeBatch();await new TalentRecruitmentService(db,demands).create(used.target.id,{deptId,positionName:'Synthetic later application'},editor);
+    await post(editor,`/recruitment-intakes/${used.a.id}/undo-merge`,{requestId:randomUUID(),eventId:used.eventId,expectedRevision:used.merged.revision,reason:'Synthetic attempted later undo'}).expect(409);
+    expect(await db.talentApplication.count({where:{candidateId:used.target.id}})).toBe(1);
+  });
+  it('safety: undoes a legacy wrong-person merge using exact prior and file evidence',async()=>{
+    const identity=candidate(),target=await new TalentsService(db).create(identity,editor),a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:{...identity,name:'Synthetic legacy wrong person'}}),requestId=randomUUID();
+    let eventId='';await db.$transaction(async tx=>{
+      await tx.recruitmentIntake.update({where:{id:a.id},data:{state:'completed',candidateId:target.id,confirmRequestId:requestId,confirmFingerprint:'f'.repeat(64),confirmedById:editor.id,revision:{increment:1}}});
+      await tx.recruitmentIntake.update({where:{id:b.id},data:{state:'closed',candidateId:target.id,associatedToId:a.id,closeReason:'已合并入人才库，投递记录保留',revision:{increment:1}}});
+      const source=await tx.recruitmentIntakeFile.findFirstOrThrow({where:{intakeId:a.id}});await tx.talentResumeFile.create({data:{candidateId:target.id,objectKey:source.objectKey,fileName:source.fileName,fileSize:source.fileSize,mimeType:source.mimeType,uploadedById:editor.id}});
+      await tx.recruitmentIntakeEvent.create({data:{intakeId:b.id,revision:b.revision+1,actorId:editor.id,action:'merge_intake',metadata:{state:'closed',candidateId:target.id,applicationId:null,revision:b.revision+1,primaryIntakeId:a.id}}});
+      eventId=(await tx.recruitmentIntakeEvent.create({data:{intakeId:a.id,revision:a.revision+1,actorId:editor.id,action:'merge_intakes',metadata:{state:'completed',candidateId:target.id,applicationId:null,revision:a.revision+1,intakeIds:[a.id,b.id],fileCount:1,receiptCount:2}}})).id;
+    });
+    const info=(await get(editor,`/recruitment-intakes/${a.id}/merge-undo`).expect(200)).body;
+    expect(info).toMatchObject({allowed:true,eventId,receiptCount:2});
+    await post(editor,`/recruitment-intakes/${a.id}/undo-merge`,{requestId:randomUUID(),eventId,expectedRevision:a.revision+1,reason:'Synthetic legacy wrong-person correction'}).expect(201);
+    expect((await intakes.detail(b.id,editor)).candidateDraft?.name).toBe('Synthetic legacy wrong person');expect((await intakes.detail(b.id,editor)).candidateId).toBeNull();expect(await db.talentResumeFile.count({where:{candidateId:target.id}})).toBe(0);expect(await db.recruitmentIntakeFile.count({where:{intakeId:{in:[a.id,b.id]}}})).toBe(2);
+  });
+  it('safety: retains a newly-created talent and tombstones its withdrawn confirmation',async()=>{
+    const identity=candidate(),a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:identity}),requestId=randomUUID();
+    const original={requestId,expectedRevision:a.revision,mode:'candidate_only',candidate:identity,samePersonConfirmed:true,relatedIntakes:[{id:b.id,expectedRevision:b.revision}]};
+    const merged=(await post(editor,`/recruitment-intakes/${a.id}/confirm`,original).expect(201)).body,eventId=merged.events.find((event:{action:string})=>event.action==='confirm_intake').id;
+    await post(editor,`/recruitment-intakes/${a.id}/undo-merge`,{requestId:randomUUID(),eventId,expectedRevision:merged.revision,reason:'Synthetic new-talent batch correction'}).expect(201);
+    expect(await db.talentCandidate.count({where:{id:merged.candidateId,deletedAt:null}})).toBe(1);await post(editor,`/recruitment-intakes/${a.id}/confirm`,original).expect(409);
+    const current=await intakes.detail(a.id,editor),companion=await intakes.detail(b.id,editor);
+    await post(editor,'/recruitment-intakes/merge',{requestId:randomUUID(),existingCandidateId:merged.candidateId,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:current.revision},{id:b.id,expectedRevision:companion.revision}]}).expect(201);
+  });
+  it('safety: rolls back every undo mutation if a later audit write fails',async()=>{
+    const group=await safeBatch(),before=await db.recruitmentIntake.findUniqueOrThrow({where:{id:group.a.id}}),child=await db.recruitmentIntake.findUniqueOrThrow({where:{id:group.b.id}});
+    await db.recruitmentIntakeEvent.create({data:{intakeId:child.id,revision:child.revision+1,actorId:editor.id,action:'synthetic_reserved_revision',metadata:{fictional:true}}});
+    await post(editor,`/recruitment-intakes/${group.a.id}/undo-merge`,{requestId:randomUUID(),eventId:group.eventId,expectedRevision:before.revision,reason:'Synthetic transaction failure'}).expect(500);
+    expect(await db.recruitmentIntake.findUniqueOrThrow({where:{id:before.id}})).toEqual(before);expect(await db.talentResumeFile.count({where:{candidateId:group.target.id}})).toBe(1);expect(await db.recruitmentIntakeEvent.count({where:{intakeId:before.id,action:'undo_merge'}})).toBe(0);
+  });
+  async function safeBatch(){const identity=candidate(),target=await new TalentsService(db).create(identity,editor),a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:identity});const merged=(await post(editor,'/recruitment-intakes/merge',{requestId:randomUUID(),existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision}]}).expect(201)).body;return {target,a,b,merged,eventId:merged.events.find((event:{action:string})=>event.action==='merge_intakes').id};}
+  it('safety: restores the original waiting-task association after ordinary filing',async()=>{
+    const identity=candidate(),waiting=await manual({state:'awaiting_resume',candidateDraft:identity});
+    const mail=await db.recruitmentIntake.create({data:{transport:'email',state:'pending_review',ownerId:editor.id,createdById:editor.id,mailboxKey:'synthetic-undo-association',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date(),bodyText:'Synthetic resume body',sourceChannel:'referral',candidateDraft:identity}}),source=await intakes.upload(mail.id,mail.revision,pdf(),editor);
+    const linked=await intakes.associate(source.id,{expectedRevision:source.revision,targetIntakeId:waiting.id,expectedTargetRevision:waiting.revision},editor);
+    const before=await intakes.detail(source.id,editor),filed=await intakes.confirm(waiting.id,{expectedRevision:linked.revision,requestId:randomUUID(),mode:'candidate_only',candidate:identity},editor);
+    const info=(await get(editor,`/recruitment-intakes/${waiting.id}/merge-undo`).expect(200)).body;expect(info.allowed).toBe(true);
+    await post(editor,`/recruitment-intakes/${waiting.id}/undo-merge`,{requestId:randomUUID(),eventId:info.eventId,expectedRevision:filed.revision,reason:'Synthetic associated filing correction'}).expect(201);
+    expect(await intakes.detail(source.id,editor)).toMatchObject({associatedToId:waiting.id,state:before.state,candidateId:null});expect((await intakes.detail(waiting.id,editor)).candidateId).toBeNull();
+  });
+  for(const action of ['cancel','historical'] as const)it(`safety: refuses undo after ${action} follow-up without changing any receipt`,async()=>{
+    const identity=candidate(),target=await new TalentsService(db).create(identity,editor),followUps=new TalentFollowUpsService(db,new TalentsService(db));
+    const plan=await followUps.create(target.id,{occurredAt:'2037-01-05',channel:'phone',summary:'Synthetic existing plan',nextFollowUpAt:'2037-01-06'},editor);
+    const a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:identity});const merged=await intakes.merge({requestId:randomUUID(),existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision}]},editor);
+    const candidateBefore=await db.talentCandidate.findUniqueOrThrow({where:{id:target.id}}),rowBefore=await db.recruitmentIntake.findUniqueOrThrow({where:{id:a.id}});
+    if(action==='cancel')await followUps.cancel(target.id,plan.id,editor);else await followUps.create(target.id,{occurredAt:'2037-01-04',channel:'phone',summary:'Synthetic historical supplement'},editor);
+    expect(await db.talentCandidate.findUniqueOrThrow({where:{id:target.id}})).toEqual(candidateBefore);
+    const info=(await get(editor,`/recruitment-intakes/${a.id}/merge-undo`).expect(200)).body;expect(info.allowed).toBe(false);expect(info.reason).toContain('跟进');
+    await post(editor,`/recruitment-intakes/${a.id}/undo-merge`,{requestId:randomUUID(),eventId:info.eventId,expectedRevision:merged.revision,reason:'Synthetic later-business conflict'}).expect(409);
+    expect(await db.recruitmentIntake.findUniqueOrThrow({where:{id:a.id}})).toEqual(rowBefore);expect(await db.talentResumeFile.count({where:{candidateId:target.id}})).toBe(1);
+  });
   it('merges repeated receipts atomically, preserves sources and deduplicates renamed files',async()=>{
     const identity=candidate();const seed=await manual();
     const target=await intakes.confirm(seed.id,{requestId:randomUUID(),expectedRevision:seed.revision,mode:'candidate_only',candidate:identity},editor);
     const before=await db.talentCandidate.findUniqueOrThrow({where:{id:target.candidateId!}});
     const receipts:Array<{id:string;revision:number}>=[];
     for(let n=0;n<5;n++){
-      const row=await manual({candidateDraft:{...identity,name:'Synthetic newer name'},positionName:`Synthetic role ${n}`});
+      const row=await manual({candidateDraft:identity,positionName:`Synthetic role ${n}`});
       const file=pdf();file.originalname=`renamed-${n}.pdf`;if(n>1){file.buffer=Buffer.from(`%PDF-1.4\nSynthetic history ${n}\n%%EOF`);file.size=file.buffer.length;}
       receipts.push(await intakes.upload(row.id,row.revision,file,editor));
     }
@@ -103,8 +195,8 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     await post(editor,'/recruitment-intakes/merge',{...body,intakes:[body.intakes[0],body.intakes[0]]}).expect(400);
   });
   it('files multiple receipts into one new talent with a single confirmation and rejects stale companions',async()=>{
-    const first=await uploaded(),secondRow=await uploaded();
-    const body={requestId:randomUUID(),expectedRevision:first.revision,mode:'candidate_only',candidate:candidate(),samePersonConfirmed:true,relatedIntakes:[{id:secondRow.id,expectedRevision:secondRow.revision+1}]};
+    const identity=candidate(),first=await uploaded({candidateDraft:identity}),secondRow=await uploaded({candidateDraft:identity});
+    const body={requestId:randomUUID(),expectedRevision:first.revision,mode:'candidate_only',candidate:identity,samePersonConfirmed:true,relatedIntakes:[{id:secondRow.id,expectedRevision:secondRow.revision+1}]};
     const before=await db.talentCandidate.count();
     await post(editor,`/recruitment-intakes/${first.id}/confirm`,{...body,mode:'candidate_application',application:{positionName:'Synthetic grouped job'}}).expect(400);
     await post(editor,`/recruitment-intakes/${first.id}/confirm`,{...body,followUpPlanAction:'replace'}).expect(400);
@@ -289,8 +381,8 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   });
   it('lists readable demand context and materials received through the original manual intake',async()=>{
     const tag=`Synthetic demand summary ${randomUUID()}`;
-    const target=await manual({state:'awaiting_resume',sourceNotes:tag,demandId});
-    const raw=await db.recruitmentIntake.create({data:{ownerId:editor.id,createdById:editor.id,state:'pending_review',transport:'email',mailboxKey:'synthetic-list',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date('2037-01-02T00:00:00Z'),bodyText:'Synthetic resume body'}});
+    const identity=candidate(),target=await manual({state:'awaiting_resume',sourceNotes:tag,demandId,candidateDraft:identity});
+    const raw=await db.recruitmentIntake.create({data:{ownerId:editor.id,createdById:editor.id,state:'pending_review',transport:'email',mailboxKey:'synthetic-list',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date('2037-01-02T00:00:00Z'),bodyText:'Synthetic resume body',candidateDraft:identity}});
     const source=await intakes.upload(raw.id,raw.revision,pdf(),editor);
     await intakes.associate(source.id,{expectedRevision:source.revision,targetIntakeId:target.id,expectedTargetRevision:target.revision},editor);
     const item=(await intakes.list({page:1,pageSize:20,keyword:tag,demandId,sourceChannel:'referral',state:'pending_review',ownerId:editor.id} as never,editor)).items[0];
@@ -369,7 +461,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   it('binds a previously unassigned reused application only at its displayed revision',async()=>{
     const original=await new TalentsService(db).create(candidate(),editor);
     const existing=await new TalentRecruitmentService(db,demands).create(original.id,{deptId,positionName:'Synthetic intake role'},editor);
-    const row=await manual({demandId,positionName:'Synthetic intake role'});
+    const row=await manual({demandId,positionName:'Synthetic intake role',candidateDraft:{name:original.name,phone:original.phone}});
     const body={requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_application' as const,existingCandidateId:original.id,
       existingApplicationId:existing.id,expectedExistingApplicationRevision:existing.revision+1,application:{deptId,positionName:'Synthetic intake role'}};
     await expect(intakes.confirm(row.id,body as never,editor)).rejects.toMatchObject({status:409});
@@ -383,7 +475,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const otherDemand=await demands.actLocal(draft.id,{expectedRevision:pending.revision,action:'approve'},reviewer);
     const original=await new TalentsService(db).create(candidate(),editor);
     const existing=await new TalentRecruitmentService(db,demands).create(original.id,{deptId,positionName:'Synthetic intake role',intentDemandId:otherDemand.id} as never,editor);
-    const row=await manual({demandId,positionName:'Synthetic intake role'});
+    const row=await manual({demandId,positionName:'Synthetic intake role',candidateDraft:{name:original.name,phone:original.phone}});
     await expect(intakes.confirm(row.id,{requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_application',existingCandidateId:original.id,
       existingApplicationId:existing.id,expectedExistingApplicationRevision:existing.revision,application:{deptId,positionName:'Synthetic intake role'}} as never,editor)).rejects.toMatchObject({status:409});
     expect((await intakes.detail(row.id,editor)).state).toBe('pending_review');
@@ -392,19 +484,19 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   it('reuses one candidate without replacing fields or follow-ups, requires explicit same-job reuse and permits another job',async()=>{
     const original=await new TalentsService(db).create(candidate(),editor);
     const follow=await db.talentFollowUp.create({data:{candidateId:original.id,occurredAt:new Date('2037-01-01'),channel:'phone',summary:'Synthetic existing follow-up',nextFollowUpAt:new Date('2037-02-01'),planStatus:'pending',createdById:editor.id}});
-    const first=await manual({nextFollowUpAt:'2037-01-04T00:00:00Z'}),fields={deptId,positionName:'Synthetic first job'};
+    const identity={name:original.name,phone:original.phone},first=await manual({nextFollowUpAt:'2037-01-04T00:00:00Z',candidateDraft:identity}),fields={deptId,positionName:'Synthetic first job'};
     const result=await intakes.confirm(first.id,{requestId:randomUUID(),expectedRevision:first.revision,mode:'candidate_application',existingCandidateId:original.id,application:fields},editor);
-    const secondRow=await manual();
+    const secondRow=await manual({candidateDraft:identity});
     await expect(intakes.confirm(secondRow.id,{requestId:randomUUID(),expectedRevision:secondRow.revision,mode:'candidate_application',existingCandidateId:original.id,application:fields},editor)).rejects.toMatchObject({status:409});
     const reused=await intakes.confirm(secondRow.id,{requestId:randomUUID(),expectedRevision:secondRow.revision,mode:'candidate_application',existingCandidateId:original.id,existingApplicationId:result.applicationId!,application:fields},editor);
     expect(reused.applicationId).toBe(result.applicationId);
-    const third=await manual();await intakes.confirm(third.id,{requestId:randomUUID(),expectedRevision:third.revision,mode:'candidate_application',existingCandidateId:original.id,application:{deptId,positionName:'Synthetic second job'}},editor);
+    const third=await manual({candidateDraft:identity});await intakes.confirm(third.id,{requestId:randomUUID(),expectedRevision:third.revision,mode:'candidate_application',existingCandidateId:original.id,application:{deptId,positionName:'Synthetic second job'}},editor);
     expect(await db.talentApplication.count({where:{candidateId:original.id}})).toBe(2);
     expect(await db.talentFollowUp.findUnique({where:{id:follow.id}})).toEqual(follow);
     expect((await db.talentCandidate.findUniqueOrThrow({where:{id:original.id}})).name).toBe(original.name);
   });
   it('rolls back candidate and application creation when the existing candidate file cap fails',async()=>{
-    const original=await new TalentsService(db).create(candidate(),editor),row=await uploaded();
+    const original=await new TalentsService(db).create(candidate(),editor),row=await uploaded({candidateDraft:{name:original.name,phone:original.phone}});
     for(let i=0;i<3;i++)await db.talentResumeFile.create({data:{candidateId:original.id,objectKey:`talent-resume/fictional/${randomUUID()}`,fileName:'Synthetic.pdf',mimeType:'application/pdf',fileSize:10,uploadedById:editor.id}});
     await expect(intakes.confirm(row.id,{requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_application',existingCandidateId:original.id,application:{positionName:'Synthetic capped job'}},editor)).rejects.toMatchObject({status:409});
     expect(await db.talentApplication.count({where:{candidateId:original.id}})).toBe(0);expect((await intakes.detail(row.id,editor)).state).toBe('pending_review');
@@ -504,9 +596,9 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     expect(await db.recruitmentIntake.count({where:{state:'needs_material',issues:{has:'link_only'}}})).toBe(1);
   });
   it('associates a mail source to the original waiting task without replacing owner, job or follow-up',async()=>{
-    const waiting=await intakes.create({requestId:randomUUID(),state:'awaiting_resume',sourceChannel:'referral',ownerId:second.id,positionName:'Synthetic original intent',nextFollowUpAt:'2037-01-06T00:00:00Z'},editor);
+    const identity=candidate(),waiting=await intakes.create({requestId:randomUUID(),state:'awaiting_resume',sourceChannel:'referral',ownerId:second.id,positionName:'Synthetic original intent',nextFollowUpAt:'2037-01-06T00:00:00Z',candidateDraft:identity},editor);
     const messageId=`Synthetic-${randomUUID()}`;mailbox.readPage.mockResolvedValue(mailPage(messageId));await intakes.syncMailbox({limit:10},editor);
-    const source=await db.recruitmentIntake.findFirstOrThrow({where:{messageId}});
+    const raw=await db.recruitmentIntake.findFirstOrThrow({where:{messageId}}),source=await intakes.update(raw.id,{expectedRevision:raw.revision,candidateDraft:identity},editor);
     const merged=await intakes.associate(source.id,{expectedRevision:source.revision,targetIntakeId:waiting.id,expectedTargetRevision:waiting.revision},editor);
     expect(merged).toMatchObject({ownerId:second.id,positionName:'Synthetic original intent',nextFollowUpAt:waiting.nextFollowUpAt,associatedFromIds:[source.id],mail:{messageId}});
     expect((await intakes.detail(source.id,editor)).associatedToId).toBe(waiting.id);
@@ -574,7 +666,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     await db.user.update({where:{id:second.id},data:{hrCapabilities:['recruitment_edit']}});
   });
   it('takes the demand ledger before a candidate lock when confirmation competes with an application writer',async()=>{
-    const original=await new TalentsService(db).create(candidate(),editor),row=await manual({demandId});
+    const original=await new TalentsService(db).create(candidate(),editor),row=await manual({demandId,candidateDraft:{name:original.name,phone:original.phone}});
     let unlock:()=>void=()=>undefined,ready:()=>void=()=>undefined;
     const held=new Promise<void>(resolve=>{unlock=resolve;}),locked=new Promise<void>(resolve=>{ready=resolve;});
     const writer=other.$transaction(async tx=>{

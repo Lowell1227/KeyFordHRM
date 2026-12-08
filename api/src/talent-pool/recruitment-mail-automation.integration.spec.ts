@@ -177,6 +177,14 @@ describe("mailbox automation and guarded retention on PostgreSQL", () => {
       admin,
     );
   }
+  it("protects undo-restored old receipts for a visible 30-day recovery period",async()=>{
+    const item=await intake();await db.recruitmentIntakeEvent.create({data:{intakeId:item.row.id,revision:item.row.revision,actorId:admin.id,action:'undo_merge_source',reason:'Synthetic correction',metadata:{rootIntakeId:randomUUID()}}});
+    expect(await service.preview(mailboxId,admin)).toMatchObject({eligible:0,protected:1});await enable();await service.cleanupMailbox(mailboxId,admin);
+    expect((await db.recruitmentIntake.findUniqueOrThrow({where:{id:item.row.id}})).materialExpiredAt).toBeNull();expect(objects.has(item.key)).toBe(true);
+    const intakes=new RecruitmentIntakesService(db,{} as never,{} as never,storage as never,{} as never,gateway as never);
+    expect(Date.parse((await intakes.detail(item.row.id,admin)).materialRetainUntil!)).toBeGreaterThan(Date.now()+29*86400000);
+    await expect(db.$transaction(async tx=>{await tx.$executeRaw`SELECT set_config('app.recruitment_retention','on',true)`;await tx.recruitmentIntake.update({where:{id:item.row.id},data:{bodyText:null,parseResult:undefined,materialExpiredAt:new Date(),revision:{increment:1}}});})).rejects.toThrow('protected');
+  });
   it("defaults off, permits recruitment status and requires current administrator for policy/preview", async () => {
     expect(await service.status(mailboxId, hr)).toMatchObject({
       readEnabled: false,

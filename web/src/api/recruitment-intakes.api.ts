@@ -5,6 +5,9 @@ import type { Paginated } from '@/types/api.types';
 import type { IntakeConfirm, IntakeCreate, IntakeQuery, IntakeUpdate, MailboxChoice, MailboxStatus, MailboxSyncResult, RecruitmentIntake } from '@/types/recruitment-intake.types';
 const base = '/recruitment-intakes', silent = { skipErrorMessage: true };
 export const recruitmentIntakesApi = {
+  checkMerge(body:{intakes:import('@/types/recruitment-intake.types').IntakeMergeReference[];existingCandidateId?:string}):Promise<import('@/types/recruitment-intake.types').IntakeMergeCheck>{return http.post(`${base}/merge-check`,body,silent) as unknown as Promise<import('@/types/recruitment-intake.types').IntakeMergeCheck>;},
+  mergeUndo(id:string):Promise<import('@/types/recruitment-intake.types').IntakeMergeUndoInfo>{return http.get(`${base}/${encodeURIComponent(id)}/merge-undo`,silent) as unknown as Promise<import('@/types/recruitment-intake.types').IntakeMergeUndoInfo>;},
+  undoMerge(id:string,body:import('@/types/recruitment-intake.types').IntakeUndoMergeRequest):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/undo-merge`,body,{...silent,timeout:60000}) as unknown as Promise<RecruitmentIntake>;},
   merge(body:import('@/types/recruitment-intake.types').IntakeMergeRequest):Promise<RecruitmentIntake>{return http.post(`${base}/merge`,body,{...silent,timeout:90000}) as unknown as Promise<RecruitmentIntake>;},
   mailAttachments(id:string):Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>{return http.get(`${base}/${encodeURIComponent(id)}/mail-attachments`,{...silent,timeout:60000}) as unknown as Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>;},
   extractAttachment(id:string,expectedRevision:number,partId:string):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/extract`,{expectedRevision,partId},{...silent,timeout:60000}) as unknown as Promise<RecruitmentIntake>;},

@@ -132,7 +132,7 @@ export function validatePosting(value: PostingFields): Record<string, string> {
   return errors;
 }
 export function intakeEventLabel(action: string): string {
-  return ({ merge_intakes:'多次投递合并入库',merge_intake:'归入同一人才，保留本次投递',extract_mail_attachment:'从原邮件提取附件',expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
+  return ({undo_merge:'撤销本次合并，恢复原投递',undo_merge_source:'从误合并中恢复本次投递', merge_intakes:'多次投递合并入库',merge_intake:'归入同一人才，保留本次投递',extract_mail_attachment:'从原邮件提取附件',expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
     start_intake_parse: '开始解析', finish_intake_parse: '解析完成', fail_intake_parse: '解析未完成', confirm_intake: '确认入库',
     create_posting: '登记外部职位', update_posting: '修改职位归属', remap_posting: '更换职位归属', receive_mail_intake: '收到邮件简历', associate_intake_source: '关联邮件来源' } as Record<string, string>)[action] || '资料更新';
 }

@@ -15,6 +15,7 @@ export interface RecruitmentIntakeFileView {
   id: string; fileName: string; mimeType: string; fileSize: number; url: string; createdAt: string;
 }
 export interface RecruitmentIntakeView {
+  mergeRecord?:boolean;
   candidateName?:string|null; receiptCount?:number; duplicateCount?:number;
   candidateMatches?:Array<{id:string;name:string;reason:'phone'|'email'}>;
   deletedAt: string|null;

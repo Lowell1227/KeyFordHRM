@@ -12,6 +12,7 @@ import { RecruitmentMailReviewQueryDto, ClassifyRecruitmentMailDto, StartRecruit
 import {ExtractRecruitmentAttachmentDto} from './recruitment-intakes.dto';
 import {TALENT_FILE_BYTES} from './talent-file-limits';
 import {MergeRecruitmentIntakesDto} from './recruitment-intakes.dto';
+import {CheckRecruitmentIntakesMergeDto,UndoRecruitmentIntakesMergeDto} from './recruitment-intakes.dto';
 
 @Controller('recruitment-intakes')
 @Roles(SysRole.hr,SysRole.system_admin)
@@ -22,6 +23,9 @@ export class RecruitmentIntakesController {
   @Get() @Header('Cache-Control','no-store, private') list(@Query() query:RecruitmentIntakeQueryDto,@CurrentUser() user:AuthUser){return this.intakes.list(query,user);}
   @Post() create(@Body() input:CreateRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.create(input,user);}
   @Post('merge') merge(@Body() input:MergeRecruitmentIntakesDto,@CurrentUser() user:AuthUser){return this.intakes.merge(input,user);}
+  @Post('merge-check') checkMerge(@Body() input:CheckRecruitmentIntakesMergeDto,@CurrentUser() user:AuthUser){return this.intakes.checkMerge(input,user);}
+  @Get(':id/merge-undo') mergeUndo(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.mergeUndo(id,user);}
+  @Post(':id/undo-merge') undoMerge(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:UndoRecruitmentIntakesMergeDto,@CurrentUser() user:AuthUser){return this.intakes.undoMerge(id,input,user);}
   @Get('mailboxes') @Header('Cache-Control','no-store, private') mailboxes(@CurrentUser() user:AuthUser){return this.intakes.mailboxes(user);}
   @Get('mailbox/status') @Header('Cache-Control','no-store, private') mailboxStatus(@CurrentUser() user:AuthUser,@Query('mailboxId') mailboxId?:string){return this.intakes.mailboxStatus(user,mailboxId);}
   @Post('mailbox/sync') sync(@Body() input:SyncRecruitmentMailboxDto,@CurrentUser() user:AuthUser){return this.intakes.syncMailbox(input,user);}

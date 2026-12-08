@@ -88,6 +88,16 @@ export class MergeRecruitmentIntakesDto {
   @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ArrayUnique((item:IntakeMergeReferenceDto)=>item?.id)
   @ValidateNested({each:true}) @Type(()=>IntakeMergeReferenceDto) intakes!:IntakeMergeReferenceDto[];
 }
+export class CheckRecruitmentIntakesMergeDto {
+  @IsOptional() @IsUUID() existingCandidateId?:string;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ArrayUnique((item:IntakeMergeReferenceDto)=>item?.id)
+  @ValidateNested({each:true}) @Type(()=>IntakeMergeReferenceDto) intakes!:IntakeMergeReferenceDto[];
+}
+export class UndoRecruitmentIntakesMergeDto extends RecruitmentIntakeVersionDto {
+  @IsUUID() requestId!:string;
+  @IsUUID() eventId!:string;
+  @Transform(trim) @IsString() @IsNotEmpty() @MaxLength(500) reason!:string;
+}
 export class SyncRecruitmentMailboxDto {
   @IsOptional() @IsUUID() requestId?:string;
   @IsOptional() @IsString() @Matches(/^h[a-f0-9]{19}$/) backfillId?:string;

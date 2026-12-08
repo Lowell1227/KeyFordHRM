@@ -4,6 +4,7 @@ export type IntakeState = 'awaiting_resume' | 'pending_review' | 'needs_material
 export interface IntakeFile { id: string; fileName: string; mimeType: string; fileSize: number; url: string; createdAt: string }
 export interface IntakeEvent { id: string; action: string; revision: number; createdAt: string; actorName?: string | null; reason?: string | null; metadata?: Record<string, unknown>; snapshot?: Record<string, unknown> }
 export interface RecruitmentIntake {
+  mergeRecord?:boolean;
   candidateName?:string|null;receiptCount?:number;duplicateCount?:number;
   candidateMatches?:Array<{id:string;name:string;reason:'phone'|'email'}>;
   deletedAt?:string|null;
@@ -30,6 +31,9 @@ export interface IntakeUpdate extends IntakeFields { expectedRevision: number }
 export interface IntakeQuery { candidateId?:string;processingScope?:'pending'|'processed'|'all';grouped?:boolean;recordScope?:'current'|'deleted';state?: IntakeState; ownerId?: string; workQueue?: 'review' | 'assignment'; sourceChannel?: string; demandId?: string; postingId?: string; keyword?: string; page?: number; pageSize?: number }
 export interface IntakeMergeReference{id:string;expectedRevision:number}
 export interface IntakeMergeRequest{requestId:string;existingCandidateId:string;samePersonConfirmed:true;intakes:IntakeMergeReference[]}
+export interface IntakeMergeCheck{allowed:boolean;issues:string[];identities:Array<{id:string;name:string;phoneMasked:string;emailMasked:string}>}
+export interface IntakeMergeUndoInfo{allowed:boolean;reason:string;eventId:string|null;rootIntakeId:string;receiptCount:number;expectedRevision:number}
+export interface IntakeUndoMergeRequest{requestId:string;eventId:string;expectedRevision:number;reason:string}
 export interface IntakeApplication { deptId?: string | null; positionName?: string; ownerId?: string; recruitmentBatch?: string | null; expectedEntryDate?: string | null; intentDemandId?: string | null; sourceChannel?: TalentSourceChannel | null }
 export interface IntakeConfirm {
   relatedIntakes?:IntakeMergeReference[];samePersonConfirmed?:true;

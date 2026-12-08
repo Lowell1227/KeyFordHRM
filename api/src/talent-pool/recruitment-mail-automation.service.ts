@@ -78,6 +78,7 @@ export class RecruitmentMailAutomationService {
       Array<{ id: string; protected: boolean; bytes: bigint }>
     >`SELECT i.id,
    (i.candidate_id IS NOT NULL OR i.application_id IS NOT NULL OR i.associated_to_id IS NOT NULL OR i.parse_status='processing'
+    OR EXISTS(SELECT 1 FROM recruitment_intake_events e WHERE e.intake_id=i.id AND e.action IN ('undo_merge','undo_merge_source') AND e.created_at>${new Date(now.getTime()-RETENTION_DAYS*DAY)})
     OR EXISTS(SELECT 1 FROM recruitment_intakes r WHERE r.associated_to_id=i.id)
     OR EXISTS(SELECT 1 FROM recruitment_intake_files f JOIN talent_resume_files t ON t.object_key=f.object_key WHERE f.intake_id=i.id)
     OR EXISTS(SELECT 1 FROM recruitment_intake_files f JOIN recruitment_intake_files other ON other.object_key=f.object_key AND other.intake_id<>i.id JOIN recruitment_intakes origin ON origin.id=other.intake_id WHERE f.intake_id=i.id AND origin.material_removed_at IS NULL)) AS protected,
@@ -410,6 +411,7 @@ export class RecruitmentMailAutomationService {
             row.applicationId ||
             row.associatedToId ||
             row.parseStatus === "processing" ||
+            (await tx.recruitmentIntakeEvent.count({where:{intakeId:row.id,action:{in:['undo_merge','undo_merge_source']},createdAt:{gt:new Date(Date.now()-RETENTION_DAYS*DAY)}}})) ||
             refs ||
             otherFiles ||
             (await tx.recruitmentIntake.count({
