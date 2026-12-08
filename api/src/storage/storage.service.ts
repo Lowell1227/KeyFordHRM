@@ -94,6 +94,16 @@ export class StorageService implements OnModuleInit {
 
   async readIntakeFile(objectKey: string): Promise<Buffer> {
     if (!objectKey.startsWith('recruitment-intake/')) throw new BadRequestException('收件附件来源无效');
+    return this.readResumeObject(objectKey);
+  }
+
+  /** Only called after the owning candidate and its stored file reference are authorized. */
+  async readTalentResumeFile(objectKey:string):Promise<Buffer>{
+    if(!objectKey.startsWith('talent-resume/'))throw new BadRequestException('人才简历来源无效');
+    return this.readResumeObject(objectKey);
+  }
+
+  private async readResumeObject(objectKey:string):Promise<Buffer>{
     const stat = await this.client.statObject(this.bucket, objectKey);
     if (stat.size <= 0 || stat.size > 20 * 1024 * 1024) throw new BadRequestException('收件附件大小无效');
     const stream = await this.client.getObject(this.bucket, objectKey);

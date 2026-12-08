@@ -21,6 +21,7 @@ import { AssociateRecruitmentIntakeDto, CloseRecruitmentIntakeDto, ConfirmRecrui
 import type { RecruitmentIntakeView, RecruitmentMailboxSyncView, RecruitmentMailboxReadProgress } from './recruitment-intakes.types';
 import { intakeFollowUpSources, selectIntakeFollowUpSource, transferIntakeFollowUpPlan } from './talent-follow-up-transfer';
 import {INTAKE_BATCH_RESERVE,INTAKE_MATERIAL_LIMIT,materialUsage,requireMaterialSpace} from '@/storage/intake-storage-quota';
+import { IntakeMergeReferenceDto, MergeRecruitmentIntakesDto } from './recruitment-intakes.dto';
 
 const include = { files: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.RecruitmentIntakeInclude;
 type Intake = Prisma.RecruitmentIntakeGetPayload<{ include: typeof include }>;
@@ -121,6 +122,105 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   private async related(tx: Prisma.TransactionClient,id: string) {
     return tx.recruitmentIntake.findMany({where:{associatedToId:id},include,orderBy:{createdAt:'asc'}});
   }
+  private async mergeSources(tx:Prisma.TransactionClient,primaryId:string,references:IntakeMergeReferenceDto[]=[]){
+    if(references.length>19||new Set([primaryId,...references.map(row=>row.id)]).size!==references.length+1)throw new BadRequestException('请选择不同的收件记录，单次最多20条');
+    const sources:Intake[]=[];
+    for(const reference of references){
+      const source=await this.row(tx,reference.id);this.revision(source,reference.expectedRevision);this.open(source);
+      if(source.parseStatus==='processing')throw new ConflictException('请等待所有简历解析结束后再合并');
+      sources.push(source,...await this.related(tx,source.id));
+    }
+    for(const source of sources)if(source.deletedAt||source.materialExpiredAt||source.parseStatus==='processing')throw new ConflictException('关联收件已删除、已清理或正在解析，请重新核对');
+    return sources;
+  }
+  private async attachMergedFiles(tx:Prisma.TransactionClient,candidateId:string,files:Intake['files']){
+    const existing=await tx.talentResumeFile.findMany({where:{candidateId},orderBy:{sortOrder:'asc'}});
+    if(existing.length>=3)return 0;
+    const hashes=new Set<string>(),keys=new Set(existing.map(file=>file.objectKey));
+    const digest=async(file:{objectKey:string;fileSize:number})=>{
+      const bytes=file.objectKey.startsWith('recruitment-intake/')?await this.storage.readIntakeFile(file.objectKey):await this.storage.readTalentResumeFile(file.objectKey);
+      if(bytes.length!==file.fileSize)throw new ConflictException('简历文件已变化，请重新核对后合并');
+      return createHash('sha256').update(bytes).digest('hex');
+    };
+    for(const file of existing)hashes.add(await digest(file));
+    let added=0;
+    // Keep original receipt files as history; only the three primary talent references are capped.
+    for(const file of [...files].sort((a,b)=>b.createdAt.getTime()-a.createdAt.getTime())){
+      if(existing.length+added>=3)break;
+      if(!file.objectKey.startsWith('recruitment-intake/'))throw new BadRequestException('附件归属校验失败');
+      if(keys.has(file.objectKey))continue;
+      const hash=await digest(file);if(hashes.has(hash))continue;hashes.add(hash);
+      await tx.talentResumeFile.create({data:{candidateId,objectKey:file.objectKey,fileName:file.fileName,mimeType:file.mimeType,fileSize:file.fileSize,sortOrder:existing.length+added,uploadedById:file.uploadedById}});
+      keys.add(file.objectKey);added++;
+    }
+    return added;
+  }
+  private async bindMergedSources(tx:Prisma.TransactionClient,sources:Intake[],primaryId:string,candidateId:string,user:AuthUser){
+    for(const source of sources){
+      const row=await tx.recruitmentIntake.update({where:{id:source.id},data:{candidateId,associatedToId:primaryId,state:'closed',closeReason:'已合并入人才库，投递记录保留',revision:{increment:1},updatedAt:new Date()}});
+      await this.event(tx,row,user,'merge_intake',null,{primaryIntakeId:primaryId});
+    }
+  }
+  async merge(input:MergeRecruitmentIntakesDto,user:AuthUser){
+    await assertRecruitmentEditor(this.db,user);
+    if(input.samePersonConfirmed!==true||!input.intakes?.length||input.intakes.length>20||new Set(input.intakes.map(row=>row.id)).size!==input.intakes.length)throw new BadRequestException('请勾选不同收件并核实为同一人，单次最多20条');
+    const fingerprint=sourceFingerprint({kind:'merge_intakes',...input});
+    const primaryId=input.intakes[0].id;
+    await this.db.$transaction(async tx=>{
+      await lockRecruitmentSources(tx,user);await this.lock(tx,user);
+      const previous=await tx.recruitmentIntake.findUnique({where:{confirmRequestId:input.requestId}});
+      if(previous){
+        if(previous.confirmedById!==user.id)throw new ForbiddenException('该办理请求不属于当前经办人');
+        if(previous.id!==primaryId||previous.confirmFingerprint!==fingerprint)throw new ConflictException('该办理请求已用于其他内容');
+        return;
+      }
+      const primary=await this.row(tx,primaryId);this.revision(primary,input.intakes[0].expectedRevision);this.open(primary);
+      if(primary.parseStatus==='processing')throw new ConflictException('请等待所有简历解析结束后再合并');
+      const related=await this.related(tx,primary.id),additional=await this.mergeSources(tx,primary.id,input.intakes.slice(1));
+      const sources=[...related,...additional];
+      for(const row of sources)if(row.deletedAt||row.materialExpiredAt||row.parseStatus==='processing')throw new ConflictException('关联收件已变化，请重新核对');
+      await tx.$queryRaw`SELECT id FROM talent_candidates WHERE id=${input.existingCandidateId}::uuid FOR UPDATE`;
+      const target=await tx.talentCandidate.findFirst({where:{id:input.existingCandidateId,deletedAt:null},select:{id:true}});
+      if(!target)throw new NotFoundException('所选人才不存在或已删除，请重新选择');
+      const added=await this.attachMergedFiles(tx,target.id,[...primary.files,...sources.flatMap(row=>row.files)]);
+      await this.bindMergedSources(tx,sources,primary.id,target.id,user);
+      const row=await tx.recruitmentIntake.update({where:{id:primary.id},data:{state:'completed',candidateId:target.id,confirmRequestId:input.requestId,confirmFingerprint:fingerprint,confirmedById:user.id,revision:{increment:1},updatedAt:new Date()}});
+      await this.event(tx,row,user,'merge_intakes',null,{intakeIds:input.intakes.map(item=>item.id),fileCount:added,receiptCount:sources.length+1});
+    },recruitmentSourceTx);
+    return this.detail(primaryId,user);
+  }
+  private async enrichMatches(items:RecruitmentIntakeView[]){
+    if(!items.length)return;
+    const identity=(row:RecruitmentIntakeView,field:'phone'|'email')=>{
+      const parsed=row.parseStatus==='succeeded'?(row.parseResult as {fields?:Record<string,unknown>}|null)?.fields:null;
+      const raw=row.candidateDraft?.[field]??parsed?.[field];
+      if(typeof raw!=='string')return '';
+      const value=raw.trim();
+      if(field==='phone')return /^1\d{10}$/.test(value)?value:'';
+      if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)||/@(?:[^@]+\.)?(?:zhipin|51job|liepin|zhaopin)\.com$/i.test(value))return '';
+      return value.toLowerCase();
+    };
+    const phones=[...new Set(items.map(row=>identity(row,'phone')).filter(Boolean))],emails=[...new Set(items.map(row=>identity(row,'email')).filter(Boolean))];
+    const ids=[...new Set(items.flatMap(row=>row.candidateId?[row.candidateId]:[]))];
+    const candidates=await this.db.talentCandidate.findMany({where:{deletedAt:null,OR:[...(ids.length?[{id:{in:ids}}]:[]),...(phones.length?[{phone:{in:phones}}]:[]),...emails.map(email=>({email:{equals:email,mode:Prisma.QueryMode.insensitive}}))]},select:{id:true,name:true,phone:true,email:true}});
+    const counts=ids.length?await this.db.$queryRaw<Array<{id:string;total:bigint}>>(Prisma.sql`
+      SELECT COALESCE(i.candidate_id,p.candidate_id) AS id,count(*) AS total
+      FROM recruitment_intakes i LEFT JOIN recruitment_intakes p ON p.id=i.associated_to_id
+      WHERE COALESCE(i.candidate_id,p.candidate_id) IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})
+      GROUP BY COALESCE(i.candidate_id,p.candidate_id)`):[];
+    const contact=(alias:'i'|'o',field:'phone'|'email')=>Prisma.raw(`COALESCE(NULLIF(BTRIM(${alias}.candidate_draft->>'${field}'),''),CASE WHEN ${alias}.parse_status='succeeded' THEN NULLIF(BTRIM(${alias}.parse_result->'fields'->>'${field}'),'') END)`);
+    const ip=contact('i','phone'),op=contact('o','phone'),ie=contact('i','email'),oe=contact('o','email');
+    const duplicateRows=await this.db.$queryRaw<Array<{id:string;total:bigint}>>(Prisma.sql`SELECT i.id,(SELECT count(*) FROM recruitment_intakes o WHERE o.id<>i.id AND o.deleted_at IS NULL AND o.associated_to_id IS NULL AND o.state IN (${Prisma.join(OPEN)}) AND (
+      (${ip} IS NOT NULL AND ${op}=${ip}) OR (${ie} IS NOT NULL AND LOWER(${ie}) !~ '@([^@]+[.])?(zhipin|51job|liepin|zhaopin)[.]com$' AND LOWER(${oe})=LOWER(${ie}))
+      OR EXISTS(SELECT 1 FROM recruitment_intake_files a JOIN recruitment_intake_files b ON a.fingerprint=b.fingerprint WHERE a.intake_id=i.id AND b.intake_id=o.id))) AS total
+      FROM recruitment_intakes i WHERE i.id IN (${Prisma.join(items.map(row=>Prisma.sql`${row.id}::uuid`))})`);
+    for(const row of items){
+      row.candidateName=candidates.find(candidate=>candidate.id===row.candidateId)?.name??null;
+      row.receiptCount=row.candidateId?Number(counts.find(count=>count.id===row.candidateId)?.total??1):row.associatedFromIds.length+1;
+      row.duplicateCount=Number(duplicateRows.find(item=>item.id===row.id)?.total??0);
+      row.candidateMatches=!row.candidateId?candidates.filter(candidate=>candidate.phone===identity(row,'phone')||!!candidate.email&&candidate.email.toLowerCase()===identity(row,'email')).slice(0,3).map(candidate=>({id:candidate.id,name:candidate.name,reason:candidate.phone===identity(row,'phone')?'phone' as const:'email' as const})):[];
+    }
+  }
   private async view(row: Intake, detail=false, summary?: { related: Intake[]; ownerName: string|null; demand: RecruitmentIntakeView['demand'] }): Promise<RecruitmentIntakeView> {
     const related=summary?.related ?? (detail ? await this.related(this.db,row.id) : []);
     const files=[...(row.materialExpiredAt?[]:row.files),...related.filter(source=>!source.materialExpiredAt).flatMap(source=>source.files)];
@@ -164,7 +264,11 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   async list(query:RecruitmentIntakeQueryDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user); await this.expireParsing(user);
     const keyword=query.keyword?.trim();
-    const clauses:Prisma.Sql[]=[query.recordScope==='deleted'?Prisma.sql`i.deleted_at IS NOT NULL`:Prisma.sql`i.deleted_at IS NULL`];
+    const clauses:Prisma.Sql[]=[query.candidateId?Prisma.sql`TRUE`:query.recordScope==='deleted'?Prisma.sql`i.deleted_at IS NOT NULL`:Prisma.sql`i.deleted_at IS NULL`];
+    if(query.candidateId)clauses.push(Prisma.sql`(i.candidate_id=${query.candidateId}::uuid OR EXISTS(SELECT 1 FROM recruitment_intakes parent WHERE parent.id=i.associated_to_id AND parent.candidate_id=${query.candidateId}::uuid))`);
+    if(query.grouped)clauses.push(Prisma.sql`i.associated_to_id IS NULL`);
+    if(query.processingScope==='pending')clauses.push(Prisma.sql`i.state IN (${Prisma.join(OPEN)}) AND i.associated_to_id IS NULL AND i.material_expired_at IS NULL`);
+    if(query.processingScope==='processed')clauses.push(Prisma.sql`(i.state IN ('completed','closed') OR i.material_expired_at IS NOT NULL)`);
     if(query.state)clauses.push(Prisma.sql`i.state=${query.state}`);
     if(query.ownerId)clauses.push(Prisma.sql`i.owner_id=${query.ownerId}::uuid`);
     if(query.demandId)clauses.push(Prisma.sql`i.demand_id=${query.demandId}::uuid`);
@@ -201,8 +305,10 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
     const names=new Map(owners.map(row=>[row.id,row.name]));
     const demandMap=new Map(demands.map(row=>[row.id,{positionName:row.position?.name ?? row.rawPosition,departmentName:row.department?.name ?? row.rawDepartment,deleted:!!row.deletedAt}]));
-    return {items:await Promise.all(rows.map(row=>this.view(row,false,{ownerName:names.get(row.ownerId)??null,demand:row.demandId?demandMap.get(row.demandId)??null:null,
-      related:related.filter(source=>source.associatedToId===row.id)}))),total,page:query.page,pageSize:query.pageSize};
+    const items=await Promise.all(rows.map(row=>this.view(row,false,{ownerName:names.get(row.ownerId)??null,demand:row.demandId?demandMap.get(row.demandId)??null:null,
+      related:query.candidateId?[]:related.filter(source=>source.associatedToId===row.id)})));
+    await this.enrichMatches(items);
+    return {items,total,page:query.page,pageSize:query.pageSize};
   }
   async detail(id:string,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user); await this.expireParsing(user,id);
@@ -409,8 +515,12 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
 
   async confirm(id:string,input:ConfirmRecruitmentIntakeDto,user:AuthUser) {
     await assertRecruitmentEditor(this.db,user);
+    if(input.relatedIntakes?.length&&input.samePersonConfirmed!==true)throw new BadRequestException('请先核实所选投递为同一人');
+    if(input.relatedIntakes?.length&&input.mode!=='candidate_only')throw new BadRequestException('多次投递合并仅归入人才；应聘请到人才详情单独办理');
+    if(input.relatedIntakes?.length&&(input.followUpPlanAction==='replace'||input.followUpSourceIntakeId||input.expectedFollowUpSourceAt||input.expectedFollowUpPlanId))throw new BadRequestException('合并投递不自动承接或替换跟进，请入库后单独安排');
     const baseIntent={mode:input.mode,existingCandidateId:input.existingCandidateId,candidate:input.candidate,
-      application:input.application,existingApplicationId:input.existingApplicationId,expectedExistingApplicationRevision:input.expectedExistingApplicationRevision};
+      application:input.application,existingApplicationId:input.existingApplicationId,expectedExistingApplicationRevision:input.expectedExistingApplicationRevision,
+      ...(input.relatedIntakes?.length?{relatedIntakes:input.relatedIntakes,samePersonConfirmed:input.samePersonConfirmed}:{})};
     const fingerprint=sourceFingerprint({...baseIntent,followUpPlanAction:input.followUpPlanAction ?? 'keep',
       expectedFollowUpPlanId:input.expectedFollowUpPlanId ?? null,followUpSourceIntakeId:input.followUpSourceIntakeId ?? null,
       expectedFollowUpSourceAt:input.expectedFollowUpSourceAt ? recruitmentFollowUpDate(input.expectedFollowUpSourceAt)!.toISOString() : null});
@@ -432,8 +542,9 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       if(Boolean(input.existingCandidateId)===Boolean(input.candidate))throw new BadRequestException('请明确选择复用人才或创建人才，不能同时选择');
       if(input.mode==='candidate_only'&&(input.application||input.existingApplicationId))throw new BadRequestException('仅入库不能同时建立应聘');
       if(!['candidate_only','candidate_application'].includes(input.mode))throw new BadRequestException('请选择入库方式');
-      const related=await this.related(tx,id);
-      const followUpSource=selectIntakeFollowUpSource(old,related,input);
+      const related=[...await this.related(tx,id),...await this.mergeSources(tx,id,input.relatedIntakes)];
+      if(input.relatedIntakes?.length&&(old.parseStatus==='processing'||related.some(row=>row.deletedAt||row.materialExpiredAt||row.parseStatus==='processing')))throw new ConflictException('收件已变化，请重新核对后合并');
+      const followUpSource=input.relatedIntakes?.length?null:selectIntakeFollowUpSource(old,related,input);
       if(!followUpSource&&input.followUpPlanAction==='replace')throw new BadRequestException('本次收件没有需要承接的跟进安排');
       let candidateId:string;
       if(input.existingCandidateId) {
@@ -466,18 +577,25 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         }
       }
       const files=[...old.files,...related.flatMap(row=>row.files)];
-      const existingFiles=await tx.talentResumeFile.findMany({where:{candidateId},select:{objectKey:true}});
-      const additions=files.filter(file=>!existingFiles.some(existing=>existing.objectKey===file.objectKey));
-      if(existingFiles.length+additions.length>3)throw new ConflictException('目标人才简历文件最多3个，请先核对已有资料');
-      for(const [index,file]of additions.entries()) {
-        if(!file.objectKey.startsWith('recruitment-intake/'))throw new BadRequestException('附件归属校验失败');
-        await tx.talentResumeFile.create({data:{candidateId,objectKey:file.objectKey,fileName:file.fileName,mimeType:file.mimeType,fileSize:file.fileSize,
-          sortOrder:existingFiles.length+index,uploadedById:user.id}});
+      let addedCount=0;
+      if(input.relatedIntakes?.length){
+        addedCount=await this.attachMergedFiles(tx,candidateId,files);
+        await this.bindMergedSources(tx,related,id,candidateId,user);
+      }else{
+        const existingFiles=await tx.talentResumeFile.findMany({where:{candidateId},select:{objectKey:true}});
+        const additions=files.filter(file=>!existingFiles.some(existing=>existing.objectKey===file.objectKey));
+        if(existingFiles.length+additions.length>3)throw new ConflictException('目标人才简历文件最多3个，请使用“合并入库”保留投递历史');
+        for(const [index,file]of additions.entries()) {
+          if(!file.objectKey.startsWith('recruitment-intake/'))throw new BadRequestException('附件归属校验失败');
+          await tx.talentResumeFile.create({data:{candidateId,objectKey:file.objectKey,fileName:file.fileName,mimeType:file.mimeType,fileSize:file.fileSize,
+            sortOrder:existingFiles.length+index,uploadedById:user.id}});
+        }
+        addedCount=additions.length;
       }
       if(followUpSource)await transferIntakeFollowUpPlan(tx,followUpSource,candidateId,input,user.id);
       const row=await tx.recruitmentIntake.update({where:{id},data:{state:'completed',candidateId,applicationId,confirmRequestId:input.requestId,
         confirmFingerprint:fingerprint,confirmedById:user.id,parseToken:null,parseStatus:old.parseStatus==='processing'?'failed':old.parseStatus,revision:{increment:1},updatedAt:new Date()}});
-      await this.event(tx,row,user,'confirm_intake',null,{mode:input.mode,fileCount:additions.length,
+      await this.event(tx,row,user,'confirm_intake',null,{mode:input.mode,fileCount:addedCount,
         followUpSourceIntakeId:followUpSource?.id ?? null,followUpPlanAction:input.followUpPlanAction ?? 'keep',
         followUpSources:intakeFollowUpSources(old,related)});
     },recruitmentSourceTx); } catch(error) {

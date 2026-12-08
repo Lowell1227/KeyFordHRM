@@ -66,6 +66,81 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     app=module.createNestApplication({logger:false});app.use((req,_res,next)=>{req.user=identities.get(req.headers['x-test-user']);next();});
     app.useGlobalPipes(new ValidationPipe({transform:true,transformOptions:{enableImplicitConversion:true},whitelist:true,forbidNonWhitelisted:true}));await app.init();
   },150000);
+  it('merges repeated receipts atomically, preserves sources and deduplicates renamed files',async()=>{
+    const identity=candidate();const seed=await manual();
+    const target=await intakes.confirm(seed.id,{requestId:randomUUID(),expectedRevision:seed.revision,mode:'candidate_only',candidate:identity},editor);
+    const before=await db.talentCandidate.findUniqueOrThrow({where:{id:target.candidateId!}});
+    const receipts:Array<{id:string;revision:number}>=[];
+    for(let n=0;n<5;n++){
+      const row=await manual({candidateDraft:{...identity,name:'Synthetic newer name'},positionName:`Synthetic role ${n}`});
+      const file=pdf();file.originalname=`renamed-${n}.pdf`;if(n>1){file.buffer=Buffer.from(`%PDF-1.4\nSynthetic history ${n}\n%%EOF`);file.size=file.buffer.length;}
+      receipts.push(await intakes.upload(row.id,row.revision,file,editor));
+    }
+    const body={requestId:randomUUID(),existingCandidateId:target.candidateId,samePersonConfirmed:true,intakes:receipts.map(row=>({id:row.id,expectedRevision:row.revision}))};
+    const response=await post(editor,'/recruitment-intakes/merge',body).expect(201);
+    expect(response.body).toMatchObject({candidateId:target.candidateId,state:'completed'});
+    await post(editor,'/recruitment-intakes/merge',body).expect(201);
+    expect(await db.talentCandidate.findUniqueOrThrow({where:{id:target.candidateId!}})).toEqual(before);
+    expect(await db.talentResumeFile.count({where:{candidateId:target.candidateId!}})).toBe(3);
+    expect(await db.recruitmentIntake.count({where:{id:{in:receipts.map(row=>row.id)},candidateId:target.candidateId!}})).toBe(5);
+    expect(await db.recruitmentIntakeFile.count({where:{intakeId:{in:receipts.map(row=>row.id)}}})).toBe(5);
+    expect((await intakes.list({candidateId:target.candidateId!,page:1,pageSize:20} as never,editor)).total).toBe(6);
+    const history=await get(editor,`/recruitment-intakes?candidateId=${target.candidateId}&page=1&pageSize=20`).expect(200);
+    expect(history.body.total).toBe(6);
+    expect(await db.talentApplication.count({where:{candidateId:target.candidateId!}})).toBe(0);
+    await post(reader,'/recruitment-intakes/merge',{...body,requestId:randomUUID()}).expect(403);
+    await post(second,'/recruitment-intakes/merge',body).expect(403);
+  });
+  it('rejects stale or unconfirmed merges without changing any receipt',async()=>{
+    const identity=candidate(),seed=await manual(),target=await intakes.confirm(seed.id,{requestId:randomUUID(),expectedRevision:seed.revision,mode:'candidate_only',candidate:identity},editor);
+    const a=await manual(),b=await manual();
+    const body={requestId:randomUUID(),existingCandidateId:target.candidateId,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision+1}]};
+    await post(editor,'/recruitment-intakes/merge',body).expect(409);
+    expect((await intakes.detail(a.id,editor)).state).toBe(a.state);
+    await post(editor,'/recruitment-intakes/merge',{...body,samePersonConfirmed:false}).expect(400);
+    for(const samePersonConfirmed of ['true','false',1])await post(editor,'/recruitment-intakes/merge',{...body,samePersonConfirmed}).expect(400);
+    await post(editor,'/recruitment-intakes/merge',{...body,intakes:[null]}).expect(400);
+    await post(editor,'/recruitment-intakes/merge',{...body,intakes:[body.intakes[0],body.intakes[0]]}).expect(400);
+  });
+  it('files multiple receipts into one new talent with a single confirmation and rejects stale companions',async()=>{
+    const first=await uploaded(),secondRow=await uploaded();
+    const body={requestId:randomUUID(),expectedRevision:first.revision,mode:'candidate_only',candidate:candidate(),samePersonConfirmed:true,relatedIntakes:[{id:secondRow.id,expectedRevision:secondRow.revision+1}]};
+    const before=await db.talentCandidate.count();
+    await post(editor,`/recruitment-intakes/${first.id}/confirm`,{...body,mode:'candidate_application',application:{positionName:'Synthetic grouped job'}}).expect(400);
+    await post(editor,`/recruitment-intakes/${first.id}/confirm`,{...body,followUpPlanAction:'replace'}).expect(400);
+    await post(editor,`/recruitment-intakes/${first.id}/confirm`,body).expect(409);
+    expect(await db.talentCandidate.count()).toBe(before);
+    body.relatedIntakes[0].expectedRevision=secondRow.revision;
+    const response=await post(editor,`/recruitment-intakes/${first.id}/confirm`,body).expect(201);
+    const target=response.body.candidateId;
+    expect(await db.talentCandidate.count()).toBe(before+1);
+    expect((await intakes.detail(secondRow.id,editor)).candidateId).toBe(target);
+    expect(await db.talentResumeFile.count({where:{candidateId:target}})).toBe(1);
+    await post(editor,`/recruitment-intakes/${first.id}/confirm`,body).expect(201);
+    await intakes.trash(secondRow.id,(await intakes.detail(secondRow.id,editor)).revision,false,editor);
+    const history=await intakes.list({candidateId:target,page:1,pageSize:20} as never,editor);
+    expect(history.total).toBe(2);expect(history.items.some(row=>row.deletedAt)).toBe(true);
+    expect(history.items.every(row=>row.files.length===1)).toBe(true);
+    expect(history.items.find(row=>row.id===first.id)?.receiptCount).toBe(2);
+  });
+  it('separates actionable receipts from cleared history and never matches platform addresses or names alone',async()=>{
+    const prefix='SyntheticMergeMatch';
+    const target=await new TalentsService(db).create({...candidate(),name:prefix+' shared name',email:'candidate-merge@example.invalid'},editor);
+    const matched=await manual({candidateDraft:{name:prefix+' contact',phone:target.phone}});
+    const email=await manual({candidateDraft:{name:prefix+' email',email:'CANDIDATE-MERGE@EXAMPLE.INVALID'}});
+    const nameOnly=await manual({candidateDraft:{name:target.name}});
+    const platform=await manual({candidateDraft:{name:prefix+' platform1',email:'cv@notice.liepin.com'}});
+    await manual({candidateDraft:{name:prefix+' platform2',email:'cv@notice.liepin.com'}});
+    const cleared=await db.recruitmentIntake.create({data:{ownerId:editor.id,createdById:editor.id,state:'pending_review',transport:'email',mailboxKey:'fictional-match-history',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date(),createdAt:new Date(Date.now()-40*86400000),candidateDraft:{name:prefix+' cleared'}}});
+    await db.$transaction(async tx=>{await tx.$executeRaw`SELECT set_config('app.recruitment_retention','on',true)`;await tx.recruitmentIntake.update({where:{id:cleared.id},data:{materialExpiredAt:new Date(),revision:{increment:1}}});});
+    const pending=await intakes.list({keyword:prefix,processingScope:'pending',page:1,pageSize:20} as never,editor);
+    expect(pending.items.find(row=>row.id===matched.id)?.candidateMatches?.[0]?.id).toBe(target.id);
+    expect(pending.items.find(row=>row.id===email.id)?.candidateMatches?.[0]?.id).toBe(target.id);
+    expect(pending.items.find(row=>row.id===nameOnly.id)?.candidateMatches).toEqual([]);
+    expect(pending.items.find(row=>row.id===platform.id)?.duplicateCount).toBe(0);
+    expect(pending.items.some(row=>row.id===cleared.id)).toBe(false);
+    expect((await intakes.list({keyword:prefix,processingScope:'processed',page:1,pageSize:20} as never,editor)).items.some(row=>row.id===cleared.id)).toBe(true);
+  });
   afterAll(async()=>{try{intakes?.onModuleDestroy();await app?.close();await other?.$disconnect();await db?.$disconnect();}finally{await container?.stop();}},30000);
   const post=(actor:AuthUser,route:string,body:object)=>request(app.getHttpServer()).post(route).set('x-test-user',actor.id).send(body);
   const get=(actor:AuthUser,route:string)=>request(app.getHttpServer()).get(route).set('x-test-user',actor.id);

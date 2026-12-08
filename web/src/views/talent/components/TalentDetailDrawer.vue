@@ -29,6 +29,7 @@ import { formatTalentBirth, formatReportedTalentAge } from '@/utils/talent-demog
 import { useAuthStore } from '@/stores/auth.store';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import TalentFileList from './TalentFileList.vue';
+import TalentReceiptHistory from './TalentReceiptHistory.vue';
 import TalentFollowUpTimeline from './TalentFollowUpTimeline.vue';
 import TalentShareDrawer from './TalentShareDrawer.vue';
 import TalentInterviewPanel from './TalentInterviewPanel.vue';
@@ -401,6 +402,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
 
       <h4 class="talent-detail__section-title">简历文件（{{ detail.files.length }}）</h4>
       <TalentFileList ref="fileList" :candidate-id="detail.id" :files="detail.files" :editable="canEdit" @changed="loadDetail" />
+      <TalentReceiptHistory :key="detail.id" :candidate-id="detail.id" :enabled="canEdit"/>
 
 
       </section>

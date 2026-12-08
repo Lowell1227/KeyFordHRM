@@ -1,6 +1,6 @@
 import { OmitType, PartialType } from '@nestjs/mapped-types';
 import { Transform, Type } from 'class-transformer';
-import { IsIn, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, ArrayUnique, Equals, IsArray, IsBoolean, IsIn, IsInt, IsISO8601, IsNotEmpty, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { PaginationDto } from '@/common/dto/pagination.dto';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { CreateTalentApplicationDto } from './dto/talent-recruitment.dto';
@@ -15,6 +15,9 @@ export class ExtractRecruitmentAttachmentDto {
 }
 export class RecruitmentIntakeApplicationDraftDto extends PartialType(CreateTalentApplicationDto) {}
 export class RecruitmentIntakeQueryDto extends PaginationDto {
+  @IsOptional() @IsUUID() candidateId?:string;
+  @IsOptional() @IsIn(['pending','processed','all']) processingScope?:'pending'|'processed'|'all';
+  @IsOptional() @Transform(({obj})=>obj.grouped==='true'?true:obj.grouped==='false'?false:obj.grouped) @IsBoolean() grouped?:boolean;
   @IsOptional() @IsIn(['current','deleted']) recordScope?: 'current'|'deleted';
   @IsOptional() @IsString() @MaxLength(100) keyword?: string;
   @IsOptional() @IsIn(RECRUITMENT_INTAKE_STATES) state?: string;
@@ -54,6 +57,8 @@ export class ParseRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsOptional() @IsUUID() fileId?: string;
 }
 export class ConfirmRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
+  @IsOptional() @Transform(({obj})=>obj.samePersonConfirmed) @Equals(true) samePersonConfirmed?:boolean;
+  @IsOptional() @IsArray() @ArrayMaxSize(19) @ArrayUnique((item:IntakeMergeReferenceDto)=>item?.id) @ValidateNested({each:true}) @Type(()=>IntakeMergeReferenceDto) relatedIntakes?:IntakeMergeReferenceDto[];
   @IsUUID() requestId!: string;
   @IsIn(['candidate_only', 'candidate_application']) mode!: 'candidate_only' | 'candidate_application';
   @IsOptional() @IsUUID() existingCandidateId?: string;
@@ -72,6 +77,16 @@ export class CloseRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
 export class AssociateRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsUUID() targetIntakeId!: string;
   @IsInt() @Min(1) @Max(2147483646) expectedTargetRevision!: number;
+}
+export class IntakeMergeReferenceDto extends RecruitmentIntakeVersionDto {
+  @IsUUID() id!:string;
+}
+export class MergeRecruitmentIntakesDto {
+  @IsUUID() requestId!:string;
+  @IsUUID() existingCandidateId!:string;
+  @Transform(({obj})=>obj.samePersonConfirmed) @Equals(true) samePersonConfirmed!:boolean;
+  @IsArray() @ArrayMinSize(1) @ArrayMaxSize(20) @ArrayUnique((item:IntakeMergeReferenceDto)=>item?.id)
+  @ValidateNested({each:true}) @Type(()=>IntakeMergeReferenceDto) intakes!:IntakeMergeReferenceDto[];
 }
 export class SyncRecruitmentMailboxDto {
   @IsOptional() @IsUUID() requestId?:string;

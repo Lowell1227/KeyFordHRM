@@ -11,6 +11,7 @@ import { RecruitmentIntakesService } from './recruitment-intakes.service';
 import { RecruitmentMailReviewQueryDto, ClassifyRecruitmentMailDto, StartRecruitmentBackfillDto } from './recruitment-intakes.dto';
 import {ExtractRecruitmentAttachmentDto} from './recruitment-intakes.dto';
 import {TALENT_FILE_BYTES} from './talent-file-limits';
+import {MergeRecruitmentIntakesDto} from './recruitment-intakes.dto';
 
 @Controller('recruitment-intakes')
 @Roles(SysRole.hr,SysRole.system_admin)
@@ -20,6 +21,7 @@ export class RecruitmentIntakesController {
   constructor(private readonly intakes: RecruitmentIntakesService) {}
   @Get() @Header('Cache-Control','no-store, private') list(@Query() query:RecruitmentIntakeQueryDto,@CurrentUser() user:AuthUser){return this.intakes.list(query,user);}
   @Post() create(@Body() input:CreateRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.create(input,user);}
+  @Post('merge') merge(@Body() input:MergeRecruitmentIntakesDto,@CurrentUser() user:AuthUser){return this.intakes.merge(input,user);}
   @Get('mailboxes') @Header('Cache-Control','no-store, private') mailboxes(@CurrentUser() user:AuthUser){return this.intakes.mailboxes(user);}
   @Get('mailbox/status') @Header('Cache-Control','no-store, private') mailboxStatus(@CurrentUser() user:AuthUser,@Query('mailboxId') mailboxId?:string){return this.intakes.mailboxStatus(user,mailboxId);}
   @Post('mailbox/sync') sync(@Body() input:SyncRecruitmentMailboxDto,@CurrentUser() user:AuthUser){return this.intakes.syncMailbox(input,user);}

@@ -9,7 +9,7 @@ import { prepareTalentFile, TALENT_FILE_EXTENSIONS, TALENT_MAX_FILE_BYTES } from
 import { talentSalaryYuan } from '@/utils/talent-salary';
 import type { IntakeConfirm, IntakeCreate, IntakeFields, IntakeState, RecruitmentIntake } from '@/types/recruitment-intake.types';
 import type { TalentApplicationView, TalentCandidateDetail, TalentCandidateInput, TalentPhoneCheckResult, TalentSourceChannel } from '@/types/talent.types';
-import { applyIntakeSuggestions, fillEmptyIntakeSuggestions, INTAKE_PARSE_LABELS, intakeError, validateIntakeDraft } from './intake-presentation';
+import { applyIntakeSuggestions, fillEmptyIntakeSuggestions, INTAKE_PARSE_LABELS, intakeError, validateIntakeDraft,intakeCanMerge,intakeListName,intakeListState } from './intake-presentation';
 
 function compactDraft(value: TalentCandidateInput): TalentCandidateInput {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== '' && item !== undefined)) as TalentCandidateInput;
@@ -31,6 +31,7 @@ function draftMatches(saved: IntakeFields, row: RecruitmentIntake): boolean {
   return (Object.keys(saved) as Array<keyof IntakeFields>).every(key => canonical(saved[key]) === canonical(row[key]));
 }
 export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
+  const mergeSources=ref<Array<{id:string;expectedRevision:number}>>([]);
   const auth = useAuthStore(), { canEdit } = useTalentPermissions();
   const current = ref<RecruitmentIntake | null>(null), opened = ref(false), loading = ref(false), busy = ref(false);
   const preparing = ref(false);
@@ -137,6 +138,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     baseline.value = JSON.stringify(fields());
   }
   function reset() {
+    mergeSources.value=[];
     stopPolling();
     ++epoch; ++phoneEpoch; current.value = null; opened.value = false; loading.value = false; busy.value = false; preparing.value = false;
     error.value = ''; result.value = ''; blocked.value = false; unknown.value = false; revision.value = 0; requestedIntakeId.value = '';
@@ -234,9 +236,18 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     const token = epoch, row = await refresh();
     if (token !== epoch || !row || !editable.value || !canReconfirmVersion.value || loading.value) return;
     const recovery = uncertainMaterial.value;
+    let companions:RecruitmentIntake[]=[];
+    if(mergeSources.value.length){
+      try{
+        companions=await Promise.all(mergeSources.value.map(source=>recruitmentIntakesApi.detail(source.id)));
+        if(token!==epoch||!canEdit.value)return;
+        if(companions.some(source=>!intakeCanMerge(source))){error.value='合并中的投递已办结、删除、清理或正在解析，请取消合并后重新选择。';return;}
+      }catch{if(token===epoch)error.value='关联投递读取失败，当前输入保留，请重试核对。';return;}
+    }
     let message = `已读取最新收件记录。保留当前输入，核对后继续办理吗？`;
     if (recovery?.kind === 'upload') message = row.files.length ? `当前共有 ${row.files.length} 个附件：${row.files.map(file => file.fileName).join('、')}。核对后可继续办理。` : '当前收件暂无附件。核对后可重新选择简历。';
     if (recovery?.kind === 'parse') message = `当前状态为“${INTAKE_PARSE_LABELS[row.parseStatus]}”。核对后可继续办理。`;
+    if(companions.length)message+='\n同时重新核对合并投递：\n'+companions.map(source=>`${intakeListName(source).text} · ${source.positionName||'岗位待确认'} · ${intakeListState(source).label} · ${source.files.map(file=>file.fileName).join('、')||'无附件'}`).join('\n');
     try { await ElMessageBox.confirm(message, recovery ? reconfirmLabel.value : '核对最新记录', { confirmButtonText: recovery ? '已核对，继续' : '已核对，保留输入', cancelButtonText: '暂不继续', type: 'warning' }); }
     catch { return; }
     if (token !== epoch || !canEdit.value || busy.value || current.value !== row) return;
@@ -250,6 +261,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
       pollParsing(row);
     }
     revision.value = row.revision; blocked.value = false; unknown.value = false; error.value = ''; confirmIntent.value = null; uncertainUpdate.value = null;
+    if(companions.length)mergeSources.value=companions.map(source=>({id:source.id,expectedRevision:source.revision}));
     followUpSourceError.value = '';
     if (reuseExisting.value) { followUpPlanAction.value = 'keep'; await loadExisting(true); }
   }
@@ -308,7 +320,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
         if (Object.keys(fieldErrors.value).length) { error.value = '请补齐应聘信息。'; return; }
       }
       if (context !== epoch || !canEdit.value || current.value?.id !== row?.id) return;
-      if (followUpSources.value.length && !selectedFollowUpSource.value) { followUpSourceError.value = '有多条关联收件安排，请选择本次要承接的跟进约定。'; error.value = '请先核对入库后的跟进安排。'; return; }
+      if (!mergeSources.value.length && followUpSources.value.length && !selectedFollowUpSource.value) { followUpSourceError.value = '有多条关联收件安排，请选择本次要承接的跟进约定。'; error.value = '请先核对入库后的跟进安排。'; return; }
       form.state = 'pending_review';
       if (!row || dirty.value) {
         await save();
@@ -317,9 +329,10 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
         row = current.value;
       }
       confirmIntent.value = { requestId: crypto.randomUUID(), expectedRevision: revision.value, mode,
+        ...(mergeSources.value.length?{relatedIntakes:copy(mergeSources.value),samePersonConfirmed:true as const}:{}),
         ...(phone.value?.exists ? { existingCandidateId: phone.value.candidate!.id } : { candidate: { ...compactDraft(draft.value), ownerId: form.ownerId } }),
-        ...(selectedFollowUpSource.value ? { followUpSourceIntakeId: selectedFollowUpSource.value.intakeId, expectedFollowUpSourceAt: selectedFollowUpSource.value.nextFollowUpAt } : {}),
-        ...(phone.value?.exists && selectedFollowUpSource.value ? { followUpPlanAction: followUpPlanAction.value,
+        ...(!mergeSources.value.length&&selectedFollowUpSource.value ? { followUpSourceIntakeId: selectedFollowUpSource.value.intakeId, expectedFollowUpSourceAt: selectedFollowUpSource.value.nextFollowUpAt } : {}),
+        ...(!mergeSources.value.length&&phone.value?.exists && selectedFollowUpSource.value ? { followUpPlanAction: followUpPlanAction.value,
           ...(followUpPlanAction.value === 'replace' ? { expectedFollowUpPlanId: existingFollowUpPlan.value?.id || null } : {}) } : {}),
         ...(mode === 'candidate_application' ? { application: { deptId: application.deptId, positionName: application.positionName.trim(), ownerId: application.ownerId,
           intentDemandId: form.demandId || null, sourceChannel: form.sourceChannel || null }, ...(existingApp ? { existingApplicationId: existingApp.id, expectedExistingApplicationRevision: existingApp.revision } : {}) } : {}) };
@@ -327,7 +340,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
     if (!row) return;
     const token = epoch; busy.value = true; error.value = ''; result.value = '';
     try { const saved = await recruitmentIntakesApi.confirm(row.id, copy(confirmIntent.value)); if (token !== epoch || !canEdit.value) return;
-      unknown.value = false; confirmIntent.value = null; await accept(saved, mode === 'candidate_only' ? '已入库，未创建应聘。' : '已入库并建立本次应聘。');
+      unknown.value = false; confirmIntent.value = null;mergeSources.value=[]; await accept(saved, mode === 'candidate_only' ? '已入库，未创建应聘。' : '已入库并建立本次应聘。');
     } catch (cause) { if (token === epoch) failure(cause, 'confirm'); }
     finally { if (token === epoch) busy.value = false; }
     } finally { if (context === epoch) preparing.value = false; }
@@ -409,7 +422,7 @@ export function useRecruitmentIntake(onSaved?: () => Promise<void>) {
   watch(opened, value => { if (!value) stopPolling(); });
   onScopeDispose(() => { ++epoch; ++phoneEpoch; stopPolling(); });
   fill();
-  return { extractAttachment, current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, canReconfirmVersion, reconfirmLabel, form, draft, application, dirty,
+  return { mergeSources,extractAttachment, current, opened, loading, busy: computed(() => busy.value || preparing.value), editable, error, result, revision, blocked, unknown, canReconfirmVersion, reconfirmLabel, form, draft, application, dirty,
     phone, checkingPhone, phoneCheckError, reuseExisting, chosenSuggestions, closeReason, createIntent, confirmIntent, fieldErrors,
     existingProfile, existingApplications, existingApplicationId, existingLoading, existingError, existingFollowUpPlan, followUpPlanAction,
     followUpSources, followUpSourceIntakeId, selectedFollowUpSource, followUpSourceError,

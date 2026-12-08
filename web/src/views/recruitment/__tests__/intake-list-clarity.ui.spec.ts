@@ -38,7 +38,7 @@ for(const width of [1440,1024,390])test(`intake list focuses receipt, demand, ma
   await expect(list.locator('.el-tag').filter({hasText:'已关联'})).toHaveClass(/el-tag--info/);
   await expect(list.locator('.el-tag').filter({hasText:'待补资料'}).first()).toHaveClass(/el-tag--warning/);
   const quarantined=list.locator(width===390?'article':'tbody tr').filter({hasText:'虚构附件无法读取'});await expect(quarantined.getByText('附件格式不支持，未收取 · 解析未完成',{exact:true})).toBeVisible();await expect(quarantined.getByRole('button',{name:'补充资料',exact:true})).toBeVisible();
-  if(width!==390){await expect(page.locator('.el-table__header-wrapper th')).toHaveCount(5);expect(await page.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);}
+  if(width!==390){await expect(page.locator('.el-table__header-wrapper th')).toHaveCount(6);await expect(page.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择本页待处理收件',exact:true})})).toBeVisible();expect(await page.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);}
   const pendingButton=page.getByRole('tab',{name:/待确认邮件/});await expect(pendingButton).toContainText('2');await pendingButton.click();
   const panel=page.getByRole('region',{name:'邮件分类'});await panel.getByRole('button',{name:'忽略',exact:true}).click();await expect(pendingButton).toContainText('0');
   countFails=true;await page.getByRole('button',{name:'刷新收件列表',exact:true}).click();await expect(pendingButton).toContainText('数量待核实');

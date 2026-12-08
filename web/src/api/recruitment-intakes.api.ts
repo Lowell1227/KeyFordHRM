@@ -5,6 +5,7 @@ import type { Paginated } from '@/types/api.types';
 import type { IntakeConfirm, IntakeCreate, IntakeQuery, IntakeUpdate, MailboxChoice, MailboxStatus, MailboxSyncResult, RecruitmentIntake } from '@/types/recruitment-intake.types';
 const base = '/recruitment-intakes', silent = { skipErrorMessage: true };
 export const recruitmentIntakesApi = {
+  merge(body:import('@/types/recruitment-intake.types').IntakeMergeRequest):Promise<RecruitmentIntake>{return http.post(`${base}/merge`,body,{...silent,timeout:90000}) as unknown as Promise<RecruitmentIntake>;},
   mailAttachments(id:string):Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>{return http.get(`${base}/${encodeURIComponent(id)}/mail-attachments`,{...silent,timeout:60000}) as unknown as Promise<{revision:number;items:Array<{id:string;fileName:string;mimeType:string}>}>;},
   extractAttachment(id:string,expectedRevision:number,partId:string):Promise<RecruitmentIntake>{return http.post(`${base}/${encodeURIComponent(id)}/extract`,{expectedRevision,partId},{...silent,timeout:60000}) as unknown as Promise<RecruitmentIntake>;},
   automationStatus(id:string):Promise<MailboxAutomationStatus>{return http.get(`/recruitment-mailboxes/${encodeURIComponent(id)}/automation`,silent) as unknown as Promise<MailboxAutomationStatus>;},

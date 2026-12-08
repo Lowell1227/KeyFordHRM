@@ -15,7 +15,7 @@ export const INTAKE_FIELD_LABELS: Record<string, string> = {
   appliedPosition: '意向岗位', expectCity: '意向城市', expectSalaryMin: '期望薪资下限（K/月）', expectSalaryMax: '期望薪资上限（K/月）',
 };
 export function intakeListName(row: RecruitmentIntake) {
-  const saved = row.candidateDraft?.name?.trim();
+  const saved = row.candidateName || row.candidateDraft?.name?.trim();
   const recognized = row.parseStatus === 'succeeded' && typeof row.parseResult?.fields?.name === 'string' ? row.parseResult.fields.name.trim() : '';
   return { text: saved || recognized || row.mail?.subject || '姓名待核对', identified: !saved && !!recognized };
 }
@@ -43,14 +43,18 @@ export function intakeListParse(row: RecruitmentIntake) {
 }
 export function intakeListState(row: RecruitmentIntake): { label: string; type: 'info' | 'primary' | 'warning' | 'success' } {
   if(row.deletedAt)return {label:'已删除',type:'info'};
-  if (row.associatedToId) return { label: '已关联', type: 'info' };
+  if (row.associatedToId) return { label: row.candidateId?'已合并':'已关联', type: row.candidateId?'success':'info' };
+  if(row.materialExpiredAt)return {label:'材料已清理',type:'info'};
+  if(row.parseStatus==='processing'&&['pending_review','needs_material','awaiting_resume'].includes(row.state))return {label:'解析中',type:'primary'};
   const types = { awaiting_resume: 'info', pending_review: 'primary', needs_material: 'warning', completed: 'success', closed: 'info' } as const;
   return { label: INTAKE_STATE_LABELS[row.state], type: types[row.state] };
 }
 export function intakeListAction(row: RecruitmentIntake) {
   if(row.materialExpiredAt)return '查看详情';
   if(row.deletedAt)return '查看详情';
-  if (row.associatedToId) return '查看原收件';
+  if (row.associatedToId) return row.candidateId?'查看人才':'查看原收件';
+  if(row.parseStatus==='processing'&&['pending_review','needs_material','awaiting_resume'].includes(row.state))return '查看进度';
+  if(row.candidateMatches?.length&&intakeCanMerge(row)&&row.state==='pending_review')return '核对合并';
   if (row.state === 'completed') return row.applicationId ? '查看应聘' : row.candidateId ? '查看人才' : '查看简历';
   if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeHasMaterial(row)) return '核对入库';
   return { awaiting_resume: '补充简历', pending_review: '核对入库', needs_material: '补充资料', closed: '查看详情' }[row.state];
@@ -58,6 +62,12 @@ export function intakeListAction(row: RecruitmentIntake) {
 export function intakeListDemand(row: RecruitmentIntake) {
   return { position: row.demand?.positionName || row.positionName || '岗位待确认',
     context: !row.demandId ? '未选需求' : !row.demand ? '需求待核实' : row.demand.deleted ? '需求已删除' : row.demand.departmentName || '需求部门待核实' };
+}
+export function intakeCanMerge(row:RecruitmentIntake){return !row.deletedAt&&!row.materialExpiredAt&&!row.associatedToId&&!row.candidateId&&row.parseStatus!=='processing'&&['awaiting_resume','pending_review','needs_material'].includes(row.state);}
+export function intakeMatchHint(row:RecruitmentIntake){
+  if(row.candidateId)return `${row.candidateName?'关联人才：'+row.candidateName:'已关联人才库'}${(row.receiptCount||0)>1?' · '+row.receiptCount+'次投递':''}`;
+  if(!intakeCanMerge(row))return '';
+  return row.candidateMatches?.length?'已有人才可关联':row.duplicateCount?'疑似重复投递':'';
 }
 export function applyIntakeSuggestions(draft: TalentCandidateInput, fields: Record<string, unknown>, selected: string[]): TalentCandidateInput {
   const result = { ...draft };
@@ -122,7 +132,7 @@ export function validatePosting(value: PostingFields): Record<string, string> {
   return errors;
 }
 export function intakeEventLabel(action: string): string {
-  return ({ extract_mail_attachment:'从原邮件提取附件',expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
+  return ({ merge_intakes:'多次投递合并入库',merge_intake:'归入同一人才，保留本次投递',extract_mail_attachment:'从原邮件提取附件',expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
     start_intake_parse: '开始解析', finish_intake_parse: '解析完成', fail_intake_parse: '解析未完成', confirm_intake: '确认入库',
     create_posting: '登记外部职位', update_posting: '修改职位归属', remap_posting: '更换职位归属', receive_mail_intake: '收到邮件简历', associate_intake_source: '关联邮件来源' } as Record<string, string>)[action] || '资料更新';
 }
