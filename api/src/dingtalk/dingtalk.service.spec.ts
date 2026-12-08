@@ -145,6 +145,33 @@ describe('DingtalkService', () => {
     });
   });
 
+  it('reports only safe OAuth profile failure metadata while preserving the public error', async () => {
+    const warning = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(mockJsonResponse({ accessToken: 'private-user-token', corpId: 'corp-test' }))
+      .mockResolvedValueOnce(mockJsonResponse({ code: 'Forbidden.AccessDenied.AccessTokenPermissionDenied',
+        requestId: '90c01632-1b2d-48c1-8edc-210b687fa972', message: 'private-message-and-personal-data', accessToken: 'private-user-token' }, false, 403));
+    await expect(service.getAuthCodeUnionId('private-auth-code', 'oauth')).rejects.toThrow('钉钉获取登录用户信息失败，请检查平台权限');
+    expect(warning).toHaveBeenCalledTimes(1);
+    const recorded = JSON.stringify(warning.mock.calls);
+    expect(recorded).toContain('stage=profile');
+    expect(recorded).toContain('status=403');
+    expect(recorded).toContain('Forbidden.AccessDenied.AccessTokenPermissionDenied');
+    expect(recorded).toContain('90c01632-1b2d-48c1-8edc-210b687fa972');
+    expect(recorded).not.toMatch(/private-|ding-test-app-secret/);
+  });
+
+  it('omits malformed error identifiers and raw token failure content', async () => {
+    const warning = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => {});
+    fetchMock.mockResolvedValueOnce(mockJsonResponse({ code: 'access_token=private-token\nforged-log',
+      requestId: 'private-auth-code', message: 'private-provider-body' }, false, 400));
+    await expect(service.getAuthCodeUnionId('private-input-code', 'oauth')).rejects.toThrow('钉钉 OAuth 授权码换用户 token 失败');
+    const recorded = JSON.stringify(warning.mock.calls);
+    expect(recorded).toContain('stage=token');
+    expect(recorded).toContain('status=400');
+    expect(recorded).toContain('code=unavailable');
+    expect(recorded).not.toMatch(/private-|forged-log|access_token/);
+  });
+
   it('getAuthCodeUnionId 应拒绝不属于系统企业的 OAuth 组织', async () => {
     fetchMock.mockResolvedValueOnce(
       mockJsonResponse({

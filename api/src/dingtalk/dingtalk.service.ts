@@ -142,6 +142,14 @@ export class DingtalkService {
       : this.getUnionIdByOAuthCode(authCode, identity);
   }
 
+  private logOAuthFailure(stage: 'token' | 'profile', response: Response, data: { code?: unknown; requestId?: unknown }) {
+    // Never log the upstream body/message: it can contain credentials or personal data.
+    const code = typeof data?.code === 'string' && /^[A-Za-z][A-Za-z0-9.]{0,99}$/.test(data.code) ? data.code : 'unavailable';
+    const requestId = typeof data?.requestId === 'string' && /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i.test(data.requestId)
+      ? data.requestId : 'unavailable';
+    this.logger.warn(`[DingTalkOAuth] stage=${stage} status=${response.status} code=${code} requestId=${requestId}`);
+  }
+
   private async getUnionIdByOAuthCode(authCode: string, identity: DingtalkIdentity): Promise<string> {
     const tokenRes = await this.safeFetch('https://api.dingtalk.com/v1.0/oauth2/userAccessToken', {
       method: 'POST',
@@ -159,9 +167,11 @@ export class DingtalkService {
       corpId?: string;
       code?: string;
       message?: string;
+      requestId?: string;
     };
 
     if (!tokenRes.ok || !tokenData.accessToken) {
+      this.logOAuthFailure('token', tokenRes, tokenData);
       throw new Error(
         '钉钉 OAuth 授权码换用户 token 失败，请检查应用身份与授权配置',
       );
@@ -186,9 +196,11 @@ export class DingtalkService {
       unionid?: string;
       code?: string;
       message?: string;
+      requestId?: string;
     };
 
     if (!userRes.ok) {
+      this.logOAuthFailure('profile', userRes, userData);
       throw new Error(
         '钉钉获取登录用户信息失败，请检查平台权限',
       );
