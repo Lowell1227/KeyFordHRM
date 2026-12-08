@@ -61,6 +61,7 @@ export function buildDingTalkOAuthUrl(options: DingTalkOAuthOptions): string {
     response_type: 'code',
     client_id: options.appKey,
     scope: 'openid corpid',
+    prompt: 'consent',
     corpId: options.corpId,
   });
 

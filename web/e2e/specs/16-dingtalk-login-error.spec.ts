@@ -20,7 +20,7 @@ const dingtalkBuildValidatorPath = fileURLToPath(
 );
 
 test.describe('DingTalk login error message', () => {
-  test('lets an already authorized DingTalk account return without forced consent', () => {
+  test('requests the required consent screen while preserving the pinned organization', () => {
     const url = new URL(buildDingTalkOAuthUrl({
       appKey: 'ding-app-key',
       corpId: 'ding-corp-id',
@@ -33,7 +33,7 @@ test.describe('DingTalk login error message', () => {
     expect(url.searchParams.get('client_id')).toBe('ding-app-key');
     expect(url.searchParams.get('scope')).toBe('openid corpid');
     expect(url.searchParams.get('corpId')).toBe('ding-corp-id');
-    expect(url.searchParams.has('prompt')).toBe(false);
+    expect(url.searchParams.get('prompt')).toBe('consent');
   });
 
   test('turns a missing contact permission into an actionable message', () => {

@@ -46,7 +46,9 @@ async function pageFor(t, options = {}) {
     calls.push({ method: request.method(), path: p, query: url.searchParams, body: request.postDataJSON() });
     let data = [];
     if (p === '/auth/me') data = user;
-    if (p === '/auth/dingtalk/config') data = { enabled: false };
+    if (p === '/auth/dingtalk/config') data = options.dingtalkEnabled
+      ? { enabled: true, appKey: 'fictional-login-app', corpId: 'fictional-corp', redirectUri: new URL('/auth/callback', origin).href }
+      : { enabled: false };
     if (p === '/users') data = { items: [{ ...employee, accountAccessState: account.state,
       ...(url.searchParams.get('archived') === 'true' ? { status: 'resigned', archivedAt: '2026-12-01' } : {}),
       ...(url.searchParams.get('cancelledOnboarding') === 'true' ? { status: 'pending_entry', cancelledOnboardingId: archiveRequest.id } : {}),
@@ -392,3 +394,21 @@ test('HR capability groups remain readable on a short phone; footer stays availa
   await page.waitForTimeout(350);
   await page.screenshot({ path: path.join(os.tmpdir(), 'hrm-person-hr-short-phone.png'), fullPage: true });
 });
+
+for (const width of [1440, 390]) {
+  test(`DingTalk OAuth ${width}: actual login button requests explicit consent and the pinned enterprise`, async t => {
+    const { page, errors } = await pageFor(t, { viewport: { width, height: 844 }, path: 'login', dingtalkEnabled: true });
+    let authorization;
+    await page.route('https://login.dingtalk.com/**', async route => {
+      authorization = new URL(route.request().url());
+      await route.fulfill({ contentType: 'text/html', body: '<main>Fictional provider consent boundary</main>' });
+    });
+    await page.locator('.dingtalk-btn').click();
+    await expect.poll(() => authorization?.searchParams.get('prompt')).toBe('consent');
+    assert.equal(authorization.searchParams.get('scope'), 'openid corpid');
+    assert.equal(authorization.searchParams.get('corpId'), 'fictional-corp');
+    assert.equal(authorization.searchParams.get('client_id'), 'fictional-login-app');
+    assert.equal(authorization.searchParams.get('response_type'), 'code');
+    assert.deepEqual(errors, []);
+  });
+}
