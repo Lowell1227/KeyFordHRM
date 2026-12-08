@@ -1,5 +1,11 @@
 # HRM 项目建设记忆
 
+### 2026-12-08 钉钉个人授权403与网页登录确认参数修补已上线
+
+- 余焱玲15:25:29真人重试取得新鲜错误：profile阶段403、Forbidden.AccessDenied.AccessTokenPermissionDenied，尚未进入HRM身份匹配。原HRM应用Contact.User.Read已授权且allVisible=true/未隐藏，不盲加权限或改员工绑定。官方OAuth文档明确prompt必传consent；旧网页登录遗漏，旧测试还要求省略，现只补该参数，scope/企业限定/回调和后台准入不变。见[同一故障任务卡及发布回执](superpowers/plans/2026-12-08-dingtalk-login-failure.md)。
+- 功能8eaa8c5c已推送main，15:36:15仅Web上线；API保持990784f1/0.9.3，110完成0未完成，无迁移、账号/权限/密码/绑定或平台配置变更。先RED(null)后契约1项、实际SFC电脑/手机2项、Web类型与固定Linux正式构建通过；相关API资格策略未变，复用原严格证据。
+- 公网健康/静态资源摘要和正式登录页两尺寸出站请求核对通过，0业务写/页面错/横溢；请求在平台边界截断，不能当本人扫码验收。已请余焱玲关闭旧扫码页刷新重试，**真实403是否解除、本人进入系统仍待确认**。保留旧Web回退镜像及15:13可读备份，其他容器/原配置不变；受限证据D:/HRM-private-audits/20261208-dingtalk-consent。未关联员工便利入口仍另待方式选择，不顺带扩权。
+
 ### 2026-12-08 两名人事钉钉登录失败：诊断已上线，根因待新鲜重试
 
 - 用户反馈方园319/余焱玲335约半小时前仍不能扫码登录，纠正此前仅凭配置判断可登录的结论。14:24—14:25真实/auth/dingtalk三次500，失败在OAuth token交换成功后GET /contact/users/me非成功、尚未进入HRM身份匹配；旧日志丢弃具体错误。两人active/enabled/绑定enabled，原HRM应用只读查询两人与姚瑶目录详情均成功、姓名/union匹配；同一应用Contact.User.Read已授权。姚瑶13:36曾通过身份解析，不代表他人个人OAuth授权正常，不盲加权限或改关联。见[诊断及发布记录](superpowers/plans/2026-12-08-dingtalk-login-failure.md)。
