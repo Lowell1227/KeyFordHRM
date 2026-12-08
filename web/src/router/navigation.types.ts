@@ -18,6 +18,7 @@ export interface NavigationMeta {
   order: number;
   group?: string;
   groupLabel?: string;
+  collapsedByDefault?: boolean;
   audience?: 'recruitment' | 'goal-monitor' | 'goal-changes';
   path?: string;
 }
@@ -32,6 +33,7 @@ export interface NavigationItem {
 export interface NavigationGroup {
   key: string;
   label: string;
+  collapsedByDefault?: boolean;
   items: NavigationItem[];
 }
 

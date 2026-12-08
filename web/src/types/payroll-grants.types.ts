@@ -19,4 +19,5 @@ export interface PayrollGrantEvent {
 export const payrollGrantLabels: Record<string, string> = {
   attendance_edit: '考勤核对', attendance_seal: '考勤封账', payroll_view: '工资查看', payroll_edit: '工资核算维护',
   payroll_review: '工资复核', payroll_approve: '工资审批', payroll_export: '结果导出', payroll_settle: '实发登记',
+  payroll_parameter_review: '资料审核',
 };

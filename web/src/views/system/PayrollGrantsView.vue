@@ -14,6 +14,7 @@ import { payrollError } from '@/api/payroll.api';
 import type { PayrollGrantDraft, PayrollGrantEvent, PayrollGrantOptions, PayrollGrantRow } from '@/types/payroll-grants.types';
 import { payrollGrantLabels } from '@/types/payroll-grants.types';
 import { grantDraftErrors } from './payroll-grants-form';
+import PayrollGrantDetails from './PayrollGrantDetails.vue';
 
 const auth = useAuthStore();
 const rows = ref<PayrollGrantRow[]>([]), options = ref<PayrollGrantOptions>({ users: [], subjects: [], capabilities: [] });
@@ -21,12 +22,47 @@ const loading = ref(false), busy = ref(false), error = ref(''), formError = ref(
 const optionsReady = ref(false);
 const filters = reactive({ keyword: '', subjectId: '', status: 'active' });
 const { page, pageSize, total, skip, pageSizeOptions } = usePagination();
+const roles = [
+  { key: 'handler', label: '工资经办', capability: 'payroll_edit' },
+  { key: 'reviewer', label: '工资复核', capability: 'payroll_review' },
+  { key: 'approver', label: '工资审批', capability: 'payroll_approve' },
+] as const;
+interface CompanyGrants {
+  id: string;
+  name: string;
+  grants: PayrollGrantRow[];
+  holders: Record<typeof roles[number]['key'], string[]>;
+}
+const expanded = ref<string[]>([]);
 const filtered = computed(() => rows.value.filter(row => (!filters.subjectId || row.subjectId === filters.subjectId)
   && (filters.status === 'all' || Boolean(row.revokedAt) === (filters.status === 'revoked'))
   && (!filters.keyword.trim() || `${row.user.name} ${row.user.employeeNo ?? ''} ${row.subject.name}`.toLowerCase().includes(filters.keyword.trim().toLowerCase()))));
-const visible = computed(() => filtered.value.slice(skip.value, skip.value + pageSize.value));
-watch(filtered, values => { total.value = values.length; if (skip.value >= values.length) page.value = 1; });
+const companies = computed(() => {
+  const groups = new Map<string, CompanyGrants>();
+  for (const row of filtered.value) {
+    let group = groups.get(row.subjectId);
+    if (!group) {
+      group = { id: row.subjectId, name: row.subject.name, grants: [], holders: { handler: [], reviewer: [], approver: [] } };
+      groups.set(row.subjectId, group);
+    }
+    group.grants.push(row);
+  }
+  // The company summary describes current staffing even when the detail is filtered.
+  for (const row of rows.value) {
+    const group = groups.get(row.subjectId);
+    if (!group || row.revokedAt) continue;
+    for (const role of roles) {
+      if (row.capabilities.includes(role.capability)) group.holders[role.key].push(row.user.name);
+    }
+  }
+  return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+});
+const visible = computed(() => companies.value.slice(skip.value, skip.value + pageSize.value));
+watch(companies, values => { total.value = values.length; if (skip.value >= values.length) page.value = 1; });
 watch(filters, () => { page.value = 1; });
+function toggleDetails(id: string) {
+  expanded.value = expanded.value.includes(id) ? expanded.value.filter(value => value !== id) : [...expanded.value, id];
+}
 const selected = ref<PayrollGrantRow>(), drawer = ref(false), detail = ref(false), events = ref<PayrollGrantEvent[]>([]), eventsLoading = ref(false);
 const draft = ref<PayrollGrantDraft>(emptyDraft()), fields = reactive<Record<string, string>>({});
 const retainedSubject = ref<PayrollGrantOptions['subjects'][number]>(), retainedUser = ref<PayrollGrantOptions['users'][number]>();
@@ -58,8 +94,7 @@ function unavailableReason(subjectId: string, userId: string, row?: PayrollGrant
   if (userId && !options.value.users.some(person => person.id === userId)) return '人员不在当前可授权名单，不能调整或重新授权';
   return '';
 }
-function rowBlockReason(value: unknown) {
-  const row = value as PayrollGrantRow;
+function rowBlockReason(row: PayrollGrantRow) {
   return unavailableReason(row.subjectId, row.userId, row);
 }
 const draftBlockReason = computed(() => unavailableReason(draft.value.subjectId, draft.value.userId,
@@ -68,6 +103,7 @@ function invalidateHistory() { historySequence++; eventsLoading.value = false; e
 watch([() => auth.token, () => auth.user?.id], () => {
   listSequence++; invalidateHistory(); loading.value = false; optionsReady.value = false;
   rows.value = []; options.value = { users: [], subjects: [], capabilities: [] };
+  expanded.value = [];
   drawer.value = false; selected.value = undefined; retainedUser.value = undefined; retainedSubject.value = undefined; revokeTarget.value = undefined;
 }, { flush: 'sync' });
 onBeforeUnmount(() => { mounted = false; listSequence++; invalidateHistory(); });
@@ -144,30 +180,65 @@ async function revoke() {
 </script>
 
 <template>
-  <BusinessListPage variant="record" :loading="loading">
+  <BusinessListPage variant="record" :loading="loading" scrollable>
     <template #primary-action><el-button type="primary" :icon="Plus" :disabled="loading || busy || !optionsReady" @click="edit()">新增授权</el-button></template>
     <template #filters>
       <el-form class="grant-filters" :inline="true" @submit.prevent>
-        <el-form-item label="人员"><el-input v-model="filters.keyword" clearable placeholder="姓名 / 工号 / 公司" /></el-form-item>
+        <el-form-item label="搜索"><el-input v-model="filters.keyword" clearable placeholder="姓名 / 工号 / 公司" /></el-form-item>
         <el-form-item label="公司主体"><el-select v-model="filters.subjectId" clearable filterable placeholder="全部公司"><el-option v-for="subject in options.subjects" :key="subject.id" :value="subject.id" :label="subject.name" /></el-select></el-form-item>
-        <el-form-item label="状态"><el-select v-model="filters.status" aria-label="授权状态"><el-option label="有效" value="active" /><el-option label="已撤销" value="revoked" /><el-option label="全部" value="all" /></el-select></el-form-item>
+        <el-form-item label="状态"><el-select v-model="filters.status" class="grant-status-filter" aria-label="授权状态"><el-option label="有效" value="active" /><el-option label="已撤销" value="revoked" /><el-option label="全部" value="all" /></el-select></el-form-item>
         <el-form-item><el-button :icon="Refresh" :loading="loading" :disabled="busy" @click="load">刷新</el-button></el-form-item>
       </el-form>
     </template>
     <template #feedback><el-alert v-if="error" :title="error" type="error" :closable="false" /></template>
     <template #desktop-list>
-      <el-table :data="visible" height="100%" empty-text="暂无授权记录">
-        <el-table-column label="人员" min-width="150"><template #default="{ row }"><strong>{{ row.user.name }}</strong><span class="grant-secondary">{{ row.user.employeeNo || '工号待维护' }}</span><span v-if="rowBlockReason(row)" class="grant-unavailable">{{ rowBlockReason(row) }}</span></template></el-table-column>
-        <el-table-column label="公司主体" min-width="170"><template #default="{ row }">{{ row.subject.name }}</template></el-table-column>
-        <el-table-column label="操作权限" min-width="250"><template #default="{ row }">{{ capabilityText(row.capabilities) }}</template></el-table-column>
-        <el-table-column label="状态" width="90"><template #default="{ row }"><el-tag :type="row.revokedAt ? 'info' : 'success'" size="small">{{ row.revokedAt ? '已撤销' : '有效' }}</el-tag></template></el-table-column>
-        <el-table-column label="更新时间" min-width="145"><template #default="{ row }">{{ time(row.updatedAt) }}</template></el-table-column>
-        <el-table-column label="操作" width="210" fixed="right"><template #default="{ row }"><el-button link type="primary" :disabled="busy" @click="history(row as PayrollGrantRow)">记录</el-button><el-button v-if="row.userId !== auth.user?.id" link type="primary" :disabled="busy || loading || !!rowBlockReason(row)" @click="edit(row as PayrollGrantRow)">{{ row.revokedAt ? '重新授权' : '调整' }}</el-button><el-button v-if="!row.revokedAt" link type="danger" :disabled="busy" @click="askRevoke(row as PayrollGrantRow)">撤销</el-button></template></el-table-column>
-      </el-table>
+      <el-empty v-if="!visible.length && !loading && !error" description="暂无匹配的授权记录" />
+      <table v-if="visible.length" class="grant-company-table" aria-label="发薪公司授权汇总">
+        <thead><tr>
+          <th scope="col">发薪公司</th>
+          <th v-for="role in roles" :key="role.key" scope="col">{{ role.label }}</th>
+          <th scope="col">授权详情</th>
+        </tr></thead>
+        <tbody v-for="group in visible" :key="group.id">
+          <tr data-testid="payroll-company">
+            <th scope="row">{{ group.name }}</th>
+            <td v-for="role in roles" :key="role.key" :data-testid="`company-${role.key}`">
+              <span v-if="group.holders[role.key].length">{{ group.holders[role.key].join('、') }}</span>
+              <span v-else class="grant-muted">未授权</span>
+            </td>
+            <td><el-button link type="primary" :aria-expanded="expanded.includes(group.id)" @click="toggleDetails(group.id)">
+              {{ expanded.includes(group.id) ? '收起详情' : '展开详情' }}
+            </el-button></td>
+          </tr>
+          <tr v-if="expanded.includes(group.id)">
+            <td :colspan="roles.length + 2" class="grant-company-detail">
+              <PayrollGrantDetails
+                :rows="group.grants" :busy="busy" :loading="loading" :current-user-id="auth.user?.id"
+                :block-reason="rowBlockReason" :capability-text="capabilityText" :format-time="time"
+                @history="history" @edit="edit" @revoke="askRevoke"
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </template>
     <template #mobile-list>
-      <el-empty v-if="!visible.length && !loading" description="暂无授权记录" />
-      <MobileResultCard v-for="row in visible" :key="row.id"><template #title>{{ row.user.name }} · {{ row.user.employeeNo || '工号待维护' }}</template><template #status>{{ row.revokedAt ? '已撤销' : '有效' }}</template><div>{{ row.subject.name }}</div><div>{{ capabilityText(row.capabilities) }}</div><div class="grant-secondary">{{ time(row.updatedAt) }}</div><p v-if="rowBlockReason(row)" class="grant-unavailable">{{ rowBlockReason(row) }}</p><template #actions><el-button link type="primary" :disabled="busy" @click="history(row)">记录</el-button><el-button v-if="row.userId !== auth.user?.id" link type="primary" :disabled="busy || loading || !!rowBlockReason(row)" @click="edit(row)">{{ row.revokedAt ? '重新授权' : '调整' }}</el-button><el-button v-if="!row.revokedAt" link type="danger" :disabled="busy" @click="askRevoke(row)">撤销</el-button></template></MobileResultCard>
+      <el-empty v-if="!visible.length && !loading && !error" description="暂无匹配的授权记录" />
+      <MobileResultCard v-for="group in visible" :key="group.id" data-testid="payroll-company">
+        <template #title>{{ group.name }}</template>
+        <div v-for="role in roles" :key="role.key" class="mobile-result-field">
+          <span class="mobile-result-field__label">{{ role.label }}</span>
+          <span class="mobile-result-field__value" :data-testid="`company-${role.key}`">{{ group.holders[role.key].join('、') || '未授权' }}</span>
+        </div>
+        <el-button class="grant-mobile-toggle" link type="primary" :aria-expanded="expanded.includes(group.id)" @click="toggleDetails(group.id)">
+          {{ expanded.includes(group.id) ? '收起详情' : '展开详情' }}
+        </el-button>
+        <PayrollGrantDetails
+          v-if="expanded.includes(group.id)" :rows="group.grants" :busy="busy" :loading="loading" :current-user-id="auth.user?.id"
+          :block-reason="rowBlockReason" :capability-text="capabilityText" :format-time="time"
+          @history="history" @edit="edit" @revoke="askRevoke"
+        />
+      </MobileResultCard>
     </template>
     <template #pagination><ListPagination v-model:current-page="page" v-model:page-size="pageSize" :total="total" :page-sizes="pageSizeOptions" :disabled="busy" /></template>
     <template #detail>
@@ -199,7 +270,15 @@ async function revoke() {
 <style scoped>
 .grant-filters { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .grant-filters :deep(.el-select) { width: 210px; }
-.grant-secondary { display: block; margin-top: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
+.grant-filters :deep(.grant-status-filter) { min-width: 100px; }
+.grant-company-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 14px; }
+.grant-company-table th, .grant-company-table td { padding: 12px 14px; text-align: left; border-bottom: 1px solid var(--el-border-color-lighter); overflow-wrap: anywhere; }
+.grant-company-table thead th { color: var(--el-text-color-regular); background: var(--el-fill-color-light); }
+.grant-company-table thead th:first-child { width: 30%; }
+.grant-company-table thead th:last-child { width: 108px; }
+.grant-company-table .grant-company-detail { padding: 4px 18px; background: var(--el-fill-color-lighter); }
+.grant-muted { color: var(--el-text-color-secondary); }
+.grant-mobile-toggle { min-height: 44px; justify-self: start; }
 .grant-unavailable { display: block; margin: 6px 0; color: var(--el-color-warning-dark-2); font-size: 12px; line-height: 1.6; overflow-wrap: anywhere; }
 .grant-capabilities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; }
 .grant-capabilities :deep(.el-checkbox) { margin-right: 0; height: auto; min-height: 32px; white-space: normal; }

@@ -1,4 +1,10 @@
 import type { RouteRecordRaw } from 'vue-router';
+import type { PayrollCapability } from '@/types/payroll.types';
+
+const payrollCapabilities: PayrollCapability[] = [
+  'attendance_edit', 'attendance_seal', 'payroll_view', 'payroll_edit', 'payroll_review',
+  'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review',
+];
 
 export const routes: RouteRecordRaw[] = [
   {
@@ -326,7 +332,7 @@ export const routes: RouteRecordRaw[] = [
     path: '/payroll/monthly',
     name: 'PayrollMonthly',
     component: () => import('@/views/compensation/payroll/PayrollMonthlyView.vue'),
-    meta: { requiresAuth: true, title: '月度算薪', payrollOnly: true, payrollCapabilities: ['attendance_edit', 'attendance_seal', 'payroll_view', 'payroll_edit', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '月度算薪', order: 0 } },
+    meta: { requiresAuth: true, title: '月度算薪', payrollOnly: true, payrollCapabilities, navigation: { module: 'compensation', label: '月度算薪', order: 0 } },
   },
   {
     path: '/payroll/attendance',
@@ -338,19 +344,19 @@ export const routes: RouteRecordRaw[] = [
     path: '/payroll/standards',
     name: 'PayrollStandards',
     component: () => import('@/views/compensation/payroll/PayrollStandardsView.vue'),
-    meta: { requiresAuth: true, title: '工资资料', payrollOnly: true, payrollCapabilities: ['payroll_edit'], navigation: { module: 'compensation', label: '工资资料', order: 10 } },
+    meta: { requiresAuth: true, title: '工资资料', payrollOnly: true, payrollCapabilities: ['payroll_edit'], navigation: { module: 'compensation', label: '工资资料', order: 80, group: 'compensation:materials', groupLabel: '资料与审核', collapsedByDefault: true } },
   },
   {
       path: '/payroll/deductions',
       name: 'PayrollDeductions',
       component: () => import('@/views/compensation/payroll/PayrollDeductionProfilesView.vue'),
-      meta: {requiresAuth:true,title:'扣缴资料',payrollOnly:true,payrollCapabilities:['payroll_edit'],navigation:{module:'compensation',label:'扣缴资料',order:20}},
+      meta: {requiresAuth:true,title:'扣缴资料',payrollOnly:true,payrollCapabilities:['payroll_edit'],navigation:{module: 'compensation', label: '扣缴资料', order: 90, group: 'compensation:materials', groupLabel: '资料与审核', collapsedByDefault: true}},
     },
     {
     path: '/payroll/parameter-reviews',
     name: 'PayrollParameterReviews',
     component: () => import('@/views/compensation/payroll/PayrollParameterReviewsView.vue'),
-    meta: { requiresAuth: true, title: '资料审核', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '资料审核', order: 30 } },
+    meta: { requiresAuth: true, title: '资料审核', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '资料审核', order: 100, group: 'compensation:materials', groupLabel: '资料与审核', collapsedByDefault: true } },
   },
   {
     path: '/payroll/batches',
@@ -377,14 +383,20 @@ export const routes: RouteRecordRaw[] = [
     meta: { requiresAuth: true, title: '结果与补差', payrollOnly: true, payrollCapabilities: ['payroll_view', 'payroll_export', 'payroll_settle'], navigation: { module: 'compensation', label: '结果与补差', order: 70 } },
   },
   {
+    path: '/payroll/my-access',
+    name: 'MyPayrollAccess',
+    component: () => import('@/views/compensation/payroll/MyPayrollAccessView.vue'),
+    meta: { requiresAuth: true, title: '我的薪酬权限', payrollOnly: true, payrollCapabilities, navigation: { module: 'compensation', label: '我的薪酬权限', order: 110 } },
+  },
+  {
     path: '/compensation',
     name: 'CompensationOverview',
     component: () => import('@/views/compensation/CompensationOverviewView.vue'),
     meta: {
       requiresAuth: true,
-      title: '薪酬规划',
+      title: '薪酬概览',
       roles: ['system_admin'],
-      navigation: { module: 'compensation', label: '薪酬规划', order: 10 },
+      navigation: { module: 'compensation', label: '薪酬概览', order: 10 },
     },
   },
   {

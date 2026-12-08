@@ -84,12 +84,12 @@ function collapseKey(group: NavigationGroup): string {
 }
 
 function isCollapsed(group: NavigationGroup): boolean {
-  return Boolean(collapsedGroups.value[collapseKey(group)]);
+  return collapsedGroups.value[collapseKey(group)] ?? group.collapsedByDefault ?? false;
 }
 
 function toggleGroup(group: NavigationGroup) {
   const key = collapseKey(group);
-  collapsedGroups.value = { ...collapsedGroups.value, [key]: !collapsedGroups.value[key] };
+  collapsedGroups.value = { ...collapsedGroups.value, [key]: !isCollapsed(group) };
   saveCollapsedGroups(collapsedGroups.value);
 }
 
@@ -103,6 +103,13 @@ function isMenuActive(path: string): boolean {
   if (target.path === '/tasks') return (target.query.goalView === 'monitor') === (route.query.goalView === 'monitor');
   return true;
 }
+
+watch([activeModule, activeNavigationRoute], ([module]) => {
+  const group = module?.groups.find(({ collapsedByDefault, items }) =>
+    collapsedByDefault && items.some((item) => isMenuActive(item.path)),
+  );
+  if (group && isCollapsed(group)) toggleGroup(group);
+}, { immediate: true });
 </script>
 
 <template>
@@ -139,7 +146,8 @@ function isMenuActive(path: string): boolean {
       </div>
 
       <div class="menu-scroll">
-        <section v-for="group in activeModule.groups" :key="group.key" class="menu-group">
+        <section v-for="group in activeModule.groups" :key="group.key" class="menu-group"
+          :class="{ 'menu-group--collapsible-on-mobile': group.collapsedByDefault }">
           <button
             v-if="group.label"
             class="menu-group__title"
@@ -394,7 +402,10 @@ function isMenuActive(path: string): boolean {
   .menu-scroll::-webkit-scrollbar { display: none; }
   .menu-group { min-width: max-content; margin: 0; }
   .menu-group__title { display: none; }
-  .menu-group__items { display: flex !important; gap: 4px; padding: 0; }
+  .menu-group__items { display: flex; gap: 4px; padding: 0; }
+  .menu-group:not(.menu-group--collapsible-on-mobile) .menu-group__items { display: flex !important; }
+  .menu-group--collapsible-on-mobile { display: flex; align-items: center; gap: 4px; }
+  .menu-group--collapsible-on-mobile .menu-group__title { display: flex; width: auto; min-height: 32px; }
   .menu-link { width: auto; min-height: 32px; margin: 0; white-space: nowrap; }
 }
 </style>
