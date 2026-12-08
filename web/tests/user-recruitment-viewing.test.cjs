@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const ts = require('typescript');
 const { parse } = require('@vue/compiler-sfc');
-const { ref } = require('vue');
+const { ref, computed } = require('vue');
+const permissionsSource = ts.transpileModule(fs.readFileSync(path.resolve(__dirname, '../src/utils/business-permissions.ts'), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+const permissions = { exports: {} }; new Function('exports', permissionsSource)(permissions.exports);
 
 const filename = path.resolve(__dirname, '../src/views/admin/UserManageView.vue');
 const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
@@ -20,6 +22,9 @@ function fixture(overrides = {}) {
     originalSysRole: 'employee', hrCapabilities: [], originalHrCapabilities: [], ...overrides });
   const context = {
     personSettingsDialog: state, isSystemAdmin: ref(true), selectedManagerRelationChanged: ref(false),
+    auth: { user: { loginMode: 'formal' } }, accountSaving: ref(false), personSettingsError: ref(''),
+    maintainedHrCapabilities: permissions.exports.maintainedHrCapabilities,
+    personPermissionsDirty: computed(() => state.value.sysRole !== state.value.originalSysRole || JSON.stringify(permissions.exports.maintainedHrCapabilities(state.value.sysRole, state.value.hrCapabilities)) !== JSON.stringify([...state.value.originalHrCapabilities].sort())),
     usersApi: { updateSettings: async (...args) => { writes.push(args); } },
     ElMessage: { warning() {}, success() {}, info() {} }, loadUsers: async () => {}, loadOrgMembers: async () => {},
   };

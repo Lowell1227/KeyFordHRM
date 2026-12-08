@@ -239,9 +239,9 @@ test('account action reports busy until the submitted write finishes', async t =
   }, (...args) => emitted.push(args));
   await state.load(); state.action.value = 'paused'; state.reason.value = '虚构暂停原因';
   const saving = state.confirmAction();
-  assert.deepEqual(emitted, [['busy', true]]);
+  assert.deepEqual(emitted.filter(event => event[0] !== 'dirty'), [['busy', true]]);
   finish(); await saving;
-  assert.deepEqual(emitted, [['busy', true], ['changed'], ['busy', false]]);
+  assert.deepEqual(emitted.filter(event => event[0] !== 'dirty'), [['busy', true], ['changed'], ['busy', false]]);
 });
 
 test('test session cannot use the old export shortcut to establish credentials', async t => {

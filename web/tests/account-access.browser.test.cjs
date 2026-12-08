@@ -28,7 +28,8 @@ async function pageFor(t, options = {}) {
     payrollAccess: { enabled: false, subjects: [] }, ...options.user };
   const employee = { id: 'fictional-person', name: '虚构员工', employeeNo: 'FICTIONAL-2', status: 'active',
     deptName: '虚构部门', position: '虚构岗位', employmentType: 'full_time', sysRole: 'employee', isAssessorOnly: false,
-    canViewAll: false, accountAccessState: 'pending' };
+    canViewAll: false, accountAccessState: 'pending', hrCapabilities: [], ...options.employee };
+  const supervisor = { ...employee, id: 'fictional-supervisor', employeeNo: 'MGR-F', name: '虚构主管' };
   const account = { state: 'pending', version: 3, personalPasswordConfigured: true, bindingState: 'enabled', events: [
     { id: 'fictional-initialization', action: 'initialize_employee_account_delivery', operatorName: '虚构管理员',
       createdAt: '2026-12-07T01:00:00Z', reason: '虚构初始开通范围核对', fromState: 'enabled', toState: 'pending' },
@@ -50,6 +51,11 @@ async function pageFor(t, options = {}) {
       ...(url.searchParams.get('archived') === 'true' ? { status: 'resigned', archivedAt: '2026-12-01' } : {}),
       ...(url.searchParams.get('cancelledOnboarding') === 'true' ? { status: 'pending_entry', cancelledOnboardingId: archiveRequest.id } : {}),
     }], total: 1, page: 1, pageSize: 20 };
+    if (p === '/users' && url.searchParams.get('pageSize') === '50') data = { items: [employee, supervisor], total: 2, page: 1, pageSize: 50 };
+    if (p === '/users/fictional-supervisor') data = supervisor;
+    if (p === '/users/fictional-person' && request.method() === 'GET') data = employee;
+    if (p === '/users/fictional-person/settings') { Object.assign(employee, request.postDataJSON()); data = employee; }
+    if (p === '/employee-archives/fictional-person/performance-manager-review') { employee.directManagerId = request.postDataJSON().managerId; data = archiveRequest; }
     if (p === '/employee-archives/applications/list') data = { items: [archiveRequest], total: 1, page: 1, pageSize: 100 };
     if (p === `/employee-archives/applications/${archiveRequest.id}`) data = archiveRequest;
     if (p === '/employee-account-sources') data = { page: Number(url.searchParams.get('page')), pageSize: 20, total: 41,
@@ -260,6 +266,33 @@ test('test-as-admin sees persistent source banner and cannot submit credentials'
   assert.deepEqual(errors, []);
 });
 
+test('performance save leaves permission draft untouched; failed permission save preserves input for retry', async t => {
+  const { page, calls } = await pageFor(t, { user: { sysRole: 'system_admin' } });
+  await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+  const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
+  await dialog.getByRole('tab', { name: '系统权限', exact: true }).click();
+  await dialog.locator('label.el-checkbox').filter({ hasText: '招聘查看' }).click();
+  await dialog.getByRole('tab', { name: '绩效关系', exact: true }).click();
+  await dialog.getByRole('combobox').click();
+  await page.getByRole('option', { name: /虚构主管/ }).click();
+  await expect(dialog.getByText('未保存：系统权限、绩效关系', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: '保存绩效关系', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '保存绩效关系', exact: true })).toBeDisabled();
+  assert.equal(calls.filter(c => c.method === 'POST' && c.path.endsWith('/performance-manager-review')).length, 1);
+  assert.equal(calls.filter(c => c.method === 'PATCH').length, 0);
+  await expect(dialog.getByText('未保存：系统权限', { exact: true })).toBeVisible();
+  await dialog.getByRole('tab', { name: '系统权限', exact: true }).click();
+  await page.route('**/users/fictional-person/settings', route => route.fulfill({ status: 409, json: { code: 409, message: '虚构资料已更新，请核对后重试' } }));
+  await dialog.getByRole('button', { name: '保存权限', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toContainText('系统权限未保存');
+  await expect(dialog.getByRole('checkbox', { name: '招聘查看', exact: true })).toBeChecked();
+  await expect(dialog.getByText('未保存：系统权限', { exact: true })).toBeVisible();
+  await page.unroute('**/users/fictional-person/settings');
+  await dialog.getByRole('button', { name: '保存权限', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: '保存权限', exact: true })).toBeDisabled();
+});
+
 test('formal password session requires current password and saves rotated session', async t => {
   const { page, calls, errors } = await pageFor(t, { path: 'change-password' });
   const fields = page.getByRole('textbox');
@@ -294,4 +327,68 @@ test('pending account write keeps personnel dialog open through Escape and disab
   release();
   await expect(dialog.getByRole('button', { name: '暂停正式登录', exact: true })).toBeVisible();
   await expect(dialog.getByRole('button', { name: '关闭', exact: true })).toBeEnabled();
+});
+
+for (const width of [1440, 1024, 390]) {
+  test(`person settings ${width}: focused tabs, independent saves and unsaved close protection`, async t => {
+    const { page, calls, errors } = await pageFor(t, { viewport: { width, height: 844 }, user: { sysRole: 'system_admin' } });
+    await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+    const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
+    await expect(dialog.getByRole('tab', { name: '员工账号', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog.locator('.person-settings__summary')).toContainText('FICTIONAL-2');
+    await expect(dialog.getByRole('button', { name: '保存权限', exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: /操作记录/ })).toBeVisible();
+    await expect(dialog.getByRole('columnheader', { name: '操作人', exact: true })).toHaveCount(0);
+    await dialog.getByRole('tab', { name: '系统权限', exact: true }).click();
+    await expect(dialog.getByRole('tab', { name: '系统权限', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await dialog.locator('label.el-checkbox').filter({ hasText: '招聘查看' }).click();
+    await expect(dialog.getByText('未保存：系统权限', { exact: true })).toBeVisible();
+    await dialog.getByRole('tab', { name: '绩效关系', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: '保存绩效关系', exact: true })).toBeDisabled();
+    await page.waitForTimeout(350); // Let the tab indicator finish its CSS transition before visual evidence.
+    await page.screenshot({ path: path.join(os.tmpdir(), `hrm-person-performance-${width}.png`), fullPage: true });
+    await dialog.getByRole('tab', { name: '系统权限', exact: true }).click();
+    await expect(dialog.getByRole('checkbox', { name: '招聘查看', exact: true })).toBeChecked();
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+    const warning = page.getByRole('dialog', { name: '有未保存的修改', exact: true });
+    await expect(warning).toBeVisible();
+    await warning.getByRole('button', { name: '继续编辑', exact: true }).click();
+    await dialog.getByRole('button', { name: '保存权限', exact: true }).click();
+    await expect(dialog.getByRole('button', { name: '保存权限', exact: true })).toBeDisabled();
+    assert.equal(calls.filter(c => c.method === 'PATCH' && c.path.endsWith('/settings')).length, 1);
+    assert.equal(calls.filter(c => c.method !== 'GET' && c.path.includes('performance-manager')).length, 0);
+    await expect(dialog).toBeVisible();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+    await page.screenshot({ path: path.join(os.tmpdir(), `hrm-person-settings-${width}.png`), fullPage: true });
+    assert.deepEqual(errors, []);
+  });
+}
+
+test('unbound DingTalk prevents misleading activation and gives the existing binding path', async t => {
+  const { page, account, calls } = await pageFor(t);
+  account.bindingState = 'unbound';
+  await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+  const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
+  await expect(dialog.getByRole('button', { name: '开通正式登录', exact: true })).toBeDisabled();
+  await expect(dialog.getByText(/请联系系统管理员核验并关联.*钉钉/)).toBeVisible();
+  assert.equal(calls.filter(c => c.method === 'PATCH').length, 0);
+});
+
+test('HR capability groups remain readable on a short phone; footer stays available while content scrolls', async t => {
+  const { page } = await pageFor(t, { viewport: { width: 390, height: 667 }, user: { sysRole: 'system_admin' }, employee: { sysRole: 'hr_user', name: '虚构员工' } });
+  await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+  await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+  const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
+  await dialog.getByRole('tab', { name: '系统权限', exact: true }).click();
+  await expect(dialog.getByRole('heading', { name: '档案与组织', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: '招聘', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('heading', { name: '绩效', exact: true })).toBeVisible();
+  const bounds = await dialog.getByRole('button', { name: '保存权限', exact: true }).boundingBox();
+  assert.ok(bounds.y + bounds.height <= 667);
+  assert.ok(await dialog.locator('.el-dialog__body').evaluate(el => el.scrollHeight > el.clientHeight));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+  await page.waitForTimeout(350);
+  await page.screenshot({ path: path.join(os.tmpdir(), 'hrm-person-hr-short-phone.png'), fullPage: true });
 });

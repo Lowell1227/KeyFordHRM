@@ -201,6 +201,12 @@ const hrCapabilityOptions: { label: string; value: HrCapability }[] = [
   { label: '人才录用确认', value: 'talent_hiring_confirm' },
 ];
 
+const personCapabilityGroups = [
+  { label: '档案与组织', options: hrCapabilityOptions.filter(item => ['employee_archive_edit', 'employee_archive_review', 'organization_edit', 'confirmation_manage'].includes(item.value)) },
+  { label: '招聘', options: hrCapabilityOptions.filter(item => item.value.startsWith('recruitment_') || item.value === 'talent_hiring_confirm') },
+  { label: '绩效', options: hrCapabilityOptions.filter(item => !['employee_archive_edit', 'employee_archive_review', 'organization_edit', 'confirmation_manage', 'talent_hiring_confirm'].includes(item.value) && !item.value.startsWith('recruitment_')) },
+];
+
 function directoryStatus(person: { status: UserStatus; cancelledOnboardingId?: string }) {
   return person.cancelledOnboardingId ? '入职已取消' : statusLabels[person.status];
 }
@@ -1007,7 +1013,7 @@ async function beforeCloseEmployeeArchive(done: () => void) {
 }
 
 async function preparePersonnelLeave() {
-  if (accountSaving.value || personSettingsDialog.value.saving) return false;
+  if (!await preparePersonSettingsLeave()) return false;
   if (applicationSaving.value) return false;
   if (employeeArchiveDrawer.value.visible && !await prepareArchiveLeave()) return false;
   if (employeeCreateDrawerVisible.value && !await employeeCreateRef.value?.prepareToLeave()) return false;
@@ -1885,6 +1891,7 @@ const personSettingsDialog = ref({
   visible: false,
   userId: '',
   userName: '',
+  employeeNo: '',
   accountAccessState: null as AccountAccessState | null,
   deptName: '',
   position: '',
@@ -1960,11 +1967,16 @@ function toggleOrgMemberSelection(item: ManagedUser, checked: boolean) {
     : selectedOrgMembers.value.filter((row) => row.id !== item.id);
 }
 
-function openPersonSettingsDialog(row: ManagedUser) {
+async function openPersonSettingsDialog(row: ManagedUser) {
+  if (personSettingsDialog.value.visible && !await preparePersonSettingsLeave()) return;
+  personSettingsError.value = '';
+  accountFormDirty.value = false;
+  personSettingsTab.value = canManageEmployeeAccounts.value ? 'account' : isSystemAdmin.value ? 'permissions' : 'performance';
   personSettingsDialog.value = {
     visible: true,
     userId: row.id,
     userName: row.name,
+    employeeNo: row.employeeNo || '未分配工号',
     accountAccessState: row.accountAccessState ?? null,
     deptName: row.deptName || '未分配部门',
     position: row.position || '未设置岗位',
@@ -2008,57 +2020,75 @@ const selectedManagerRelationChanged = computed(() =>
   personSettingsDialog.value.directManagerId !== personSettingsDialog.value.originalDirectManagerId,
 );
 
+const personSettingsTab = ref('account');
+const personSettingsError = ref('');
+const accountFormDirty = ref(false);
+const personPermissionsDirty = computed(() => isSystemAdmin.value && (
+  personSettingsDialog.value.sysRole !== personSettingsDialog.value.originalSysRole
+  || JSON.stringify(maintainedHrCapabilities(personSettingsDialog.value.sysRole, personSettingsDialog.value.hrCapabilities))
+    !== JSON.stringify([...personSettingsDialog.value.originalHrCapabilities].sort())
+));
+const personSettingsDirtyLabels = computed(() => [
+  ...(personPermissionsDirty.value ? ['系统权限'] : []),
+  ...(selectedManagerRelationChanged.value ? ['绩效关系'] : []),
+  ...(accountFormDirty.value ? ['账号操作'] : []),
+]);
+
+async function preparePersonSettingsLeave(): Promise<boolean> {
+  if (accountSaving.value || personSettingsDialog.value.saving) return false;
+  if (!personSettingsDialog.value.visible || !personSettingsDirtyLabels.value.length) return true;
+  try {
+    await ElMessageBox.confirm(`尚有未保存内容：${personSettingsDirtyLabels.value.join('、')}。离开将放弃这些修改。`, '有未保存的修改', {
+      confirmButtonText: '放弃未保存修改', cancelButtonText: '继续编辑', type: 'warning',
+    });
+    return true;
+  } catch { return false; }
+}
+async function closePersonSettings(done?: () => void) {
+  if (!await preparePersonSettingsLeave()) return;
+  personSettingsDialog.value.visible = false;
+  done?.();
+}
+function beforePersonSettingsUnload(event: BeforeUnloadEvent) {
+  if (!personSettingsDialog.value.visible || (!personSettingsDirtyLabels.value.length && !accountSaving.value && !personSettingsDialog.value.saving)) return;
+  event.preventDefault(); event.returnValue = '';
+}
+onMounted(() => window.addEventListener('beforeunload', beforePersonSettingsUnload));
+onBeforeUnmount(() => window.removeEventListener('beforeunload', beforePersonSettingsUnload));
+
 async function confirmPersonSettings() {
-  if (auth.user?.loginMode !== 'formal') return;
-  if (!personSettingsDialog.value.userId) return;
-  if (selectedManagerRelationChanged.value && !personSettingsDialog.value.directManagerId && !personSettingsDialog.value.isTopLevelLeader) {
-    ElMessage.warning('请选择绩效直属上级');
-    return;
+  if (auth.user?.loginMode !== 'formal' || !isSystemAdmin.value || personSettingsDialog.value.saving || accountSaving.value) return;
+  if (!personSettingsDialog.value.userId || !personPermissionsDirty.value) return;
+  personSettingsDialog.value.saving = true;
+  personSettingsError.value = '';
+  try {
+    const nextHrCapabilities = maintainedHrCapabilities(personSettingsDialog.value.sysRole, personSettingsDialog.value.hrCapabilities);
+    await usersApi.updateSettings(personSettingsDialog.value.userId, { sysRole: personSettingsDialog.value.sysRole, hrCapabilities: nextHrCapabilities });
+    personSettingsDialog.value.originalSysRole = personSettingsDialog.value.sysRole;
+    personSettingsDialog.value.hrCapabilities = [...nextHrCapabilities];
+    personSettingsDialog.value.originalHrCapabilities = [...nextHrCapabilities];
+    ElMessage.success('系统权限已保存');
+    await Promise.allSettled([loadUsers(), loadOrgMembers()]);
+  } catch {
+    personSettingsError.value = '系统权限未保存，请核对错误提示后重试。本次输入已保留。';
+  } finally { personSettingsDialog.value.saving = false; }
+}
+async function savePersonPerformance() {
+  if (auth.user?.loginMode !== 'formal' || accountManagementOnly.value || personSettingsDialog.value.saving || accountSaving.value) return;
+  if (!personSettingsDialog.value.userId || !selectedManagerRelationChanged.value) return;
+  if (!personSettingsDialog.value.directManagerId && !personSettingsDialog.value.isTopLevelLeader) {
+    personSettingsError.value = '请选择绩效直属上级'; return;
   }
   personSettingsDialog.value.saving = true;
+  personSettingsError.value = '';
   try {
-    const performanceRelationChanged =
-      personSettingsDialog.value.directManagerId !== personSettingsDialog.value.originalDirectManagerId;
-    const systemRoleChanged =
-      isSystemAdmin.value && personSettingsDialog.value.sysRole !== personSettingsDialog.value.originalSysRole;
-    const nextHrCapabilities = maintainedHrCapabilities(personSettingsDialog.value.sysRole, personSettingsDialog.value.hrCapabilities);
-    const hrCapabilitiesChanged = isSystemAdmin.value
-      && JSON.stringify(nextHrCapabilities) !== JSON.stringify([...personSettingsDialog.value.originalHrCapabilities].sort());
-    const actions: Promise<unknown>[] = [];
-    if (performanceRelationChanged) {
-      actions.push(employeeArchivesApi.proposePerformanceManager(
-        personSettingsDialog.value.userId,
-        personSettingsDialog.value.directManagerId ?? null,
-      ));
-    }
-    if (systemRoleChanged || hrCapabilitiesChanged) {
-      actions.push(usersApi.updateSettings(personSettingsDialog.value.userId, {
-        sysRole: personSettingsDialog.value.sysRole,
-        hrCapabilities: nextHrCapabilities,
-      }));
-    }
-    if (actions.length === 0) {
-      ElMessage.info('没有需要提交的变更');
-      return;
-    }
-    await Promise.all(actions);
-    if (performanceRelationChanged && (systemRoleChanged || hrCapabilitiesChanged)) {
-      ElMessage.success('系统权限和绩效直属上级已更新');
-    } else if (performanceRelationChanged) {
-      ElMessage.success('绩效直属上级已更新');
-    } else {
-      ElMessage.success('系统权限已更新');
-    }
-    personSettingsDialog.value.visible = false;
-    if (performanceRelationChanged) {
-      activeView.value = 'users';
-    }
-    await Promise.all([loadUsers(), loadOrgMembers()]);
+    await employeeArchivesApi.proposePerformanceManager(personSettingsDialog.value.userId, personSettingsDialog.value.directManagerId ?? null);
+    personSettingsDialog.value.originalDirectManagerId = personSettingsDialog.value.directManagerId;
+    ElMessage.success('绩效关系已保存');
+    await Promise.allSettled([loadUsers(), loadOrgMembers()]);
   } catch {
-    // 由 HTTP 拦截器展示错误
-  } finally {
-    personSettingsDialog.value.saving = false;
-  }
+    personSettingsError.value = '绩效关系未保存，请核对错误提示后重试。本次输入已保留。';
+  } finally { personSettingsDialog.value.saving = false; }
 }
 
 const leaderDialog = ref({
@@ -3199,49 +3229,27 @@ onBeforeUnmount(() => {
     </div>
 
     <EmployeeAccountSourcesDrawer v-if="canManageEmployeeAccounts" v-model="accountSourcesVisible" />
-    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" width="min(680px, calc(100vw - 24px))" :close-on-click-modal="false" :close-on-press-escape="!accountSaving && !personSettingsDialog.saving" :show-close="!accountSaving && !personSettingsDialog.saving" destroy-on-close>
+    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" class="person-settings-dialog" width="min(720px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" :before-close="closePersonSettings" :close-on-press-escape="!accountSaving && !personSettingsDialog.saving" :show-close="!accountSaving && !personSettingsDialog.saving" destroy-on-close>
       <div class="person-settings__summary">
         <span class="avatar">{{ personSettingsDialog.userName.slice(0, 1) }}</span>
         <div class="person-settings__summary-content">
-          <div class="person-settings__summary-title">
-            <strong>{{ personSettingsDialog.userName }}</strong>
-            <el-tag
-              size="small"
-              :type="statusTagType[personSettingsDialog.status]"
-              effect="plain"
-            >
-              {{ formatPersonnelIdentityLabel(personSettingsDialog.status) }}
-            </el-tag>
-            <el-tag size="small" type="info" effect="plain">{{ personSettingsDialog.position }}</el-tag>
-            <el-select
-              v-if="isSystemAdmin && auth.user?.loginMode === 'formal'"
-              v-model="personSettingsDialog.sysRole"
-              aria-label="系统权限"
-              size="small"
-              class="person-settings__permission-select"
-            >
-              <el-option v-for="opt in sysRoleOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
-            </el-select>
-            <el-tag v-else size="small" effect="plain">{{ roleLabels[personSettingsDialog.sysRole] }}</el-tag>
-            <el-tag v-if="personSettingsDialog.canViewAll" size="small" type="info" effect="plain">全量只读</el-tag>
-            <el-tooltip placement="top">
-              <template #content>
-                <div class="person-settings__tooltip-content">
-                  <div class="person-settings__tooltip-line"><strong>岗位：</strong>来自当前有效任职记录。</div>
-                  <div class="person-settings__tooltip-line"><strong>系统权限：</strong>由系统管理员维护。</div>
-                  <div class="person-settings__tooltip-line"><strong>全量只读：</strong>只扩大查看范围，不授予业务审批或处理权限。</div>
-                </div>
-              </template>
-              <button type="button" class="person-settings__help" aria-label="岗位和系统权限说明">
-                <el-icon><QuestionFilled /></el-icon>
-              </button>
-            </el-tooltip>
-          </div>
-          <small>{{ personSettingsDialog.deptName }}</small>
+          <div class="person-settings__summary-title"><strong>{{ personSettingsDialog.userName }}</strong><el-tag size="small" :type="statusTagType[personSettingsDialog.status]" effect="plain">{{ statusLabels[personSettingsDialog.status] }}</el-tag></div>
+          <small>{{ personSettingsDialog.employeeNo }} · {{ personSettingsDialog.deptName }} · {{ personSettingsDialog.position }}</small>
         </div>
       </div>
       <el-alert v-if="auth.user?.loginMode === 'test'" type="warning" :closable="false" title="测试登录仅用于业务测试，不能修改人员身份、系统权限或账号设置。" />
-      <el-form v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" label-position="top" class="person-settings__form">
+      <el-tabs v-model="personSettingsTab" class="person-settings__tabs" :before-leave="() => !accountSaving && !personSettingsDialog.saving">
+        <el-tab-pane v-if="canManageEmployeeAccounts" label="员工账号" name="account">
+          <EmployeeAccountPanel v-if="personSettingsDialog.accountAccessState && personSettingsDialog.originalSysRole !== 'system_admin'" :user-id="personSettingsDialog.userId" :user-name="personSettingsDialog.userName" @changed="loadUsers" @busy="accountSaving = $event" @dirty="accountFormDirty = $event" />
+          <p v-else class="dialog-tip">独立应急账号通过专用流程维护，不在员工账号流程中开通、暂停或重置。</p>
+        </el-tab-pane>
+        <el-tab-pane v-if="isSystemAdmin && auth.user?.loginMode === 'formal'" label="系统权限" name="permissions">
+          <el-form label-position="top" class="person-settings__form" :disabled="personSettingsDialog.saving || accountSaving">
+            <el-form-item label="系统角色">
+              <el-select v-model="personSettingsDialog.sysRole" aria-label="系统权限"><el-option v-for="opt in sysRoleOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select>
+              <p class="person-settings__hint">岗位不决定系统权限；下方按业务配置额外能力。</p>
+              <p v-if="personSettingsDialog.canViewAll" class="person-settings__hint">数据查看范围：全量只读，不增加业务办理或审批权限。</p>
+            </el-form-item>
         <el-form-item v-if="isSystemAdmin && auth.user?.loginMode === 'formal' && ['hr', 'hr_user'].includes(personSettingsDialog.sysRole)" label="员工账号管理授权">
           <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('employee_account_manage')" data-testid="employee-account-manage-capability" @change="setEmployeeAccountManagement">管理员工账号</el-checkbox>
           <small class="dialog-tip">仅开通、暂停和重置员工本人密码，不授予 HR、系统管理员或业务审批权限。</small>
@@ -3254,11 +3262,11 @@ onBeforeUnmount(() => {
           <p class="dialog-tip person-settings__role-tip">管理本人负责的周期和结果公示；审批通过后方可公示。</p>
         </el-form-item>
         <el-form-item v-if="isSystemAdmin && personSettingsDialog.sysRole === 'hr_user'" label="普通 HR 可操作能力">
-          <el-checkbox-group v-model="personSettingsDialog.hrCapabilities" class="hr-capability-options">
-            <el-checkbox v-for="item in hrCapabilityOptions" :key="item.value" :value="item.value">
+          <div v-for="group in personCapabilityGroups" :key="group.label" class="person-settings__capability-group"><h4>{{ group.label }}</h4><el-checkbox-group v-model="personSettingsDialog.hrCapabilities" class="hr-capability-options">
+            <el-checkbox v-for="item in group.options" :key="item.value" :value="item.value">
               {{ item.label }}
             </el-checkbox>
-          </el-checkbox-group>
+          </el-checkbox-group></div>
           <small class="dialog-tip">编辑与审核可分别赋给不同人员，也允许同一人同时拥有两项能力。</small>
         </el-form-item>
         <el-form-item v-if="isSystemAdmin && ['hr', 'system_admin'].includes(personSettingsDialog.sysRole)" label="独立授权">
@@ -3277,10 +3285,15 @@ onBeforeUnmount(() => {
           <el-checkbox v-if="personSettingsDialog.sysRole !== 'hr'" :model-value="personSettingsDialog.hrCapabilities.includes('talent_hiring_confirm')"
             data-testid="talent-hiring-confirm-capability" @change="setTalentHiringConfirmation">人才录用确认</el-checkbox>
         </el-form-item>
+          </el-form>
+        </el-tab-pane>
+        <el-tab-pane v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" label="绩效关系" name="performance">
+          <el-form label-position="top" class="person-settings__form" :disabled="personSettingsDialog.saving || accountSaving">
         <el-form-item>
           <template #label>
             <span class="person-settings__label">
               绩效直属上级
+              <el-tag size="small" :type="selectedManagerRelationChanged ? 'warning' : 'info'">{{ selectedManagerRelationChanged ? '未保存' : '当前关系' }}</el-tag>
               <el-tooltip placement="top">
                 <template #content>
                   <div class="person-settings__tooltip-content">
@@ -3302,15 +3315,6 @@ onBeforeUnmount(() => {
             :disabled-ids="[personSettingsDialog.userId]"
           />
         </el-form-item>
-        <div v-if="personSettingsDialog.selectedManager" class="person-settings__manager-access">
-          <el-tag
-            :type="selectedManagerRelationChanged ? 'warning' : 'success'"
-            effect="light"
-            size="small"
-          >
-            {{ selectedManagerRelationChanged ? '待提交' : '已生效' }}
-          </el-tag>
-        </div>
         <el-form-item>
           <template #label>
             <span class="person-settings__label">
@@ -3342,12 +3346,20 @@ onBeforeUnmount(() => {
             <span v-else>无额外业务职责</span>
           </div>
         </el-form-item>
-      </el-form>
-      <EmployeeAccountPanel v-if="canManageEmployeeAccounts && personSettingsDialog.accountAccessState && personSettingsDialog.originalSysRole !== 'system_admin'" :user-id="personSettingsDialog.userId" :user-name="personSettingsDialog.userName" @changed="loadUsers" @busy="accountSaving = $event" />
-      <p v-else-if="canManageEmployeeAccounts" class="dialog-tip">独立应急账号通过专用流程维护，不在员工账号流程中开通、暂停或重置。</p>
+          </el-form>
+          <p class="person-settings__hint">保存后更新当前关系；已启动考核任务仍使用原来的评价关系。</p>
+        </el-tab-pane>
+      </el-tabs>
+      <p v-if="personSettingsError" class="person-settings__error" role="alert">{{ personSettingsError }}</p>
       <template #footer>
-        <el-button :disabled="accountSaving || personSettingsDialog.saving" @click="personSettingsDialog.visible = false">关闭</el-button>
-        <el-button v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">{{ selectedManagerRelationChanged ? '提交' : '保存权限' }}</el-button>
+        <div class="person-settings__footer">
+          <span class="person-settings__draft" aria-live="polite">{{ personSettingsDirtyLabels.length ? `未保存：${personSettingsDirtyLabels.join('、')}` : '当前无未保存修改' }}</span>
+          <div class="person-settings__footer-actions">
+            <el-button :disabled="accountSaving || personSettingsDialog.saving" @click="closePersonSettings()">关闭</el-button>
+            <el-button v-if="personSettingsTab === 'permissions' && isSystemAdmin && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving || !personPermissionsDirty" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">保存权限</el-button>
+            <el-button v-if="personSettingsTab === 'performance' && !accountManagementOnly && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving || !selectedManagerRelationChanged" :loading="personSettingsDialog.saving" @click="savePersonPerformance">保存绩效关系</el-button>
+          </div>
+        </div>
       </template>
     </el-dialog>
 
@@ -4377,16 +4389,7 @@ onBeforeUnmount(() => {
 
 .person-settings__summary-content > small {
   margin-top: 4px;
-  color: #8993a6;
-}
-
-.person-settings__permission-select {
-  width: 112px;
-}
-
-.person-settings__permission-select :deep(.el-select__wrapper) {
-  min-height: 24px;
-  border-radius: 6px;
+  color: var(--el-text-color-secondary);
 }
 
 .person-settings__help {
@@ -4430,18 +4433,25 @@ onBeforeUnmount(() => {
   gap: 4px;
 }
 
-.person-settings__form {
-  margin-top: 18px;
-}
-
-.person-settings__manager-access {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  margin: -6px 0 14px;
-  color: #7b8497;
-  font-size: 12px;
+.person-settings__form { margin-top: 12px; }
+:global(.person-settings-dialog) { display: flex; flex-direction: column; max-height: 90dvh; }
+:global(.person-settings-dialog .el-dialog__body) { min-height: 0; overflow-y: auto; }
+.person-settings__tabs { margin-top: 12px; }
+.person-settings__hint { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; }
+.person-settings__capability-group { width: 100%; margin-bottom: 12px; }
+.person-settings__capability-group h4 { margin: 0 0 4px; font-size: 13px; font-weight: 500; }
+.person-settings__capability-group .hr-capability-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.person-settings__capability-group :deep(.el-checkbox) { margin-right: 0; height: auto; min-height: 32px; white-space: normal; }
+.person-settings__capability-group :deep(.el-checkbox__label) { white-space: normal; }
+.person-settings__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.person-settings__footer-actions { display: flex; gap: 8px; }
+.person-settings__footer-actions .el-button { margin-left: 0; }
+.person-settings__draft { color: var(--el-text-color-secondary); font-size: 12px; text-align: left; }
+.person-settings__error { color: var(--el-color-danger); font-size: 13px; margin: 8px 0 0; }
+@media (max-width: 600px) {
+  .person-settings__capability-group .hr-capability-options { grid-template-columns: 1fr; }
+  .person-settings__footer-actions { margin-left: auto; }
+  .person-settings__footer-actions .el-button { min-height: 44px; }
 }
 
 .person-settings__readonly {
