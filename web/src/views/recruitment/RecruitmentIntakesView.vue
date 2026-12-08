@@ -75,6 +75,7 @@ const { mailboxes, selectedMailboxId, mailboxConfigured, mailboxError, syncing, 
   loadMailboxes, syncMailbox,readMailboxStatus,readAutomationStatus,progress,lastSyncedAt,reading,automation,automationError } = useRecruitmentMailbox(canEdit, afterMailSynced);
 const mailboxHistory=ref(false);
 const hasUsableMailbox = computed(() => mailboxes.value.some(row => row.enabled && row.configured));
+const mailboxReadLabel=computed(()=>reading.value?'收取邮件':progress.value&&['partial','failed','interrupted'].includes(progress.value.status)?'重试读取':progress.value?.hasMore?'继续读取':'收取邮件');
 const resumeConfigurationMissing = ref(false),rowActionBusy=ref(''),rowNotice=ref('');
 let trashEpoch=0;
 const owners = ref<TalentRecruitmentOwner[]>([]), postings = ref<RecruitmentPosting[]>([]), demands = ref<RecruitmentDemandView[]>([]);
@@ -381,13 +382,26 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
 </script>
 
 <template>
-  <BusinessListPage variant="record" :loading="loading" class="intake-page">
-    <template #primary-action>
-      <template v-if="canEdit"><el-button type="primary" :icon="Upload" :disabled="busy || starting" @click="start('pending_review')">{{ unknown ? '继续收件' : '添加简历' }}</el-button><el-dropdown trigger="click"><el-button aria-label="更多接收操作" :disabled="busy || unknown || starting">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item @click="start('awaiting_resume')">登记待收</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
+  <div class="intake-workspace">
+    <section v-if="canEdit" class="intake-mailbox-panel" aria-label="招聘邮箱">
+      <div class="intake-mail-controls"><strong>招聘邮箱</strong>
         <el-select :fit-input-width="true" v-if="hasUsableMailbox && mailboxes.length > 1" v-model="selectedMailboxId" aria-label="选择招聘邮箱" placeholder="选择招聘邮箱" :loading="mailboxesLoading" :disabled="syncing || mailboxesLoading" class="intake-mailbox-select">
           <el-option v-for="mailbox in mailboxes" :key="mailbox.id" :value="mailbox.id" :label="mailbox.name + (!mailbox.enabled ? '（未启用）' : !mailbox.configured ? '（未就绪）' : '')" :disabled="!mailbox.enabled || !mailbox.configured" />
         </el-select>
-        <el-button v-if="hasUsableMailbox" :disabled="!selectedMailboxId || !mailboxConfigured || reading" :loading="reading" @click="syncMailbox">收取邮件</el-button>
+        <span v-else-if="selectedMailboxId" class="mailbox-hint">{{ mailboxes.find(row=>row.id===selectedMailboxId)?.name }}</span>
+        <el-button v-if="hasUsableMailbox" :disabled="!selectedMailboxId || !mailboxConfigured || reading" :loading="reading" @click="syncMailbox">{{ mailboxReadLabel }}</el-button>
+      </div>
+      <p v-if="hasUsableMailbox&&!selectedMailboxId" class="mailbox-hint">选择邮箱后，收取其中的新邮件。</p>
+      <RecruitmentMailboxProgress v-if="canEdit && selectedMailboxId && (reading || progress || lastSyncedAt || automation || automationError)" embedded :name="mailboxes.find(row=>row.id===selectedMailboxId)?.name || '招聘邮箱'" :reading="reading" :progress="progress" :last-synced-at="lastSyncedAt" :automation="automation" :automation-error="automationError" @refresh="readMailboxStatus();readAutomationStatus()" @history="mailboxHistory=true" />
+      <el-alert v-if="mailboxConfigured === false" title="招聘邮箱未配置，可手工收简历。" type="info" :closable="false">
+        <ConfigurationLink setting="recruitment-mail" />
+      </el-alert>
+      <el-alert v-if="mailboxError" :title="mailboxError" type="warning" :closable="false"><el-button link @click="loadMailboxes">重试邮箱检查</el-button></el-alert>
+      <el-alert v-if="mailMessage && !progress" :title="mailMessage" type="info" :closable="false" />
+    </section>
+  <BusinessListPage variant="record" :loading="loading" class="intake-page">
+    <template #primary-action>
+      <template v-if="canEdit"><el-button type="primary" :icon="Upload" :disabled="busy || starting" @click="start('pending_review')">{{ unknown ? '继续收件' : '添加简历' }}</el-button><el-dropdown trigger="click"><el-button aria-label="更多接收操作" :disabled="busy || unknown || starting">更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item @click="start('awaiting_resume')">登记待收</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
       </template>
       <el-tooltip content="刷新收件列表"><el-button :icon="Refresh" aria-label="刷新收件列表" :disabled="!canEdit" @click="refreshIntakes" /></el-tooltip>
     </template>
@@ -399,16 +413,11 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
       <el-form-item label="来源" class="intake-advanced-filter"><el-select :fit-input-width="true" v-model="filters.sourceChannel" clearable aria-label="筛选来源"><el-option v-for="source in TALENT_SOURCE_CHANNELS" :key="source" :value="source" :label="TALENT_SOURCE_LABELS[source]" /></el-select></el-form-item>
       <el-form-item><el-button type="primary" @click="page = 1; loadList()">查询</el-button><el-button @click="resetFilters">重置条件</el-button><el-button class="intake-more-filters" link @click="extraFilters=!extraFilters">{{ extraFilters?'收起筛选':'更多筛选' }}<span v-if="!extraFilters&&(filters.ownerId||filters.sourceChannel||filters.recordScope==='deleted')">（已选）</span></el-button></el-form-item>
     </el-form><div v-if="hasContextScope || workQueueLabel" class="inline-actions" aria-label="当前收件范围" data-testid="intake-context-scope"><el-tag v-if="hasContextScope" closable @close="clearContextScope">{{ contextScopeName }}</el-tag><el-tag v-if="workQueueLabel" closable aria-label="工作台收件筛选" @close="clearWorkQueue">{{ workQueueLabel }}{{ filters.ownerId === auth.user?.id ? ' · 由我经办' : '' }}</el-tag><el-button link type="primary" @click="viewAllIntakes">查看全部收件</el-button></div></QueryFilterPanel></template>
-    <template #feedback><div v-if="mailReviewTab" class="inline-actions"><el-button link :disabled="mailReviewBusy" @click="mailReviewTab=mailReviewTab==='other' ? 'uncertain' : 'other'">{{ mailReviewTab==='other' ? '返回待确认邮件' : '其他邮件' }}</el-button></div>
-      <RecruitmentMailboxProgress v-if="canEdit && selectedMailboxId && (reading || progress || lastSyncedAt || automation || automationError)" :name="mailboxes.find(row=>row.id===selectedMailboxId)?.name || '招聘邮箱'" :reading="reading" :progress="progress" :last-synced-at="lastSyncedAt" :automation="automation" :automation-error="automationError" @read="syncMailbox" @refresh="readMailboxStatus();readAutomationStatus()" @history="mailboxHistory=true" />
+    <template #feedback>
       <el-alert v-if="rowNotice" :title="rowNotice" type="success" :closable="false" />
       <RecruitmentMailReviewPanel v-if="canEdit&&mailReviewTab" :classification="mailReviewTab" :refresh-key="mailReviewRefresh" @close="mailReviewTab=''" @busy="mailReviewBusy=$event" @changed="loadPendingMailCount" @open-intake="openClassifiedIntake" />
       <el-alert v-if="!canEdit" title="简历接收仅供招聘经办办理" type="error" :closable="false" />
-      <el-alert v-else-if="mailboxConfigured === false" title="招聘邮箱未配置，可手工收简历。" type="info" :closable="false">
-        <ConfigurationLink setting="recruitment-mail" />
-      </el-alert>
-      <el-alert v-if="mailboxError" :title="mailboxError" type="warning" :closable="false"><el-button link @click="loadMailboxes">重试邮箱检查</el-button></el-alert>
-      <el-alert v-if="mailMessage && !progress" :title="mailMessage" type="info" :closable="false" />
+<div v-if="mailReviewTab" class="inline-actions"><el-button link :disabled="mailReviewBusy" @click="mailReviewTab=mailReviewTab==='other' ? 'uncertain' : 'other'">{{ mailReviewTab==='other' ? '返回待确认邮件' : '其他邮件' }}</el-button></div>
       <el-alert v-if="contextError" :title="contextError" type="error" :closable="false" />
       <el-alert v-if="listError" :title="listError" type="error" :closable="false"><el-button link @click="loadList">重试列表</el-button></el-alert>
     </template>
@@ -500,10 +509,19 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
   <IntakeMergeDialog v-model="mergeOpen" :rows="mergeRows" :enabled="canEdit" @busy="mergeBusy=$event" @completed="merged" @inspect="open"/>
   <IntakeUndoMergeDialog v-model="undoOpen" :intake-id="undoId" :label="undoLabel" :enabled="canEdit" @busy="undoBusy=$event" @completed="undone"/>
   <MailboxRunHistory v-model="mailboxHistory" :mailbox-id="selectedMailboxId"/>
+  </div>
 </template>
 
 <style scoped>
-.intake-page { min-width: 0; }
+
+.intake-workspace{height:100%;min-height:0;min-width:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.intake-workspace>.intake-page{height:auto;flex:1;min-height:0;min-width:0}
+.intake-mailbox-panel{flex:0 0 auto;min-width:0;background:var(--app-card-bg);border-radius:var(--app-radius);padding:12px 16px}
+.intake-mail-controls{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.intake-mail-controls strong{font-size:14px}.mailbox-hint{font-size:13px;color:var(--el-text-color-regular);margin:4px 0}
+.intake-mailbox-panel :deep(.el-alert){margin-top:8px}
+@media(max-width:768px),(max-height:600px){.intake-workspace{height:auto;min-height:100%;overflow:visible}.intake-workspace>.intake-page{flex:0 0 auto}.intake-mail-controls .el-button{min-height:44px}.intake-mailbox-panel{padding:12px}.intake-mail-controls{gap:8px}.intake-mail-controls strong{width:100%}}
+
 .intake-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .intake-summary strong { font-size: 16px; overflow-wrap: anywhere; }
 .intake-summary p { font-size: 12px; color: var(--el-text-color-secondary); margin: 6px 0 0; }

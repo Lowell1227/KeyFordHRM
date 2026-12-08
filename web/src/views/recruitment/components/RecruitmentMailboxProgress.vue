@@ -6,13 +6,14 @@ import { formatInterviewTime } from "@/views/talent/interview-time";
 import type { MailboxAutomationStatus } from "@/types/mailbox-automation.types";
 const props = defineProps<{
   name: string;
+  embedded?: boolean;
   reading: boolean;
   progress: MailboxReadProgress | null;
   lastSyncedAt: string | null;
   automation?: MailboxAutomationStatus | null;
   automationError?: string;
 }>();
-const emit = defineEmits<{ read: []; refresh: []; history: [] }>();
+const emit = defineEmits<{ refresh: []; history: [] }>();
 const title = computed(() =>
   props.reading
     ? props.progress?.phase === "importing"
@@ -40,12 +41,13 @@ const retry = computed(
 <template>
   <section
     class="mailbox-progress"
+    :class="{'is-embedded':embedded}"
     aria-label="邮箱读取进度"
     :aria-busy="reading"
   >
     <header>
       <div>
-        <strong>{{ name }}</strong
+        <strong v-if="!embedded">{{ name }}</strong
         ><span v-if="automation"
           >自动收信：{{
             automation.pausedReason
@@ -62,17 +64,6 @@ const retry = computed(
           class="muted"
           >已处理 {{ progress.processed }} / {{ progress.total }} 封</span
         >
-      </div>
-      <div class="actions">
-        <el-button
-          v-if="!reading && (retry || progress?.hasMore)"
-          size="small"
-          type="primary"
-          plain
-          @click="emit('read')"
-          >{{ retry ? "重试读取" : "继续读取" }}</el-button
-        ><el-button link @click="emit('history')">运行记录</el-button
-        ><el-button link @click="emit('refresh')">刷新状态</el-button>
       </div>
     </header>
     <details :open="reading || retry">
@@ -118,6 +109,7 @@ const retry = computed(
         }}
         · 人才简历和原邮件保留
       </p>
+      <div class="actions"><el-button link @click="emit('history')">运行记录</el-button><el-button link @click="emit('refresh')">刷新状态</el-button></div>
     </details>
     <p v-if="automation?.pausedReason || automationError" class="failed">
       {{ automation?.pausedReason || automationError }}
@@ -133,6 +125,7 @@ const retry = computed(
   border-radius: 6px;
   font-size: 13px;
 }
+.mailbox-progress.is-embedded{border:0;padding:0;margin:0}
 header,
 header > div,
 .status,
