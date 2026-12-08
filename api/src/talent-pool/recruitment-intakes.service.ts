@@ -25,6 +25,7 @@ import { IntakeMergeReferenceDto, MergeRecruitmentIntakesDto } from './recruitme
 import {CheckRecruitmentIntakesMergeDto,UndoRecruitmentIntakesMergeDto} from './recruitment-intakes.dto';
 import {checkIntakeIdentity,IntakeIdentitySource} from './recruitment-intake-identity';
 import {captureMergeUndo,resolveMergeUndo,assertMergeUndoSafe} from './recruitment-intake-merge-undo';
+import {classifyFiling,searchFilingCandidates} from './recruitment-intake-matching';
 
 const include = { files: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.RecruitmentIntakeInclude;
 type Intake = Prisma.RecruitmentIntakeGetPayload<{ include: typeof include }>;
@@ -165,6 +166,12 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     }
   }
   private requireSameIdentity(rows:IntakeIdentitySource[],target?:unknown){const check=checkIntakeIdentity(rows,target);if(!check.allowed)throw new BadRequestException(check.issues.join('；'));return check;}
+  private async requireFilingDecision(tx:Prisma.TransactionClient,rows:Intake[],decision:'existing'|'new'|'new_after_review',candidateId?:string){
+    const found=await searchFilingCandidates(tx,rows),check=classifyFiling(rows,found.items,found.limited);
+    const allowed=decision==='existing'?check.kind==='existing'&&check.matchedCandidateId===candidateId
+      :decision==='new'?check.kind==='new'&&check.canCreate:check.kind==='review'&&check.canCreate;
+    if(!allowed)throw new ConflictException('入库判断已变化，请重新检查后办理；尚未改动任何人才档案。');
+  }
   private async notUndone(tx:Prisma.TransactionClient,requestId:string){
     if(await tx.recruitmentIntakeEvent.findFirst({where:{action:'undo_merge',metadata:{path:['mergeRequestId'],equals:requestId}}}))throw new ConflictException('该合并请求已撤销，请重新核对并发起新的办理。');
   }
@@ -176,6 +183,15 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       const target=input.existingCandidateId?await tx.talentCandidate.findFirst({where:{id:input.existingCandidateId,deletedAt:null}}):undefined;
       if(input.existingCandidateId&&!target)throw new NotFoundException('所选人才不存在或已删除，请重新选择');
       return checkIntakeIdentity(rows,target);
+    },recruitmentSourceTx);
+  }
+  async filingCheck(input:CheckRecruitmentIntakesMergeDto,user:AuthUser){
+    return this.db.$transaction(async tx=>{
+      await lockRecruitmentSources(tx,user);await this.lock(tx,user);
+      const primary=await this.row(tx,input.intakes[0].id);this.revision(primary,input.intakes[0].expectedRevision);this.open(primary);
+      const rows=[primary,...await this.related(tx,primary.id),...await this.mergeSources(tx,primary.id,input.intakes.slice(1))];
+      if(rows.some(row=>row.deletedAt||row.materialExpiredAt||row.parseStatus==='processing'))throw new ConflictException('投递已变化、清理或正在解析，请刷新后重新检查');
+      const candidates=await searchFilingCandidates(tx,rows);return classifyFiling(rows,candidates.items,candidates.limited,rows.filter(row=>!input.intakes.some(selected=>selected.id===row.id)).map(row=>row.id));
     },recruitmentSourceTx);
   }
   async mergeUndo(id:string,user:AuthUser){
@@ -216,6 +232,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         if(previous.id!==primaryId||previous.confirmFingerprint!==fingerprint)throw new ConflictException('该办理请求已用于其他内容');
         return;
       }
+      if(input.filingDecision)await tx.$executeRaw`LOCK TABLE talent_candidates IN EXCLUSIVE MODE`;
       const primary=await this.row(tx,primaryId);this.revision(primary,input.intakes[0].expectedRevision);this.open(primary);
       if(primary.parseStatus==='processing')throw new ConflictException('请等待所有简历解析结束后再合并');
       const related=await this.related(tx,primary.id),additional=await this.mergeSources(tx,primary.id,input.intakes.slice(1));
@@ -224,18 +241,27 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       await tx.$queryRaw`SELECT id FROM talent_candidates WHERE id=${input.existingCandidateId}::uuid FOR UPDATE`;
       const target=await tx.talentCandidate.findFirst({where:{id:input.existingCandidateId,deletedAt:null}});
       if(!target)throw new NotFoundException('所选人才不存在或已删除，请重新选择');
+      if(input.filingDecision)await this.requireFilingDecision(tx,[primary,...sources],input.filingDecision,target.id);
       this.requireSameIdentity([primary,...sources],target);
       const fileIdsBefore=(await tx.talentResumeFile.findMany({where:{candidateId:target.id},select:{id:true}})).map(row=>row.id);
       const added=await this.attachMergedFiles(tx,target.id,[...primary.files,...sources.flatMap(row=>row.files)]);
       await this.bindMergedSources(tx,sources,primary.id,target.id,user);
       const row=await tx.recruitmentIntake.update({where:{id:primary.id},data:{state:'completed',candidateId:target.id,confirmRequestId:input.requestId,confirmFingerprint:fingerprint,confirmedById:user.id,revision:{increment:1},updatedAt:new Date()}});
       const mergeUndo=await captureMergeUndo(tx,[primary,...sources],target.id,input.requestId,fileIdsBefore);
-      await this.event(tx,row,user,'merge_intakes',null,{intakeIds:input.intakes.map(item=>item.id),fileCount:added,receiptCount:sources.length+1,mergeUndo});
+      await this.event(tx,row,user,'merge_intakes',null,{intakeIds:input.intakes.map(item=>item.id),fileCount:added,receiptCount:sources.length+1,mergeUndo,...(input.filingDecision?{filingDecision:input.filingDecision}:{})});
     },recruitmentSourceTx);
     return this.detail(primaryId,user);
   }
   private async enrichMatches(items:RecruitmentIntakeView[]){
     if(!items.length)return;
+    const pending=items.filter(row=>!row.deletedAt&&!row.materialExpiredAt&&!row.associatedToId&&!row.candidateId&&row.parseStatus!=='processing'&&OPEN.includes(row.state));
+    if(pending.length){
+      const children=await this.db.recruitmentIntake.findMany({where:{associatedToId:{in:pending.map(row=>row.id)}},select:{id:true,associatedToId:true,candidateDraft:true,parseStatus:true,parseResult:true,subject:true,deletedAt:true,materialExpiredAt:true}});
+      const sources=pending.map(row=>({...row,subject:row.mail?.subject})),found=await searchFilingCandidates(this.db,[...sources,...children]);
+      for(const row of pending){const related=children.filter(child=>child.associatedToId===row.id);const check=classifyFiling([{...row,subject:row.mail?.subject},...related],found.items,found.limited,related.map(child=>child.id));
+        row.filingCheck=related.some(child=>child.deletedAt||child.materialExpiredAt||child.parseStatus==='processing')?{...check,kind:'review',canCreate:false,matchedCandidateId:null,uneditableSourceIds:related.map(child=>child.id),message:'原关联投递已变化，请核对原记录后办理。'}:check;
+      }
+    }
     const identity=(row:RecruitmentIntakeView,field:'phone'|'email')=>{
       const parsed=row.parseStatus==='succeeded'?(row.parseResult as {fields?:Record<string,unknown>}|null)?.fields:null;
       const raw=row.candidateDraft?.[field]??parsed?.[field];
@@ -569,7 +595,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     if(input.relatedIntakes?.length&&input.samePersonConfirmed!==true)throw new BadRequestException('请先核实所选投递为同一人');
     if(input.relatedIntakes?.length&&input.mode!=='candidate_only')throw new BadRequestException('多次投递合并仅归入人才；应聘请到人才详情单独办理');
     if(input.relatedIntakes?.length&&(input.followUpPlanAction==='replace'||input.followUpSourceIntakeId||input.expectedFollowUpSourceAt||input.expectedFollowUpPlanId))throw new BadRequestException('合并投递不自动承接或替换跟进，请入库后单独安排');
-    const baseIntent={mode:input.mode,existingCandidateId:input.existingCandidateId,candidate:input.candidate,
+    const baseIntent={mode:input.mode,existingCandidateId:input.existingCandidateId,candidate:input.candidate,...(input.filingDecision?{filingDecision:input.filingDecision}:{}),
       application:input.application,existingApplicationId:input.existingApplicationId,expectedExistingApplicationRevision:input.expectedExistingApplicationRevision,
       ...(input.relatedIntakes?.length?{relatedIntakes:input.relatedIntakes,samePersonConfirmed:input.samePersonConfirmed}:{})};
     const fingerprint=sourceFingerprint({...baseIntent,followUpPlanAction:input.followUpPlanAction ?? 'keep',
@@ -588,6 +614,9 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         if(previous.id!==id||(previous.confirmFingerprint!==fingerprint&&!(legacyFingerprint&&previous.confirmFingerprint===legacyFingerprint)))throw new ConflictException('该办理请求已用于其他内容');
         return;
       }
+      // Freeze the full match set only during final filing. Plain talent reads stay available.
+      // Acquire before any talent row lock so ordinary talent editors cannot invert lock order.
+      if(input.filingDecision)await tx.$executeRaw`LOCK TABLE talent_candidates IN EXCLUSIVE MODE`;
       this.revision(old,input.expectedRevision);this.open(old);
       if(old.state!=='pending_review')throw new BadRequestException('请先补齐原简历资料并核对后办理入库');
       if(!old.sourceChannel||!(TALENT_SOURCE_CHANNELS as readonly string[]).includes(old.sourceChannel))throw new BadRequestException('请先核对本次收件的实际来源渠道，邮件只是收件方式');
@@ -595,6 +624,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       if(input.mode==='candidate_only'&&(input.application||input.existingApplicationId))throw new BadRequestException('仅入库不能同时建立应聘');
       if(!['candidate_only','candidate_application'].includes(input.mode))throw new BadRequestException('请选择入库方式');
       const related=[...await this.related(tx,id),...await this.mergeSources(tx,id,input.relatedIntakes)];
+      if(input.filingDecision){if(!input.candidate||input.existingCandidateId||input.mode!=='candidate_only')throw new BadRequestException('预检新建仅支持创建人才，其他办理请使用原详情流程');await this.requireFilingDecision(tx,[old,...related],input.filingDecision);this.requireSameIdentity([old,...related],input.candidate);}
       if(input.relatedIntakes?.length&&(old.parseStatus==='processing'||related.some(row=>row.deletedAt||row.materialExpiredAt||row.parseStatus==='processing')))throw new ConflictException('收件已变化，请重新核对后合并');
       const followUpSource=input.relatedIntakes?.length?null:selectIntakeFollowUpSource(old,related,input);
       if(!followUpSource&&input.followUpPlanAction==='replace')throw new BadRequestException('本次收件没有需要承接的跟进安排');
@@ -650,7 +680,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       const row=await tx.recruitmentIntake.update({where:{id},data:{state:'completed',candidateId,applicationId,confirmRequestId:input.requestId,
         confirmFingerprint:fingerprint,confirmedById:user.id,parseToken:null,parseStatus:old.parseStatus==='processing'?'failed':old.parseStatus,revision:{increment:1},updatedAt:new Date()}});
       const mergeUndo=related.length?await captureMergeUndo(tx,[old,...related],candidateId,input.requestId,fileIdsBefore):undefined;
-      await this.event(tx,row,user,'confirm_intake',null,{mode:input.mode,fileCount:addedCount,...(mergeUndo?{mergeUndo}:{}),
+      await this.event(tx,row,user,'confirm_intake',null,{mode:input.mode,fileCount:addedCount,...(mergeUndo?{mergeUndo}:{}),...(input.filingDecision?{filingDecision:input.filingDecision}:{}),
         followUpSourceIntakeId:followUpSource?.id ?? null,followUpPlanAction:input.followUpPlanAction ?? 'keep',
         followUpSources:intakeFollowUpSources(old,related)});
     },recruitmentSourceTx); } catch(error) {

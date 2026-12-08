@@ -49,7 +49,6 @@ function changeProcessingScope(){if(processingScope.value==='pending'&&['complet
 function changeState(){if(filters.state)processingScope.value=['completed','closed'].includes(filters.state)?'processed':'pending';page.value=1;void loadList();}
 const selectedRows=computed(()=>rows.value.filter(row=>selectedIds.value.includes(row.id)));
 const selectableRows=computed(()=>rows.value.filter(intakeCanMerge));
-let pendingMerge:{primaryId:string;sources:Array<{id:string;expectedRevision:number}>}|null=null;
 function selectRow(row:RecruitmentIntake,value:unknown){if(!canEdit.value||mergeBusy.value||!intakeCanMerge(row))return;if(value===true&&selectedIds.value.length>=20){listError.value='单次最多合并20条，请分批处理。';return;}selectedIds.value=value===true?[...new Set([...selectedIds.value,row.id])]:selectedIds.value.filter(id=>id!==row.id);}
 function selectPage(value:unknown){selectedIds.value=value===true?selectableRows.value.slice(0,20).map(row=>row.id):[];}
 const mailReviewTab=ref<'uncertain'|'other'|''>(''),mailReviewRefresh=ref(0),mailReviewBusy=ref(false);
@@ -156,7 +155,7 @@ const finalLabel = computed(() => {
   if (finalMode.value === 'candidate_only') return '存入人才库';
   return existingApplicationId.value ? '关联已有应聘' : '入库并建立应聘';
 });
-function handleRow(row: RecruitmentIntake) { if(row.deletedAt){void open(row.id);return;}if(intakeListAction(row)==='核对合并'){void openMerge([row]);return;}const target = row.state === 'completed'||row.associatedToId&&row.candidateId ? intakeResultTarget(row) : null; if (target) void router.push(target); else void open(row.associatedToId || row.id); }
+function handleRow(row: RecruitmentIntake) { if(row.deletedAt){void open(row.id);return;}if(intakeCanMerge(row)&&row.filingCheck&&row.state!=='awaiting_resume'||intakeListAction(row)==='核对合并'){void openMerge([row]);return;}const target = row.state === 'completed'||row.associatedToId&&row.candidateId ? intakeResultTarget(row) : null; if (target) void router.push(target); else void open(row.associatedToId || row.id); }
 async function openMerge(sources:RecruitmentIntake[]=selectedRows.value){
   if(sources.length>20){listError.value='单次最多合并20条，请分批处理。';return;}
   if(!canEdit.value||mergeBusy.value||!sources.length||sources.length>20||sources.some(row=>!intakeCanMerge(row)))return;
@@ -165,12 +164,6 @@ async function openMerge(sources:RecruitmentIntake[]=selectedRows.value){
   mergeRows.value=sources;mergeOpen.value=true;
 }
 async function merged(count:number){selectedIds.value=[];await loadList();rowNotice.value=`已将 ${count} 条投递归入同一人才，原资料和各次投递记录保留。`;}
-async function newTalentFromMerge(sources:RecruitmentIntake[]){
-  if(!canEdit.value||!sources.length)return;
-  const primary=[...sources].sort((a,b)=>Number(intakeHasMaterial(b))-Number(intakeHasMaterial(a)))[0];
-  pendingMerge={primaryId:primary.id,sources:sources.filter(row=>row.id!==primary.id).map(row=>({id:row.id,expectedRevision:row.revision}))};
-  await open(primary.id);
-}
 
 async function changeTrash(row:RecruitmentIntake,restore=false){
   if(!canEdit.value||busy.value||rowActionBusy.value)return;
@@ -308,7 +301,6 @@ async function open(id: string) {
 async function showIntake(id: string) {
   ++selectionEpoch;
   closing.value = false; awaitingId.value = ''; uploadedFileId.value = ''; await review.open(id); detailMode.value = current.value ? 'resume' : 'review';
-  if(pendingMerge?.primaryId===id&&current.value?.id===id){review.mergeSources.value=pendingMerge.sources;pendingMerge=null;detailMode.value='review';}
   destination.value = current.value?.demandId || current.value?.applicationDraft?.deptId ? 'candidate_application' : 'candidate_only';
   if(review.mergeSources.value.length)destination.value='candidate_only';
   receiptSettings.value = current.value?.state === 'awaiting_resume' ? ['settings'] : [];
@@ -359,7 +351,7 @@ watch([() => current.value?.parseStatus, () => current.value?.id, opened, canEdi
   }
 });
 watch([canEdit, () => auth.user?.id], () => {
-  selectedIds.value=[];mergeOpen.value=false;mergeRows.value=[];pendingMerge=null;
+  selectedIds.value=[];mergeOpen.value=false;mergeRows.value=[];
   ++trashEpoch;rowActionBusy.value='';rowNotice.value='';++mailCountEpoch;pendingMailCount.value=null;pendingMailError.value=false;mailReviewTab.value='';
   ++listEpoch; ++refsEpoch; ++selectionEpoch; ++ownerQuery; ++postingQuery; ++demandQuery; ++awaitingQuery; rows.value = []; total.value = 0; owners.value = []; postings.value = []; demands.value = []; awaitingRows.value = [];
   page.value = 1;
@@ -505,7 +497,7 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
       </template>
     </BusinessDetailDrawer></template>
   </BusinessListPage>
-  <IntakeMergeDialog v-model="mergeOpen" :rows="mergeRows" :enabled="canEdit" @busy="mergeBusy=$event" @completed="merged" @new-talent="newTalentFromMerge"/>
+  <IntakeMergeDialog v-model="mergeOpen" :rows="mergeRows" :enabled="canEdit" @busy="mergeBusy=$event" @completed="merged" @inspect="open"/>
   <IntakeUndoMergeDialog v-model="undoOpen" :intake-id="undoId" :label="undoLabel" :enabled="canEdit" @busy="undoBusy=$event" @completed="undone"/>
   <MailboxRunHistory v-model="mailboxHistory" :mailbox-id="selectedMailboxId"/>
 </template>

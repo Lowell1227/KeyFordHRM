@@ -54,6 +54,8 @@ export function intakeListAction(row: RecruitmentIntake) {
   if(row.deletedAt)return '查看详情';
   if (row.associatedToId) return row.candidateId?'查看人才':'查看原收件';
   if(row.parseStatus==='processing'&&['pending_review','needs_material','awaiting_resume'].includes(row.state))return '查看进度';
+  if(row.filingCheck?.uneditableSourceIds?.length&&intakeCanMerge(row))return '查看关联';
+  if(row.filingCheck&&intakeCanMerge(row)&&row.state!=='awaiting_resume')return {existing:'追加简历',new:'新建人才',review:'核对身份',unidentified:intakeHasMaterial(row)?'识别简历':'补充简历',conflict:'核对身份'}[row.filingCheck.kind];
   if(row.candidateMatches?.length&&intakeCanMerge(row)&&row.state==='pending_review')return '核对合并';
   if (row.state === 'completed') return row.applicationId ? '查看应聘' : row.candidateId ? '查看人才' : '查看简历';
   if (row.state === 'needs_material' && row.parseStatus === 'failed' && intakeHasMaterial(row)) return '核对入库';
@@ -65,8 +67,10 @@ export function intakeListDemand(row: RecruitmentIntake) {
 }
 export function intakeCanMerge(row:RecruitmentIntake){return !row.deletedAt&&!row.materialExpiredAt&&!row.associatedToId&&!row.candidateId&&row.parseStatus!=='processing'&&['awaiting_resume','pending_review','needs_material'].includes(row.state);}
 export function intakeMatchHint(row:RecruitmentIntake){
+  if(row.filingCheck?.uneditableSourceIds?.length)return '原关联资料待更正';
   if(row.candidateId)return `${row.candidateName?'关联人才：'+row.candidateName:'已关联人才库'}${(row.receiptCount||0)>1?' · '+row.receiptCount+'次投递':''}`;
   if(!intakeCanMerge(row))return '';
+  if(row.filingCheck)return {existing:'已匹配：'+(row.filingCheck.matches.find(match=>match.id===row.filingCheck?.matchedCandidateId)?.name||'已有人才'),new:'新人才 · 未发现已有同人',review:'待核对 · 找到疑似人才',unidentified:'待识别 · 身份尚未齐全',conflict:'身份冲突 · 请分开核对'}[row.filingCheck.kind];
   return row.candidateMatches?.length?'已有人才可关联':row.duplicateCount?'疑似重复投递':'';
 }
 export function applyIntakeSuggestions(draft: TalentCandidateInput, fields: Record<string, unknown>, selected: string[]): TalentCandidateInput {

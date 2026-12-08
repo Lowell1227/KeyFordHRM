@@ -57,6 +57,7 @@ export class ParseRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
   @IsOptional() @IsUUID() fileId?: string;
 }
 export class ConfirmRecruitmentIntakeDto extends RecruitmentIntakeVersionDto {
+  @IsOptional() @IsIn(['new','new_after_review']) filingDecision?:'new'|'new_after_review';
   @IsOptional() @Transform(({obj})=>obj.samePersonConfirmed) @Equals(true) samePersonConfirmed?:boolean;
   @IsOptional() @IsArray() @ArrayMaxSize(19) @ArrayUnique((item:IntakeMergeReferenceDto)=>item?.id) @ValidateNested({each:true}) @Type(()=>IntakeMergeReferenceDto) relatedIntakes?:IntakeMergeReferenceDto[];
   @IsUUID() requestId!: string;
@@ -82,6 +83,7 @@ export class IntakeMergeReferenceDto extends RecruitmentIntakeVersionDto {
   @IsUUID() id!:string;
 }
 export class MergeRecruitmentIntakesDto {
+  @IsOptional() @Equals('existing') filingDecision?:'existing';
   @IsUUID() requestId!:string;
   @IsUUID() existingCandidateId!:string;
   @Transform(({obj})=>obj.samePersonConfirmed) @Equals(true) samePersonConfirmed!:boolean;

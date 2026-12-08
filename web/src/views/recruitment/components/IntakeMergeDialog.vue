@@ -1,112 +1,57 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { recruitmentIntakesApi } from '@/api/recruitment-intakes.api';
-import { talentPoolApi } from '@/api/talent-pool.api';
-import { useAuthStore } from '@/stores/auth.store';
-import type { IntakeMergeCheck,IntakeMergeRequest, RecruitmentIntake } from '@/types/recruitment-intake.types';
-import { intakeCanMerge,intakeListName, intakeListTime } from '../intake-presentation';
-
+import {computed} from 'vue';
+import type {RecruitmentIntake} from '@/types/recruitment-intake.types';
+import {TALENT_SOURCE_CHANNELS,TALENT_SOURCE_LABELS} from '@/types/talent.types';
+import {useIntakeFilingCheck,filingIdentity} from '../useIntakeFilingCheck';
+import {intakeListName,intakeListTime,intakeHasMaterial} from '../intake-presentation';
+import RecruitmentIntakeResume from './RecruitmentIntakeResume.vue';
+import IntakeMailAttachments from './IntakeMailAttachments.vue';
 const props=defineProps<{modelValue:boolean;rows:RecruitmentIntake[];enabled:boolean}>();
-const emit=defineEmits<{'update:modelValue':[boolean];completed:[number];newTalent:[RecruitmentIntake[]];busy:[boolean]}>();
-const auth=useAuthStore(), selectedRows=ref<RecruitmentIntake[]>([]),target=ref(''),confirmed=ref(false),busy=ref(false),unknown=ref(false),error=ref(''),searchError=ref(''),searching=ref(false);
-const options=ref<Array<{id:string;name:string;phone?:string;reason?:string}>>([]),intent=ref<IntakeMergeRequest|null>(null);
-const stale=ref(false);
-const checking=ref(false),checkError=ref(''),sourceCheck=ref<IntakeMergeCheck|null>(null),targetCheck=ref<IntakeMergeCheck|null>(null),checkedTarget=ref('');let checkEpoch=0,requestedCheck='';
-let epoch=0,searchEpoch=0;
-const canCreate=computed(()=>props.enabled&&sourceCheck.value?.allowed===true&&!checking.value&&!checkError.value&&!busy.value&&!unknown.value&&!stale.value&&confirmed.value);
-const canSubmit=computed(()=>props.enabled&&confirmed.value&&!!target.value&&!busy.value&&!stale.value&&!checking.value&&!checkError.value&&sourceCheck.value?.allowed===true&&targetCheck.value?.allowed===true&&checkedTarget.value===target.value);
-const identityLabels=computed(()=>new Map((sourceCheck.value?.identities||[]).map(person=>[person.id,`${person.name||'姓名未核对'} · ${person.phoneMasked} · ${person.emailMasked}`])));
-async function checkIdentity(){
-  if(!props.modelValue||!props.enabled||unknown.value||!selectedRows.value.length)return;
-  const references=selectedRows.value.map(row=>({id:row.id,expectedRevision:row.revision})),chosen=target.value,key=epoch+':'+JSON.stringify(references)+':'+chosen;
-  if(checking.value&&requestedCheck===key)return;
-  requestedCheck=key;const token=++checkEpoch,actor=auth.user?.id;checking.value=true;checkError.value='';sourceCheck.value=null;targetCheck.value=null;confirmed.value=false;
-  try{const [source,selected]=await Promise.all([recruitmentIntakesApi.checkMerge({intakes:references}),chosen?recruitmentIntakesApi.checkMerge({intakes:references,existingCandidateId:chosen}):Promise.resolve(null)]);if(token!==checkEpoch||actor!==auth.user?.id||!props.enabled)return;const valid=(value:IntakeMergeCheck|null)=>!!value&&typeof value.allowed==='boolean'&&Array.isArray(value.issues)&&Array.isArray(value.identities);if(!valid(source)||chosen&&!valid(selected))throw new Error('Invalid identity response');sourceCheck.value=source;targetCheck.value=selected;checkedTarget.value=chosen;}
-  catch(cause){if(token!==checkEpoch)return;const response=(cause as {response?:{status?:number;data?:{message?:string}}}).response;checkError.value=response?.data?.message||'身份核对未完成，请重试。';if(response?.status===409)stale.value=true;}
-  finally{if(token===checkEpoch)checking.value=false;}
-}
-watch(target,()=>{void checkIdentity();});
-async function refreshRows(){
-  if(busy.value||unknown.value||!props.enabled)return;
-  const token=epoch,actor=auth.user?.id;busy.value=true;emit('busy',true);
-  try{
-    const latest=await Promise.all(selectedRows.value.map(row=>recruitmentIntakesApi.detail(row.id)));
-    if(token!==epoch||actor!==auth.user?.id)return;
-    if(latest.some(row=>!intakeCanMerge(row)))throw new Error('部分投递已办结、删除、清理或正在解析，请关闭后重新选择待处理收件。');
-    selectedRows.value=latest;stale.value=false;confirmed.value=false;intent.value=null;error.value='投递已刷新，请重新核实为同一人后合并。';await checkIdentity();
-  }catch(cause){if(token===epoch)error.value=(cause as Error).message||'刷新未完成，请稍后重试。';}
-  finally{if(token===epoch){busy.value=false;emit('busy',false);}}
-}
-async function search(keyword=''){
-  const token=++searchEpoch,actor=auth.user?.id;searching.value=true;searchError.value='';
-  try{
-    const result=await talentPoolApi.list({keyword,page:1,pageSize:20});
-    if(token!==searchEpoch||actor!==auth.user?.id||!props.enabled)return;
-    const matches=selectedRows.value.flatMap(row=>row.candidateMatches||[]).map(row=>({...row,reason:row.reason==='phone'?'手机号匹配':'个人邮箱匹配'}));
-    const current=options.value.filter(row=>row.id===target.value);
-    options.value=[...current,...matches,...result.items].filter((row,index,all)=>all.findIndex(item=>item.id===row.id)===index);
-  }catch{if(token===searchEpoch)searchError.value='人才搜索失败，请重试；已选人才保留。';}
-  finally{if(token===searchEpoch)searching.value=false;}
-}
-watch(()=>props.modelValue,open=>{
-  if(!open)return;
-  if(unknown.value&&intent.value)return;
-  epoch++;selectedRows.value=JSON.parse(JSON.stringify(props.rows));confirmed.value=false;error.value='';intent.value=null;stale.value=false;
-  const matches=[...new Map(props.rows.flatMap(row=>row.candidateMatches||[]).map(row=>[row.id,row])).values()];
-  target.value=matches.length===1?matches[0].id:'';options.value=matches.map(row=>({...row,reason:row.reason==='phone'?'手机号匹配':'个人邮箱匹配'}));
-  void search();
-  void checkIdentity();
-});
-watch([()=>auth.user?.id,()=>props.enabled],()=>{epoch++;searchEpoch++;checkEpoch++;checking.value=false;sourceCheck.value=null;targetCheck.value=null;busy.value=false;emit('busy',false);intent.value=null;unknown.value=false;target.value='';selectedRows.value=[];emit('update:modelValue',false);});
-async function submit(){
-  if(!canSubmit.value)return;
-  const token=epoch,actor=auth.user?.id;busy.value=true;emit('busy',true);error.value='';
-  intent.value??={requestId:crypto.randomUUID(),existingCandidateId:target.value,samePersonConfirmed:true,intakes:selectedRows.value.map(row=>({id:row.id,expectedRevision:row.revision}))};
-  try{
-    await recruitmentIntakesApi.merge(intent.value);
-    if(token!==epoch||actor!==auth.user?.id||!props.enabled)return;
-    unknown.value=false;intent.value=null;emit('completed',selectedRows.value.length);emit('update:modelValue',false);
-  }catch(cause){
-    if(token!==epoch||actor!==auth.user?.id)return;
-    const response=(cause as {response?:{status?:number;data?:{message?:string|string[]}}}).response;
-    unknown.value=!response?.status||response.status>=500;
-    stale.value=response?.status===409;
-    const message=response?.data?.message;
-    error.value=unknown.value?'结果待核实，请重试合并核对结果；重复点击不会重复入库。':Array.isArray(message)?message.join('；'):message||'合并未完成，请重新核对所选收件和人才。';
-    if(!unknown.value)intent.value=null;
-  }finally{if(token===epoch){busy.value=false;emit('busy',false);}}
-}
-function createTalent(){
-  if(!canCreate.value)return;
-  emit('newTalent',selectedRows.value);emit('update:modelValue',false);
-}
+const emit=defineEmits<{'update:modelValue':[boolean];completed:[number];busy:[boolean];inspect:[string]}>();
+const flow=useIntakeFilingCheck(props,{busy:value=>emit('busy',value),completed:count=>{emit('completed',count);emit('update:modelValue',false);}});
+const {rows,check,loading,busy,error,result,blocked,needsRefresh,unknown,active,activeIndex,view,preview,selectedFileId,newPerson,progress,fields,fieldErrors,identityStale,dirty,creationReady,wantsNew,primaryLabel}=flow;
+const target=computed(()=>check.value?.matches.find(row=>row.id===check.value?.matchedCandidateId));
+const title=computed(()=>view.value==='identity'?'核对身份':view.value==='material'?'补充简历':'入库检查');
+const primaryDisabled=computed(()=>!props.enabled||blocked.value||busy.value||loading.value||identityStale.value||(!check.value&&!needsRefresh.value&&!unknown.value));
+function primaryAction(){const id=view.value==='summary'?check.value?.uneditableSourceIds?.[0]:null;if(id){emit('update:modelValue',false);emit('inspect',id);}else void flow.primaryAction();}
+function close(){if(!busy.value)emit('update:modelValue',false);}
+function upload(event:Event){const input=event.target as HTMLInputElement,file=input.files?.[0];if(file)void flow.upload(file);input.value='';}
 </script>
-
 <template>
-  <el-dialog :model-value="modelValue" title="合并入库" width="560px" class="intake-merge-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @update:model-value="value=>!busy&&emit('update:modelValue',value)">
-    <p class="merge-summary">将 {{ selectedRows.length }} 条投递归入同一人才，保留各次来源和简历。</p>
-    <ul class="merge-receipts" aria-label="所选投递"><li v-for="row in selectedRows" :key="row.id"><strong>{{ intakeListName(row).text }}</strong><span>{{ row.positionName || '岗位待确认' }} · {{ intakeListTime(row).text }} · {{ row.mail?.mailboxName || '手工登记' }}</span><span v-if="identityLabels.has(row.id)">身份核对：{{ identityLabels.get(row.id) }}</span></li></ul>
-    <el-alert v-if="checking" title="正在核对姓名及个人联系方式…" type="info" :closable="false"/>
-    <el-alert v-else-if="checkError" :title="checkError" type="error" :closable="false"><el-button link @click="checkIdentity">重试核对</el-button></el-alert>
-    <el-alert v-else-if="sourceCheck&&!sourceCheck.allowed" :title="sourceCheck.issues[0]||'身份尚未核实，暂不能合并。'" type="error" :closable="false"><p>请关闭后逐份核对，再重新选择。</p></el-alert>
-    <el-alert v-else-if="targetCheck&&!targetCheck.allowed" :title="targetCheck.issues[0]||'所选人才身份尚未核实。'" type="error" :closable="false"/>
-    <p v-else-if="sourceCheck?.allowed" class="merge-note">{{ target?'所选人才及投递身份核对通过。':'投递身份核对通过，请选择已有的人才或新建人才。' }}</p>
-    <el-form label-position="top" :disabled="busy||unknown||!enabled">
-      <el-form-item label="归入人才" required><el-select v-model="target" filterable remote :remote-method="search" :loading="searching" placeholder="搜索姓名、手机号，选择已有的人才" aria-label="归入人才" @visible-change="value=>value&&search()"><el-option v-for="option in options" :key="option.id" :value="option.id" :label="[option.name,option.phone?'尾号 '+option.phone.slice(-4):option.reason].filter(Boolean).join(' · ')"/></el-select><p v-if="searchError" class="merge-error" role="alert">{{ searchError }} <el-button link @click="search()">重试搜索</el-button></p></el-form-item>
-      <el-checkbox v-model="confirmed" :disabled="checking||!sourceCheck?.allowed" aria-label="已核实为同一人">已核实为同一人</el-checkbox>
+ <el-dialog :model-value="modelValue" :title="title" width="600px" class="intake-filing-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @update:model-value="value=>!value&&close()">
+  <p v-if="loading&&!busy" role="status" class="filing-note">正在检索人才库并检查身份…</p>
+  <p v-if="progress" role="status" class="filing-progress">{{ progress }}</p>
+  <template v-if="active">
+   <div class="filing-person"><div><strong>{{ check?.identities.find(row=>row.id===active?.id)?.name||intakeListName(active).text }}</strong><p>{{ active.positionName||'岗位待确认' }} · {{ rows.length }} 条投递</p></div><el-button v-if="intakeHasMaterial(active)" link type="primary" :disabled="busy||unknown" @click="preview=!preview">{{ preview?'收起简历':'查看简历' }}</el-button></div>
+   <template v-if="view==='summary'&&check">
+    <p class="filing-result" :class="{'is-warning':['review','conflict'].includes(check.kind)}" role="status">{{ newPerson?'已核实为其他人，准备新建人才':check.message }}</p>
+    <div v-if="target" class="filing-match"><div><strong>人才库 · {{ target.name }}</strong><el-tag size="small" effect="plain">已有人才</el-tag></div><p>手机号 {{ target.phoneMasked }}<template v-if="target.reason==='email'"> · 个人邮箱 {{ target.emailMasked }}</template></p><p>匹配依据：姓名、{{ target.reason==='phone'?'手机号':'个人邮箱' }}一致</p></div>
+    <template v-if="wantsNew"><div class="filing-match"><p>姓名 {{ filingIdentity(rows[0]).name||'待补全' }}</p><p>手机号 {{ check.identities[0]?.phoneMasked||'待补全' }}</p><p>来源 {{ TALENT_SOURCE_LABELS[rows[0].sourceChannel as keyof typeof TALENT_SOURCE_LABELS]||'待核实' }}</p></div><p v-if="!creationReady" class="filing-note">请先补齐手机号和本次投递的实际来源，再新建人才。</p></template>
+    <template v-if="check.kind==='review'&&!newPerson"><ul class="filing-candidates" aria-label="相关疑似人才"><li v-for="match in check.matches" :key="match.id"><strong>{{ match.name }}</strong><span>{{ match.phoneMasked }}<template v-if="match.reason==='email'"> · {{ match.emailMasked }}</template></span><small>{{ match.reason==='name'?'仅姓名相似，尚未确认身份':match.compatible?'联系方式匹配，仍需排除其他同人档案':'联系方式有命中，但身份存在差异' }}</small></li></ul><el-button v-if="check.canCreate&&!check.limited" link :disabled="busy||unknown" @click="newPerson=true">已核实不是以上人才，另建人才</el-button></template>
+    <p v-if="check.kind==='existing'" class="filing-note">保留本次投递及简历，追加到该档案；原人才资料保持不变。</p>
+    <p v-if="wantsNew&&creationReady" class="filing-note">以本页核对的身份信息建档；原简历及完整识别结果保留，其他资料可在人才详情完善。</p>
+    <p v-if="check.kind==='unidentified'" class="filing-note">识别或补全当前简历后，本页自动重新检查。</p>
+   </template>
+   <template v-if="view!=='summary'">
+    <el-select v-if="rows.length>1" :model-value="activeIndex" aria-label="核对哪份投递" :disabled="busy||unknown||dirty" @change="value=>flow.selectRow(Number(value))"><el-option v-for="(row,index) in rows" :key="row.id" :value="index" :label="'第 '+(index+1)+' 份 · '+intakeListTime(row).text"/></el-select>
+    <el-form v-if="view==='identity'" label-position="top" :disabled="busy||unknown||blocked">
+     <div class="filing-fields"><el-form-item label="姓名" :error="fieldErrors.name"><el-input v-model="fields.name" maxlength="50" aria-label="核对姓名"/></el-form-item><el-form-item label="手机号" :error="fieldErrors.phone"><el-input v-model="fields.phone" maxlength="20" aria-label="核对手机号"/></el-form-item></div>
+     <el-form-item label="个人邮箱" :error="fieldErrors.email"><el-input v-model="fields.email" maxlength="100" aria-label="核对个人邮箱"/></el-form-item>
+     <el-form-item label="本次投递的实际来源" :error="fieldErrors.sourceChannel"><el-select v-model="fields.sourceChannel" clearable placeholder="核实后选择实际来源" aria-label="核对来源"><el-option v-for="source in TALENT_SOURCE_CHANNELS" :key="source" :label="TALENT_SOURCE_LABELS[source]" :value="source"/></el-select></el-form-item>
     </el-form>
-    <p class="merge-note">原人才资料、跟进和应聘不变。不同简历保留在投递记录，相同内容不重复加入人才主附件。</p>
-    <el-alert v-if="error" :title="error" type="error" :closable="false" class="merge-feedback"><el-button v-if="stale" link :disabled="busy" @click="refreshRows">刷新所选投递</el-button></el-alert>
-    <template #footer><div class="merge-actions"><el-button :disabled="busy" @click="emit('update:modelValue',false)">关闭</el-button><el-button :disabled="!canCreate" @click="createTalent">新建人才</el-button><el-button type="primary" :loading="busy" :disabled="!canSubmit" @click="submit">{{ unknown?'重试合并':'合并入库' }}</el-button></div></template>
-  </el-dialog>
+    <el-alert v-if="identityStale" title="投递已更新，填写已保留；请核对原简历及最新记录后再保存。" type="warning" :closable="false"><p>最新姓名：{{ filingIdentity(active).name||'未填写' }}；手机号：{{ check?.identities.find(row=>row.id===active?.id)?.phoneMasked||'待核对' }}</p><el-button link @click="flow.acceptLatestVersion">已核对，保留填写</el-button></el-alert>
+    <div v-if="view==='material'" class="filing-material"><label class="filing-upload"><span>上传简历（单份不超过20MB）</span><input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" :disabled="busy||unknown||blocked||needsRefresh||dirty" aria-label="补充简历文件" @change="upload"></label><IntakeMailAttachments v-if="active.transport==='email'" :intake-id="active.id" :revision="active.revision" :disabled="busy||unknown||blocked||needsRefresh||dirty" @extract="flow.extract"/></div>
+    <div class="filing-subactions"><el-button v-if="intakeHasMaterial(active)" link type="primary" :disabled="busy||unknown||dirty||blocked" @click="flow.identify(true)">{{ active.parseStatus==='succeeded'?'重新识别简历':'识别简历' }}</el-button><el-button v-if="view==='identity'" link :disabled="busy||unknown||dirty" @click="view='material'">补充简历</el-button><el-button v-if="view==='material'" link :disabled="busy||unknown" @click="flow.editIdentity">手工核对身份</el-button><el-button link :disabled="busy||unknown||dirty" @click="view='summary'">返回检查结果</el-button></div>
+   </template>
+   <el-collapse v-if="view==='summary'" class="filing-receipts"><el-collapse-item :title="'本次投递 '+rows.length+' 条'" name="receipts"><ul><li v-for="(row,index) in rows" :key="row.id"><div><strong>{{ intakeListName(row).text }}</strong><p>{{ intakeListTime(row).text }} · {{ row.mail?.mailboxName||'手工登记' }}</p></div><el-button link type="primary" :disabled="busy||unknown" @click="flow.selectRow(index);flow.editIdentity()">核对这份</el-button></li></ul></el-collapse-item></el-collapse>
+   <div v-if="preview" class="filing-preview"><RecruitmentIntakeResume :intake-id="active.id" :files="active.files" :body-text="active.mail?.bodyText" :active="preview" @select="selectedFileId=$event"/></div>
+  </template>
+  <el-alert v-if="result" :title="result" type="success" :closable="false"/>
+  <el-alert v-if="error" :title="error" type="error" :closable="false" class="filing-error"/>
+  <template #footer><div class="filing-footer"><el-button :disabled="busy" @click="close">返回列表</el-button><el-button v-if="!unknown" link :disabled="busy||loading||blocked||dirty&&!needsRefresh" @click="flow.refresh">刷新检查</el-button><el-button type="primary" :loading="busy" :disabled="primaryDisabled" @click="primaryAction">{{ view==='summary'&&check?.uneditableSourceIds?.length?'查看关联记录':primaryLabel }}</el-button></div></template>
+ </el-dialog>
 </template>
-
 <style scoped>
-.merge-summary{margin:0 0 12px;line-height:1.6;color:var(--el-text-color-primary)}
-.merge-receipts{list-style:none;margin:0 0 20px;padding:0;max-height:240px;overflow:auto;border-block:1px solid var(--el-border-color-lighter)}
-.merge-receipts li{padding:10px 0;display:grid;gap:4px;overflow-wrap:anywhere}.merge-receipts li+li{border-top:1px solid var(--el-border-color-lighter)}
-.merge-receipts span,.merge-note{font-size:13px;line-height:1.6;color:var(--el-text-color-regular)}
-.el-select{width:100%}.merge-error{color:var(--el-color-danger);margin:8px 0 0}.merge-feedback{margin-top:12px}.merge-actions{display:flex;justify-content:flex-end;gap:8px}.merge-actions .el-button+.el-button{margin-left:0}
-@media(max-width:767px){.merge-actions{flex-wrap:wrap}.merge-actions .el-button{min-height:44px;flex:1}.merge-receipts{max-height:30vh}}
+.filing-person{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;margin-bottom:18px;overflow-wrap:anywhere}.filing-person strong{font-size:20px}.filing-person p,.filing-note,.filing-match p,.filing-receipts p{margin:5px 0;color:var(--el-text-color-regular);font-size:13px;line-height:1.7}.filing-result{font-weight:600;color:var(--el-color-primary);margin:0 0 16px}.filing-result.is-warning{color:var(--el-color-warning-dark-2)}.filing-match{border:1px solid var(--el-border-color-light);padding:12px 16px;border-radius:6px;margin-bottom:14px}.filing-match>div{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.filing-candidates{list-style:none;padding:0;border:1px solid var(--el-border-color-light);border-radius:6px;margin:0 0 12px}.filing-candidates li{display:grid;grid-template-columns:1fr auto;gap:4px 12px;padding:10px 14px;overflow-wrap:anywhere}.filing-candidates li+li{border-top:1px solid var(--el-border-color-lighter)}.filing-candidates span,.filing-candidates small{font-size:13px;color:var(--el-text-color-regular)}.filing-candidates small{grid-column:1/-1}.filing-fields{display:grid;grid-template-columns:1fr 1fr;gap:16px}.el-select{width:100%}.el-form{margin-top:16px}.filing-subactions,.filing-material{display:flex;gap:12px;flex-wrap:wrap;align-items:center}.filing-upload{display:grid;gap:6px;color:var(--el-text-color-regular);font-size:13px}.filing-upload input{max-width:100%}.filing-preview{margin-top:16px;min-width:0}.filing-progress{color:var(--el-color-primary);margin:0 0 16px}.filing-receipts{margin-top:16px}.filing-receipts ul{list-style:none;margin:0;padding:0}.filing-receipts li{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 0;overflow-wrap:anywhere}.filing-footer{display:flex;justify-content:flex-end;align-items:center;gap:10px}.filing-footer .el-button+.el-button{margin-left:0}.filing-error{margin-top:12px}@media(max-width:767px){.filing-fields{grid-template-columns:1fr;gap:0}.filing-footer>.el-button{min-height:44px}.filing-footer{flex-wrap:wrap}.filing-person strong{font-size:18px}.filing-candidates li{grid-template-columns:1fr}.filing-receipts li{align-items:flex-start}}
 </style>
-<style>.intake-merge-dialog{max-width:calc(100vw - 24px)}</style>
+<style>.intake-filing-dialog{max-width:calc(100vw - 24px);max-height:90dvh;display:flex;flex-direction:column;margin-top:5dvh}.intake-filing-dialog>.el-dialog__body{overflow:auto;min-height:0}.intake-filing-dialog>.el-dialog__footer{flex-shrink:0}</style>

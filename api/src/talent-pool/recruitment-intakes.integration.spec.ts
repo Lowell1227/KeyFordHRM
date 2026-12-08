@@ -73,6 +73,68 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     await post(editor,'/recruitment-intakes/merge',{requestId:randomUUID(),existingCandidateId:target.id,samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision},{id:b.id,expectedRevision:b.revision}]}).expect(400);
     expect((await intakes.detail(a.id,editor)).candidateId).toBeNull();expect((await intakes.detail(b.id,editor)).candidateId).toBeNull();
   });
+  it('precheck: finds an older exact talent beyond the first page without parsing or writing',async()=>{
+    const identity={...candidate(),name:'Synthetic precheck older talent'},target=await new TalentsService(db).create(identity,editor);
+    for(let n=0;n<22;n++)await new TalentsService(db).create({...candidate(),name:`Synthetic unrelated precheck ${n}`},editor);
+    const row=await uploaded({candidateDraft:identity}),before=await db.recruitmentIntake.findUniqueOrThrow({where:{id:row.id}}),count=await db.talentCandidate.count();resumes.parse.mockClear();resumes.parseText.mockClear();
+    const check=(await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:row.id,expectedRevision:row.revision}]}).expect(201)).body;
+    expect(check).toMatchObject({kind:'existing',matchedCandidateId:target.id,canCreate:false});expect(check.matches).toHaveLength(1);expect(JSON.stringify(check)).not.toContain(identity.phone);
+    expect(await db.recruitmentIntake.findUniqueOrThrow({where:{id:row.id}})).toEqual(before);expect(await db.talentCandidate.count()).toBe(count);expect(resumes.parse).not.toHaveBeenCalled();expect(resumes.parseText).not.toHaveBeenCalled();
+  });
+  it('precheck: distinguishes new, name-only review, missing identity and a real identity conflict',async()=>{
+    const identity={...candidate(),name:'虚构预检丙'},fresh=await uploaded({candidateDraft:identity}),ref=(row:{id:string;revision:number})=>({intakes:[{id:row.id,expectedRevision:row.revision}]});
+    expect((await post(editor,'/recruitment-intakes/filing-check',ref(fresh)).expect(201)).body).toMatchObject({kind:'new',canCreate:true});
+    await new TalentsService(db).create({...candidate(),name:identity.name},editor);
+    const review=(await post(editor,'/recruitment-intakes/filing-check',ref(fresh)).expect(201)).body;expect(review).toMatchObject({kind:'review',canCreate:true});expect(review.matches[0].reason).toBe('name');
+    const mail=await db.recruitmentIntake.create({data:{transport:'email',state:'pending_review',ownerId:editor.id,createdById:editor.id,mailboxKey:'synthetic-precheck-hint',messageId:randomUUID(),sourcePartId:'body',receivedAt:new Date(),subject:identity.name+' | 8年，应聘设计师',bodyText:'Synthetic resume body'}});
+    const unknown=(await post(editor,'/recruitment-intakes/filing-check',ref(mail)).expect(201)).body;expect(unknown).toMatchObject({kind:'unidentified',canCreate:false});expect(unknown.identities[0].name).toBe('');expect(unknown.matches).toHaveLength(1);
+    const other=await uploaded({candidateDraft:{...identity,name:'虚构预检丁'}});expect((await post(editor,'/recruitment-intakes/filing-check',{intakes:[...ref(fresh).intakes,...ref(other).intakes]}).expect(201)).body).toMatchObject({kind:'conflict',canCreate:false});
+    await post(reader,'/recruitment-intakes/filing-check',ref(fresh)).expect(403);await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:fresh.id,expectedRevision:fresh.revision+1}]}).expect(409);
+  });
+  it('precheck: rechecks the chosen decision in the final transaction and keeps old request retries idempotent',async()=>{
+    const identity={...candidate(),name:'Synthetic precheck final race'},row=await uploaded({candidateDraft:identity}),requestId=randomUUID();
+    expect((await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:row.id,expectedRevision:row.revision}]}).expect(201)).body.kind).toBe('new');
+    const target=await new TalentsService(db).create({...candidate(),name:identity.name},editor);
+    await post(editor,`/recruitment-intakes/${row.id}/confirm`,{requestId,expectedRevision:row.revision,mode:'candidate_only',candidate:identity,filingDecision:'new'}).expect(409);
+    expect((await intakes.detail(row.id,editor)).candidateId).toBeNull();
+    const body={requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_only',candidate:identity,filingDecision:'new_after_review'};
+    const created=(await post(editor,`/recruitment-intakes/${row.id}/confirm`,body).expect(201)).body;await post(editor,`/recruitment-intakes/${row.id}/confirm`,body).expect(201);expect(created.candidateId).not.toBe(target.id);
+    const a=await uploaded({candidateDraft:identity});await post(editor,'/recruitment-intakes/merge',{requestId:randomUUID(),existingCandidateId:target.id,filingDecision:'existing',samePersonConfirmed:true,intakes:[{id:a.id,expectedRevision:a.revision}]}).expect(409);
+  });
+  it('precheck: list decisions include the original associated sources and normalized name recall',async()=>{
+    const identity={...candidate(),name:'虚构关联预检甲'},target=await new TalentsService(db).create(identity,editor),root=await uploaded({candidateDraft:identity});
+    const legacy=await db.recruitmentIntake.create({data:{transport:'manual',state:'closed',ownerId:editor.id,createdById:editor.id,associatedToId:root.id,closeReason:'Synthetic legacy association'}});
+    const page=(await get(editor,'/recruitment-intakes?grouped=true&keyword='+encodeURIComponent(identity.name)+'&page=1&pageSize=20').expect(200)).body;
+    expect(page.items.find((row:{id:string})=>row.id===root.id).filingCheck.kind).toBe('unidentified');expect(page.items.find((row:{id:string})=>row.id===root.id).filingCheck.uneditableSourceIds).toEqual([legacy.id]);expect((await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:root.id,expectedRevision:root.revision}]}).expect(201)).body.uneditableSourceIds).toEqual([legacy.id]);
+    const first=await uploaded({candidateDraft:identity});expect((await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:first.id,expectedRevision:first.revision},{id:root.id,expectedRevision:root.revision}]}).expect(201)).body.uneditableSourceIds).toEqual([legacy.id]);
+    const normalized={...candidate(),name:'虚构规范名乙'},fresh=await uploaded({candidateDraft:normalized});await new TalentsService(db).create({...candidate(),name:'虚构 规范名乙'},editor);
+    const check=(await post(editor,'/recruitment-intakes/filing-check',{intakes:[{id:fresh.id,expectedRevision:fresh.revision}]}).expect(201)).body;expect(check).toMatchObject({kind:'review',canCreate:true});expect(check.matches[0].name).toBe('虚构 规范名乙');expect(target.id).toBeTruthy();
+  });
+  it('precheck: fails closed when search fails, excludes deleted talents and never bypasses an exact contact conflict',async()=>{
+    const identity={...candidate(),name:'Synthetic contact conflict precheck'},row=await uploaded({candidateDraft:identity});
+    const target=await new TalentsService(db).create({...identity,name:'Synthetic different verified identity'},editor);
+    const ref={intakes:[{id:row.id,expectedRevision:row.revision}]};
+    expect((await post(editor,'/recruitment-intakes/filing-check',ref).expect(201)).body).toMatchObject({kind:'review',canCreate:false});
+    const before=await db.talentCandidate.count();await post(editor,`/recruitment-intakes/${row.id}/confirm`,{requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_only',candidate:identity,filingDecision:'new_after_review'}).expect(409);
+    expect(await db.talentCandidate.count()).toBe(before);expect((await intakes.detail(row.id,editor)).candidateId).toBeNull();
+    await db.talentCandidate.update({where:{id:target.id},data:{deletedAt:new Date()}});
+    expect((await post(editor,'/recruitment-intakes/filing-check',ref).expect(201)).body).toMatchObject({kind:'new',canCreate:true,matches:[]});
+    const broken=jest.spyOn(db,'$transaction').mockRejectedValueOnce(new Error('Synthetic unavailable search'));
+    try{await expect(intakes.filingCheck(ref,editor)).rejects.toThrow('Synthetic unavailable search');}finally{broken.mockRestore();}
+    await post(editor,'/recruitment-intakes/filing-check',{intakes:[]}).expect(400);
+  });
+  it('precheck: final filing holds a talent identity snapshot against a concurrent ordinary writer',async()=>{
+    const identity={...candidate(),name:'Synthetic serialized filing',email:'filing-'+randomUUID()+'@example.test'},row=await uploaded({candidateDraft:identity});
+    let entered!:()=>void,release!:()=>void,wrote=false;
+    const atCheck=new Promise<void>(resolve=>{entered=resolve;}),gate=new Promise<void>(resolve=>{release=resolve;});
+    const service=intakes as unknown as {requireFilingDecision:(...args:any[])=>Promise<void>},original=service.requireFilingDecision.bind(intakes);
+    const spy=jest.spyOn(service,'requireFilingDecision').mockImplementationOnce(async(...args:any[])=>{await original(...args);entered();await gate;});
+    const filing=intakes.confirm(row.id,{requestId:randomUUID(),expectedRevision:row.revision,mode:'candidate_only',candidate:identity,filingDecision:'new'},editor);
+    await atCheck;
+    expect(await other.talentCandidate.count({where:{name:identity.name}})).toBe(0);
+    const writer=new TalentsService(other).create({...candidate(),name:'Synthetic concurrent writer',email:identity.email},second).then(value=>{wrote=true;return value;});
+    try{await new Promise(resolve=>setTimeout(resolve,150));expect(wrote).toBe(false);}finally{release();spy.mockRestore();await Promise.all([filing,writer]);}
+  });
   it('safety: undoes a batch atomically and retains the talent, originals and audit',async()=>{
     const identity=candidate(),target=await new TalentsService(db).create(identity,editor);
     const a=await uploaded({candidateDraft:identity}),b=await uploaded({candidateDraft:identity});

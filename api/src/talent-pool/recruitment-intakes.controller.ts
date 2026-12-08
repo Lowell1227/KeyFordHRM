@@ -24,6 +24,7 @@ export class RecruitmentIntakesController {
   @Post() create(@Body() input:CreateRecruitmentIntakeDto,@CurrentUser() user:AuthUser){return this.intakes.create(input,user);}
   @Post('merge') merge(@Body() input:MergeRecruitmentIntakesDto,@CurrentUser() user:AuthUser){return this.intakes.merge(input,user);}
   @Post('merge-check') checkMerge(@Body() input:CheckRecruitmentIntakesMergeDto,@CurrentUser() user:AuthUser){return this.intakes.checkMerge(input,user);}
+  @Post('filing-check') filingCheck(@Body() input:CheckRecruitmentIntakesMergeDto,@CurrentUser() user:AuthUser){return this.intakes.filingCheck(input,user);}
   @Get(':id/merge-undo') mergeUndo(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.mergeUndo(id,user);}
   @Post(':id/undo-merge') undoMerge(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:UndoRecruitmentIntakesMergeDto,@CurrentUser() user:AuthUser){return this.intakes.undoMerge(id,input,user);}
   @Get('mailboxes') @Header('Cache-Control','no-store, private') mailboxes(@CurrentUser() user:AuthUser){return this.intakes.mailboxes(user);}
