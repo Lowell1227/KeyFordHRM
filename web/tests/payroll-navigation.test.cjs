@@ -43,16 +43,45 @@ test('capability-specific pages and original admin planning fallback', () => {
 test('payroll menus prioritize monthly actions and place personal access after operating tools', () => {
   const all = actor(['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle']);
   const group = buildNavigation(routes, all).find(row => row.key === 'compensation');
-  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '考勤核对', '核算记录', '工资审批', '工资结果', '工资资料', '扣缴资料', '资料审核', '我的薪酬权限']);
-  assert.equal(group.groups.find(row => row.key === 'compensation:materials').label, '资料准备');
+  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '考勤核对', '工资审批', '工资资料', '社保、公积金与个税', '资料审核', '工资计算记录', '工资与付款记录', '我的薪酬权限']);
   for (const route of payroll()) assert.equal(route.meta.title, route.meta.navigation.label);
   assert.equal(group.defaultPath, '/payroll/monthly');
   for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '工资审批', '我的薪酬权限']);
-  assert.deepEqual(buildNavigation(routes, actor(['payroll_export'])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '工资结果', '我的薪酬权限']);
+  assert.deepEqual(buildNavigation(routes, actor(['payroll_export'])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '工资与付款记录', '我的薪酬权限']);
   const monthly = payroll().find(row => row.path === '/payroll/monthly');
   assert.equal(monthly.meta.navigation.order, 0);
   for (const cap of ['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review']) {
     assert.equal(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').defaultPath, '/payroll/monthly');
+  }
+});
+
+test('payroll setup and historical records are separate collapsed groups with unchanged capability paths', () => {
+  const all = actor(['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review']);
+  const groups = buildNavigation(routes, all).find(row => row.key === 'compensation').groups;
+  const materials = groups.find(row => row.key === 'compensation:materials');
+  const records = groups.find(row => row.key === 'compensation:records');
+  assert.ok(materials); assert.ok(records, 'payroll records must have their own navigation group');
+  assert.equal(materials.label, '基础资料'); assert.equal(materials.collapsedByDefault, true);
+  assert.deepEqual(materials.items.map(row => [row.path, row.order]), [
+    ['/payroll/standards', 80], ['/payroll/deductions', 90], ['/payroll/parameter-reviews', 100],
+  ]);
+  assert.equal(records.label, '工资记录'); assert.equal(records.collapsedByDefault, true);
+  assert.deepEqual(records.items.map(row => [row.path, row.order]), [['/payroll/batches', 110], ['/payroll/results', 120]]);
+  assert.ok(groups.indexOf(materials) < groups.indexOf(records));
+  for (const [path, order] of [['/payroll/attendance', 40], ['/payroll/approvals', 60], ['/payroll/my-access', 150]]) {
+    assert.equal(payroll().find(route => route.path === path).meta.navigation.order, order);
+  }
+  const expected = [
+    ['payroll_edit', ['/payroll/standards', '/payroll/deductions', '/payroll/parameter-reviews'], ['/payroll/batches']],
+    ['payroll_view', [], ['/payroll/batches', '/payroll/results']],
+    ['payroll_export', [], ['/payroll/results']], ['payroll_settle', [], ['/payroll/results']],
+    ['payroll_parameter_review', ['/payroll/parameter-reviews'], []],
+    ['payroll_review', [], []], ['payroll_approve', [], []], ['attendance_edit', [], []], ['attendance_seal', [], []],
+  ];
+  for (const [capability, materialPaths, recordPaths] of expected) {
+    const visible = buildNavigation(routes, actor([capability])).find(row => row.key === 'compensation').groups;
+    assert.deepEqual(visible.find(row => row.key === 'compensation:materials')?.items.map(row => row.path) ?? [], materialPaths, capability);
+    assert.deepEqual(visible.find(row => row.key === 'compensation:records')?.items.map(row => row.path) ?? [], recordPaths, capability);
   }
 });
 

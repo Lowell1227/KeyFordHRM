@@ -122,3 +122,51 @@ test('公司筛选保持同一月份，单家公司读取失败不伪装完成',
   await expect(page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /准备资料/ })).not.toContainText('已完成');
   await noOverflow(page);
 });
+
+test('薪酬目录用清楚的业务名称，基础资料入口保留工资月份', async ({ page }, testInfo) => {
+  await login(page);
+  await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
+  const sidebar = page.getByRole('complementary', { name: '系统导航' });
+  const materials = sidebar.getByRole('button', { name: '基础资料', exact: true });
+  const records = sidebar.getByRole('button', { name: '工资记录', exact: true });
+  await expect(materials).toHaveAttribute('aria-expanded', 'false');
+  await expect(records).toHaveAttribute('aria-expanded', 'false');
+  await materials.click();
+  const contributions = sidebar.getByRole('button', { name: '社保、公积金与个税', exact: true });
+  await expect(contributions).toBeVisible();
+  await contributions.click();
+  await expect(page).toHaveURL(/\/payroll\/deductions\?/);
+  expect(new URL(page.url()).searchParams.get('month')).toBe('2026-10');
+  await expect(page.getByRole('heading', { name: '社保、公积金与个税', exact: true })).toBeVisible();
+  await expect(materials).toHaveAttribute('aria-expanded', 'true');
+  await noOverflow(page);
+  await page.screenshot({ path: testInfo.outputPath('payroll-materials-menu.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('工资记录按计算和付款区分，直达旧链接展开对应菜单', async ({ page }, testInfo) => {
+  await login(page);
+  await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
+  const sidebar = page.getByRole('complementary', { name: '系统导航' });
+  const records = sidebar.getByRole('button', { name: '工资记录', exact: true });
+  await records.click();
+  await sidebar.getByRole('button', { name: '工资计算记录', exact: true }).click();
+  await expect(page).toHaveURL(/\/payroll\/batches\?/);
+  await expect(page.getByRole('heading', { name: '工资计算记录', exact: true })).toBeVisible();
+  await page.goto('/payroll/results?month=2026-10');
+  await expect(page.getByRole('heading', { name: '工资与付款记录', exact: true })).toBeVisible();
+  await expect(records).toHaveAttribute('aria-expanded', 'true');
+  await expect(sidebar.getByRole('button', { name: '工资与付款记录', exact: true })).toBeVisible();
+  await noOverflow(page);
+  await page.screenshot({ path: testInfo.outputPath('payroll-records-menu.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('审批人只看到已授权的菜单，不出现工资资料或付款入口', async ({ page }) => {
+  await login(page, 'VP001');
+  await page.goto('/payroll/monthly?month=2026-10');
+  const sidebar = page.getByRole('complementary', { name: '系统导航' });
+  await expect(sidebar.getByRole('button', { name: '月度工资', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: '工资审批', exact: true })).toBeVisible();
+  await expect(sidebar.getByRole('button', { name: '基础资料', exact: true })).toHaveCount(0);
+  await expect(sidebar.getByRole('button', { name: '工资记录', exact: true })).toHaveCount(0);
+  await noOverflow(page);
+});

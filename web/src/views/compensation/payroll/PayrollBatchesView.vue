@@ -94,7 +94,7 @@ function gross(row: unknown) { return currentVersion(row as PayrollBatch)?.gross
 const monthQuery = computed(() => ({ subjectId: subjectId.value, month: month.value }));
 const monthState = computed(() => !rows.value.length ? '本月尚无核算批次，先核对已审核工资资料及已封账考勤。' : rows.value.some(row => row.purpose === 'reconciliation')
   ? '真实资料对账核对历史全额；正式工资仅办理待结余额。对账须核到税后实发，再办理首月签收。'
-  : '打开本月批次查看待办；复核审批通过后，再到工资结果办理下载或实发登记。');
+  : '打开本月记录查看待办；复核审批通过后，再到“工资与付款记录”下载工资表或登记实际付款。');
 function openDetail(value: unknown) { const row = value as PayrollBatch; openedFromList = true; void router.push({ path: `${listPath.value}/${row.id}`, query: { ...route.query, subjectId: subjectId.value, month: month.value } }); }
 function closeDetail(value: boolean) {
   if (value || detailBusy.value) return;
@@ -125,8 +125,9 @@ async function closeCreate(value: boolean) {
     <template #feedback>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-else-if="!previewMode && subjectId && !loading && mode === 'batches' && !formalReady" title="正式工资待首月签收" type="info" :closable="false" description="先用已审核资料核对税后实发，再提交首月签收，由指定工资复核人、审批人依次办理。资料本身由经办人的直属主管审核。" />
-      <el-alert v-else-if="!previewMode && subjectId && !loading && mode === 'results' && !rows.length" title="暂无已审批的工资结果" type="info" :closable="false" description="工资全部审批通过后，才能下载最终结果和登记实际发放。" />
-      <div v-if="mode === 'batches' && subjectId && !loading && has('payroll_edit')" class="month-next" role="status"><span>{{ month }} · {{ monthState }}</span><nav aria-label="本月下一步"><RouterLink :to="{ path: '/payroll/standards', query: monthQuery }">工资资料</RouterLink><RouterLink :to="{ path: '/payroll/deductions', query: monthQuery }">扣缴资料</RouterLink><RouterLink v-if="has('attendance_edit') || has('attendance_seal')" :to="{ path: '/payroll/attendance', query: monthQuery }">考勤核对与封账</RouterLink></nav></div>
+      <el-alert v-else-if="!previewMode && subjectId && !loading && mode === 'results' && !rows.length" title="暂无已审批的工资表" type="info" :closable="false" description="工资全部审批通过后，才能下载工资表和登记实际付款。" />
+      <p v-if="mode === 'results'" class="form-note">查看已审批的工资表及后续状态。财务实际付款后在此登记；待登记和已作废的记录也会保留。</p>
+      <div v-if="mode === 'batches' && subjectId && !loading && has('payroll_edit')" class="month-next" role="status"><span>{{ month }} · {{ monthState }}</span><nav aria-label="本月下一步"><RouterLink :to="{ path: '/payroll/standards', query: monthQuery }">工资资料</RouterLink><RouterLink :to="{ path: '/payroll/deductions', query: monthQuery }">社保、公积金与个税</RouterLink><RouterLink v-if="has('attendance_edit') || has('attendance_seal')" :to="{ path: '/payroll/attendance', query: monthQuery }">考勤核对</RouterLink></nav></div>
     </template>
     <template #desktop-list>
       <el-table :data="rows" height="100%" empty-text="暂无工资批次"><el-table-column label="批次 · 核算版本" min-width="190"><template #default="{ row }">{{ row.month }} · {{ calculationVersionLabel(row as PayrollBatch) }}</template></el-table-column><el-table-column prop="payMonth" label="发放月" width="110" /><el-table-column label="用途" width="130"><template #default="{ row }">{{ purposeLabels[row.purpose as keyof typeof purposeLabels] }}</template></el-table-column><el-table-column label="状态" min-width="180"><template #default="{ row }">{{ batchStatus(row as PayrollBatch) }}<el-tag v-if="needsUpdate(row as PayrollBatch)" type="warning" size="small">来源待更新</el-tag></template></el-table-column><el-table-column label="税前核算金额" min-width="150"><template #default="{ row }">{{ gross(row) }}<small class="amount-basis">{{ row.purpose === 'reconciliation' ? '历史全额对账 · 非待付' : '本批待结余额' }}</small></template></el-table-column><el-table-column label="操作" width="100" fixed="right"><template #default="{ row }"><el-button link type="primary" @click="openDetail(row)">查看办理</el-button></template></el-table-column></el-table>

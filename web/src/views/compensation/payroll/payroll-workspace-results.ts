@@ -60,8 +60,8 @@ export function workspaceResultRows(subject: PayrollSubject, batches: PayrollBat
         // Net-row issues already have a stable employee ID; the repeated display-name message adds no ownership evidence.
         continue;
       }
-      if (named.length > 1) { batchIssues.push('本批有同名人员的待核信息，请到原核算记录核对人员归属。'); continue; }
-      if (/^[A-Za-z0-9_-]+：/.test(issue)) { batchIssues.push('本批有人员归属待核的信息，请到原核算记录核对。'); continue; }
+      if (named.length > 1) { batchIssues.push('本批有同名人员的待核信息，请打开原工资记录核对人员归属。'); continue; }
+      if (/^[A-Za-z0-9_-]+：/.test(issue)) { batchIssues.push('本批有人员归属待核的信息，请打开原工资记录核对。'); continue; }
       batchIssues.push(issue);
     }
     return ids.map(employeeId => {
@@ -79,7 +79,7 @@ export function workspaceResultRows(subject: PayrollSubject, batches: PayrollBat
       const calculationLabel = stale ? '来源已变化，需核对' : netRow?.result.status === 'needs_configuration' ? '资料待补'
         : netRow?.result.status === 'needs_review' || lineIssue || issues.length ? '待核对'
           : incompleteMoney ? '金额待核对' : netRow ? '已核算' : amounts.gross === null ? '待核算 / 待补资料' : '仅税前已核算';
-      if (stale) issues.unshift('核算来源已变化，请到原核算记录核对并办理新版。');
+      if (stale) issues.unshift('核算来源已变化，请打开原工资记录核对并办理新版。');
       const paymentLabel = historical ? '历史对账，不办理发放' : batch.purpose === 'trial' ? '试算，不办理发放'
         : version.netPayments?.some(payment => payment.employeeId === employeeId) ? '本批已登记实发'
           : cancelled.includes(employeeId) ? '未付安排已撤销' : '未登记实发';

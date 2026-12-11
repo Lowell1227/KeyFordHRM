@@ -249,7 +249,8 @@ test('personnel operator gets existing archive, entry/exit, recruitment and subj
     '/payroll/monthly', '/payroll/standards', '/payroll/attendance', '/payroll/batches', '/payroll/results']) assert.ok(paths.includes(path), path);
   for (const path of ['/entry-exit?tab=reviews', '/approval', '/publish', '/payroll/approvals', '/talent-hiring']) assert.equal(paths.includes(path), false, path);
   assert.deepEqual(view.state.roleQuickActions.value.filter(row => ['/payroll/monthly', '/payroll/attendance', '/payroll/batches', '/payroll/results'].includes(row.path))
-    .map(row => row.label), ['月度工资', '考勤核对', '核算记录', '工资结果']);
+    .map(row => row.label), ['月度工资', '考勤核对', '工资计算记录', '工资与付款记录']);
+  assert.equal(view.state.roleQuickActions.value.find(row => row.path === '/payroll/deductions').label, '社保、公积金与个税');
   view.auth.user.payrollAccess.subjects = []; await flush();
   assert.equal(view.state.roleQuickActions.value.some(row => row.path.startsWith('/payroll/')), false);
 });

@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import path from 'node:path';
 
 const origin = 'http://127.0.0.1:5175';
-const menuOrder = ['月度工资', '考勤核对', '核算记录', '工资审批', '工资结果', '工资资料', '扣缴资料', '资料审核', '我的薪酬权限'];
+const menuOrder = ['月度工资', '考勤核对', '工资审批', '工资资料', '社保、公积金与个税', '资料审核', '工资计算记录', '工资与付款记录', '我的薪酬权限'];
 async function control(op: 'create' | 'inspect', input = {}) {
   const response = await fetch(`http://127.0.0.1:3011/__readiness-ui/${op}`, { method: 'POST',
     headers: { 'x-readiness-ui-run': process.env.HRM_READINESS_UI_RUN!, 'content-type': 'application/json' }, body: JSON.stringify(input) });
@@ -57,6 +57,7 @@ test('empty approved payer scope has a clear next step; ordered payroll menus re
   const query = `?subjectId=${fixture.subjectId}&month=2026-10`;
   try {
     await login(page, fixture, 'hr', `/payroll/standards${query}&tab=rules&readiness=list&unrelated=setup-ui`);
+    await page.locator('.menu-panel').getByRole('button', { name: '工资记录', exact: true }).click();
     await expect(page.locator('.menu-panel .menu-link')).toHaveText(menuOrder.filter(label => label !== '工资审批'));
     await expect(page.getByRole('combobox', { name: '发薪公司', exact: true })).toBeVisible();
     const listedJobs = page.waitForResponse(response => {
@@ -70,7 +71,7 @@ test('empty approved payer scope has a clear next step; ordered payroll menus re
     await expect(page.getByText('本月暂无已审核的发薪人员', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '同步钉钉考勤', exact: true })).toBeDisabled();
     await screenshot(page, info.project.name, 'empty-attendance');
-    await page.getByRole('button', { name: '核算记录', exact: true }).click();
+    await page.getByRole('button', { name: '工资计算记录', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/batches\?/); assertContext(page, fixture, '/payroll/batches');
     await page.getByRole('button', { name: '考勤核对', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/attendance\?/); assertContext(page, fixture, '/payroll/attendance');

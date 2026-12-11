@@ -74,7 +74,7 @@ function openHandling() { if (handlingTarget.value && !loading.value) void route
       <section v-if="person.batchIssues.length" class="person-issues" aria-label="本批办理提示"><h3>本批办理提示</h3><ul><li v-for="issue in person.batchIssues" :key="issue">{{ issue }}</li></ul></section>
       <section class="person-sources" aria-label="工资项目及来源"><h3>工资项目及来源</h3><details v-for="line in person.lines" :key="line.id"><summary>{{ itemLabels[line.itemCode] || line.itemCode }} · {{ line.attributionMonth }}</summary><dl class="line-amounts"><div><dt>核定全额</dt><dd>{{ workspaceMoney(line.entitlement) ?? '待核对' }}</dd></div><div><dt>历史已确认入薪</dt><dd>{{ workspaceMoney(line.paidBefore) ?? '待核对' }}</dd></div><div><dt>{{ person.purpose === 'reconciliation' ? '历史差额（非待付）' : '本批核算差额' }}</dt><dd>{{ workspaceMoney(line.amount) ?? '待核对' }}</dd></div></dl><PayrollCalculationEvidence :evidence="line.evidence" /></details><p v-if="!person.lines.length" class="person-note">当前版本没有可展示的税前项目明细。</p></section>
       <section v-if="person.netRow" aria-label="扣缴计算依据"><h3>扣缴计算依据</h3><PayrollCalculationEvidence :evidence="person.netRow.result.evidence" /></section>
-      <footer class="person-actions"><p class="person-note">核算、复核审批及实发登记继续在原记录办理，金额与来源以对应版本为准。</p><el-button v-if="handlingTarget" type="primary" @click="openHandling">打开原核算记录</el-button></footer>
+      <footer class="person-actions"><p class="person-note">计算工资、复核审批和登记实际付款继续在原记录办理，金额与来源以对应版本为准。</p><el-button v-if="handlingTarget" type="primary" @click="openHandling">打开原工资记录</el-button></footer>
     </template>
   </section>
 </template>

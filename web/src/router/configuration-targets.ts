@@ -25,7 +25,7 @@ export const configurationTargets = {
     guidance: '请经办选择当前发薪主体和月份，完善工资规则与来源资料并按原流程提交审核。' },
   'payroll-standards': { name: '员工工资资料', owner: '该发薪主体的薪酬经办', path: '/payroll/standards',
     guidance: '请核对当前主体和月份的工资标准、生效日期及任职信息，并提交原审批流程。' },
-  'payroll-deductions': { name: '扣缴资料', owner: '该发薪主体的薪酬经办', path: '/payroll/deductions',
+  'payroll-deductions': { name: '社保、公积金与个税', owner: '该发薪主体的薪酬经办', path: '/payroll/deductions',
     guidance: '请核对当前主体和月份的社保、公积金及个税所需资料，并沿用原有资料审核。' },
   'payroll-attendance-close': { name: '考勤核对与封账', owner: '该发薪主体的考勤经办', path: '/payroll/attendance',
     guidance: '请选择当前发薪主体和归属月，核对考勤异常并办理封账。' },

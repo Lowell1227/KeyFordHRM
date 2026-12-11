@@ -37,7 +37,7 @@ const rosterCompany = computed(() => rosterCompanies.value.find(row => row.subje
 const resultsMode = computed(() => stage.value === 'check' ? 'issues' : stage.value === 'approve' ? 'review' : stage.value === 'finish' ? 'results' : 'all');
 const guidance = computed(() => ({
   prepare: '先核对本月人员和资料。点开待办处理，已核对的内容可以随时回看。',
-  calculate: '在同一张表核对本月人员和金额。点击一人查看计算依据，需要计算或重算时进入对应核算记录。',
+  calculate: '在同一张表核对本月人员和金额。点击一人查看计算依据，需要计算或重算时进入对应的工资计算记录。',
   check: historical.value ? '逐人核对财务已核定的历史实付和扣缴，解释差异后办理独立首月签收。' : '先看待核对人员和来源变化，再查看计算依据。核算、批准与实际付款分别记录。',
   approve: '查看各公司的提交、复核和审批进度，按当前授权进入原流程办理。',
   finish: historical.value ? '本月仅作历史对账。完成独立首月签收后归档。' : '查看有效批准结果，按授权下载、发布工资条或登记实发。实际付款以财务办理为准。',
@@ -95,7 +95,7 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
           <header class="workspace-section-heading"><div><h2>{{ activeStage.label }}</h2><p>{{ guidance }}</p></div><div class="workspace-stage-actions"><template v-if="preparePrimary?.to"><el-button type="primary" :icon="ArrowRight" :disabled="suspended || detailOpen" @click="openTask(preparePrimary)">{{ preparePrimary.to.label }}</el-button><small>{{ preparePrimary.companyName }}</small><el-button v-if="nextStage" link type="primary" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">查看工资总表</el-button></template><el-button v-else-if="nextStage && !loading" type="primary" :icon="ArrowRight" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">{{ stage === 'prepare' ? '查看工资总表' : nextStage.label }}</el-button></div></header>
 
           <section v-if="stage === 'calculate' && calculationEntries.length" class="workspace-calculation-actions" aria-label="各公司核算办理">
-            <details :open="calculationEntries.some(item => item.status !== 'complete')"><summary>各公司核算记录 · {{ calculationEntries.length }}家</summary><div class="workspace-calculation-links"><div v-for="item in calculationEntries" :key="item.id"><span>{{ item.companyName }}</span><el-button :disabled="suspended || detailOpen" @click="openTask(item)">{{ item.to!.label.startsWith('建立') ? '开始核算' : '打开核算记录' }}</el-button></div></div></details>
+            <details :open="calculationEntries.some(item => item.status !== 'complete')"><summary>各公司工资计算记录 · {{ calculationEntries.length }}家</summary><div class="workspace-calculation-links"><div v-for="item in calculationEntries" :key="item.id"><span>{{ item.companyName }}</span><el-button :disabled="suspended || detailOpen" @click="openTask(item)">{{ item.to!.label.startsWith('建立') ? '开始核算' : '打开工资计算记录' }}</el-button></div></div></details>
           </section>
 
           <PayrollWorkspaceResults v-if="resultsVisited" v-show="stage !== 'prepare'" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="resultsMode" @open="openPerson" />

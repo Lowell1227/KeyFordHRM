@@ -352,19 +352,19 @@ export const routes: RouteRecordRaw[] = [
     path: '/payroll/standards',
     name: 'PayrollStandards',
     component: () => import('@/views/compensation/payroll/PayrollStandardsView.vue'),
-    meta: { requiresAuth: true, title: '工资资料', payrollOnly: true, payrollCapabilities: ['payroll_edit'], navigation: { module: 'compensation', label: '工资资料', order: 80, group: 'compensation:materials', groupLabel: '资料准备', collapsedByDefault: true } },
+    meta: { requiresAuth: true, title: '工资资料', payrollOnly: true, payrollCapabilities: ['payroll_edit'], navigation: { module: 'compensation', label: '工资资料', order: 80, group: 'compensation:materials', groupLabel: '基础资料', collapsedByDefault: true } },
   },
   {
       path: '/payroll/deductions',
       name: 'PayrollDeductions',
       component: () => import('@/views/compensation/payroll/PayrollDeductionProfilesView.vue'),
-      meta: {requiresAuth:true,title:'扣缴资料',payrollOnly:true,payrollCapabilities:['payroll_edit'],navigation:{module: 'compensation', label: '扣缴资料', order: 90, group: 'compensation:materials', groupLabel: '资料准备', collapsedByDefault: true}},
+      meta: {requiresAuth:true,title:'社保、公积金与个税',payrollOnly:true,payrollCapabilities:['payroll_edit'],navigation:{module: 'compensation', label: '社保、公积金与个税', order: 90, group: 'compensation:materials', groupLabel: '基础资料', collapsedByDefault: true}},
     },
     {
     path: '/payroll/parameter-reviews',
     name: 'PayrollParameterReviews',
     component: () => import('@/views/compensation/payroll/PayrollParameterReviewsView.vue'),
-    meta: { requiresAuth: true, title: '资料审核', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '资料审核', order: 100, group: 'compensation:materials', groupLabel: '资料准备', collapsedByDefault: true } },
+    meta: { requiresAuth: true, title: '资料审核', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_parameter_review'], navigation: { module: 'compensation', label: '资料审核', order: 100, group: 'compensation:materials', groupLabel: '基础资料', collapsedByDefault: true } },
   },
   {
     path: '/payroll/batches',
@@ -372,7 +372,7 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/compensation/payroll/PayrollBatchesView.vue'),
     props: { mode: 'batches' },
     children: [{ path: ':id', name: 'PayrollBatchDetail', component: () => import('@/views/compensation/payroll/PayrollBatchDetail.vue'), meta: { requiresAuth: true, title: '工资核算详情', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_view'], activeNavigationPath: '/payroll/batches' } }],
-    meta: { requiresAuth: true, title: '核算记录', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_view'], navigation: { module: 'compensation', label: '核算记录', order: 50 } },
+    meta: { requiresAuth: true, title: '工资计算记录', payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_view'], navigation: { module: 'compensation', label: '工资计算记录', order: 110, group: 'compensation:records', groupLabel: '工资记录', collapsedByDefault: true } },
   },
   {
     path: '/payroll/approvals',
@@ -388,13 +388,13 @@ export const routes: RouteRecordRaw[] = [
     component: () => import('@/views/compensation/payroll/PayrollBatchesView.vue'),
     props: { mode: 'results' },
     children: [{ path: ':id', name: 'PayrollResultDetail', component: () => import('@/views/compensation/payroll/PayrollBatchDetail.vue'), meta: { requiresAuth: true, title: '最终结果详情', payrollOnly: true, payrollCapabilities: ['payroll_view', 'payroll_export', 'payroll_settle'], activeNavigationPath: '/payroll/results' } }],
-    meta: { requiresAuth: true, title: '工资结果', payrollOnly: true, payrollCapabilities: ['payroll_view', 'payroll_export', 'payroll_settle'], navigation: { module: 'compensation', label: '工资结果', order: 70 } },
+    meta: { requiresAuth: true, title: '工资与付款记录', payrollOnly: true, payrollCapabilities: ['payroll_view', 'payroll_export', 'payroll_settle'], navigation: { module: 'compensation', label: '工资与付款记录', order: 120, group: 'compensation:records', groupLabel: '工资记录', collapsedByDefault: true } },
   },
   {
     path: '/payroll/my-access',
     name: 'MyPayrollAccess',
     component: () => import('@/views/compensation/payroll/MyPayrollAccessView.vue'),
-    meta: { requiresAuth: true, title: '我的薪酬权限', payrollOnly: true, payrollCapabilities, navigation: { module: 'compensation', label: '我的薪酬权限', order: 110 } },
+    meta: { requiresAuth: true, title: '我的薪酬权限', payrollOnly: true, payrollCapabilities, navigation: { module: 'compensation', label: '我的薪酬权限', order: 150 } },
   },
   {
     path: '/compensation',
