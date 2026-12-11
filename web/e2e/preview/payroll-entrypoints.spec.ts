@@ -13,13 +13,13 @@ test('薪酬经办能从固定预览进入真实核算页', async ({ page }) => 
   await page.getByTestId('nav-module-compensation').click();
   const menu = page.locator('.menu-panel');
   await expect(menu.getByRole('button')).toHaveText([
-    '月度算薪', '考勤与封账', '试算与核算', '结果与补差', '资料与审核', '我的薪酬权限',
+    '月度工资', '考勤核对', '核算记录', '工资结果', '资料准备', '我的薪酬权限',
   ]);
-  const settings = menu.getByRole('button', { name: '资料与审核', exact: true });
+  const settings = menu.getByRole('button', { name: '资料准备', exact: true });
   await expect(settings).toHaveAttribute('aria-expanded', 'false');
-  await menu.getByRole('button', { name: '试算与核算', exact: true }).click();
+  await menu.getByRole('button', { name: '核算记录', exact: true }).click();
   await expect(page).toHaveURL(/\/payroll\/batches/);
-  await expect(page.getByTestId('app-route-title')).toHaveText('试算与核算');
+  await expect(page.getByTestId('app-route-title')).toHaveText('核算记录');
   await settings.click();
   await expect(settings).toHaveAttribute('aria-expanded', 'true');
   await expect(menu.getByRole('button', { name: '工资资料', exact: true })).toBeVisible();
@@ -38,7 +38,7 @@ test('审批和结果角色按办理顺序显示可用入口', async ({ page }) 
   await page.getByTestId('nav-module-compensation').click();
   const menu = page.locator('.menu-panel');
   await expect(menu.getByRole('button')).toHaveText([
-    '月度算薪', '复核与审批', '结果与补差', '我的薪酬权限',
+    '月度工资', '工资审批', '工资结果', '我的薪酬权限',
   ]);
 });
 
@@ -51,6 +51,6 @@ test('薪酬启用时，无薪酬授权的管理员看概览和配置入口', as
   await expect(overview.getByText('薪酬模块已启用', { exact: true })).toBeVisible();
   await expect(overview.getByRole('link', { name: '查看启用与授权' })).toHaveAttribute('href', /\/system\/configurations\/payroll-access/);
   await expect(page.getByTestId('module-status-compensation')).toHaveCount(0);
-  await expect(page.locator('.menu-panel').getByText('试算与核算', { exact: true })).toHaveCount(0);
+  await expect(page.locator('.menu-panel').getByText('核算记录', { exact: true })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => innerWidth));
 });

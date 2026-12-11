@@ -1,0 +1,54 @@
+import type { PayrollSubject } from '@/types/payroll.types';
+import type { PayrollMonthlyStep, PayrollMonthlySummary } from '@/types/payroll-monthly.types';
+
+export type WorkspaceStage = 'prepare' | 'calculate' | 'check' | 'approve' | 'finish';
+export type WorkspaceSubject = PayrollSubject;
+export interface WorkspaceCompany {
+  subject: WorkspaceSubject;
+  state: 'loading' | 'ready' | 'error';
+  summary?: PayrollMonthlySummary;
+  error?: string;
+}
+export const workspaceStages: Array<{ key: WorkspaceStage; label: string; keys: string[] }> = [
+  { key: 'prepare', label: '准备资料', keys: ['roster', 'standards', 'parameters', 'attendance', 'deductions'] },
+  { key: 'calculate', label: '工资总表', keys: ['calculation'] },
+  { key: 'check', label: '核对结果', keys: ['reconciliation'] },
+  { key: 'approve', label: '复核审批', keys: ['approval'] },
+  { key: 'finish', label: '归档与发放', keys: ['results', 'reconciliation'] },
+];
+export function isWorkspaceStage(value: unknown): value is WorkspaceStage {
+  return typeof value === 'string' && workspaceStages.some(stage => stage.key === value);
+}
+export function workspaceSteps(rows: WorkspaceCompany[], stage: WorkspaceStage) {
+  const keys = workspaceStages.find(item => item.key === stage)!.keys;
+  return rows.flatMap(company => (company.summary?.steps ?? []).filter(step => keys.includes(step.key)).map(step => ({ company, step })));
+}
+export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceStage): { label: string; type: 'info' | 'success' | 'warning' } {
+  if (!rows.length) return { label: '暂无办理范围', type: 'info' };
+  if (rows.some(row => row.state === 'loading')) return { label: '正在核对', type: 'info' };
+  if (rows.some(row => row.state === 'error')) return { label: '待核实', type: 'warning' };
+  const steps = workspaceSteps(rows, stage).map(row => row.step);
+  if (!steps.length) return { label: stage === 'check' ? '查看核对' : '按授权查看', type: 'info' };
+  if (steps.some(step => step.status === 'unavailable')) return { label: '待核实', type: 'warning' };
+  if (steps.some(step => step.status === 'blocked')) return { label: '需先补齐', type: 'warning' };
+  if (steps.some(step => step.status === 'pending')) return { label: '待办理', type: 'info' };
+  if (steps.some(step => step.status === 'waiting')) return { label: '等待办理', type: 'info' };
+  if (rows.some(row => !workspaceSteps([row], stage).length)) return { label: '按授权查看', type: 'info' };
+  return { label: '已完成', type: 'success' };
+}
+export function preferredWorkspaceStage(rows: WorkspaceCompany[]): WorkspaceStage {
+  for (const stage of ['prepare', 'calculate', 'check', 'approve', 'finish'] as const) {
+    if (workspaceSteps(rows, stage).some(row => row.step.status !== 'complete')) return stage;
+  }
+  return workspaceSteps(rows, 'calculate').length ? 'calculate' : 'prepare';
+}
+export function workspaceItems(rows: WorkspaceCompany[], stage: WorkspaceStage, includeComplete: boolean) {
+  return workspaceSteps(rows, stage).filter(({ step }) => includeComplete || step.status !== 'complete').map(({ company, step }) => ({
+    ...step, id: `${company.subject.id}:${step.key}`, subjectId: company.subject.id, companyName: company.subject.name,
+    handler: step.status === 'complete' ? '' : step.handler || '办理人待核实',
+    countText: step.status === 'complete' || step.count === null || step.count === 0 ? '' : `待处理 ${step.count}${['roster', 'standards', 'deductions'].includes(step.key) ? '人' : ['parameters', 'approval'].includes(step.key) ? '份' : '项'}`,
+  }));
+}
+export function workspaceLink(step: Pick<PayrollMonthlyStep, 'to'>, subjectId: string, month: string) {
+  return step.to ? { path: step.to.path, query: { ...step.to.query, subjectId, month } } : null;
+}

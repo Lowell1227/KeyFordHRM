@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import path from 'node:path';
 
 const origin = 'http://127.0.0.1:5175';
-const menuOrder = ['工资资料', '扣缴资料', '资料审核', '考勤与封账', '试算与核算', '复核与审批', '结果与补差'];
+const menuOrder = ['月度工资', '考勤核对', '核算记录', '工资审批', '工资结果', '工资资料', '扣缴资料', '资料审核', '我的薪酬权限'];
 async function control(op: 'create' | 'inspect', input = {}) {
   const response = await fetch(`http://127.0.0.1:3011/__readiness-ui/${op}`, { method: 'POST',
     headers: { 'x-readiness-ui-run': process.env.HRM_READINESS_UI_RUN!, 'content-type': 'application/json' }, body: JSON.stringify(input) });
@@ -57,22 +57,22 @@ test('empty approved payer scope has a clear next step; ordered payroll menus re
   const query = `?subjectId=${fixture.subjectId}&month=2026-10`;
   try {
     await login(page, fixture, 'hr', `/payroll/standards${query}&tab=rules&readiness=list&unrelated=setup-ui`);
-    await expect(page.locator('.menu-panel .menu-link')).toHaveText(menuOrder.filter(label => label !== '复核与审批'));
+    await expect(page.locator('.menu-panel .menu-link')).toHaveText(menuOrder.filter(label => label !== '工资审批'));
     await expect(page.getByRole('combobox', { name: '发薪公司', exact: true })).toBeVisible();
     const listedJobs = page.waitForResponse(response => {
       const url = new URL(response.url());
       return url.pathname === '/api/v1/payroll/attendance/dingtalk/jobs' && response.request().method() === 'GET'
         && url.searchParams.get('subjectId') === fixture.subjectId && url.searchParams.get('month') === '2026-10';
     });
-    await page.getByRole('button', { name: '考勤与封账', exact: true }).click();
+    await page.getByRole('button', { name: '考勤核对', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/attendance\?/); assertContext(page, fixture, '/payroll/attendance');
     expect((await listedJobs).status()).toBe(200);
     await expect(page.getByText('本月暂无已审核的发薪人员', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '同步钉钉考勤', exact: true })).toBeDisabled();
     await screenshot(page, info.project.name, 'empty-attendance');
-    await page.getByRole('button', { name: '试算与核算', exact: true }).click();
+    await page.getByRole('button', { name: '核算记录', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/batches\?/); assertContext(page, fixture, '/payroll/batches');
-    await page.getByRole('button', { name: '考勤与封账', exact: true }).click();
+    await page.getByRole('button', { name: '考勤核对', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/attendance\?/); assertContext(page, fixture, '/payroll/attendance');
     await page.getByRole('button', { name: '维护工资规则', exact: true }).click();
     await expect(page).toHaveURL(/\/payroll\/standards\?/); assertContext(page, fixture, '/payroll/standards', { tab: 'rules' });
@@ -86,7 +86,7 @@ test('empty approved payer scope has a clear next step; ordered payroll menus re
     await page.getByRole('dialog', { name: '工资规则草稿', exact: true }).locator('.el-drawer__close-btn').click();
     for (const role of ['reviewer', 'approver'] as const) {
       await login(page, fixture, role, `/payroll/approvals${query}`);
-      await expect(page.locator('.menu-panel .menu-link')).toHaveText(['复核与审批']);
+      await expect(page.locator('.menu-panel .menu-link')).toHaveText(['月度工资', '工资审批', '我的薪酬权限']);
       await expect(page.getByRole('button', { name: '新建核算', exact: true })).toHaveCount(0);
       await expect(page.getByRole('button', { name: '下载加密工资表', exact: true })).toHaveCount(0);
       await screenshot(page, info.project.name, `${role}-menus`);

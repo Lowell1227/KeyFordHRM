@@ -29,21 +29,25 @@ async function noOverflow(page: Page) {
 
 test('四家公司同月进度可一起核对并切换原办理范围', async ({ page }, testInfo) => {
   const companies = await login(page);
-  await page.goto(`/payroll/monthly?subjectId=${companies[0].id}&month=2026-10`);
-  const progress = page.getByTestId('payroll-company-progress');
-  await expect(progress).toBeVisible();
-  await expect(progress.locator('li')).toHaveCount(4);
-  await expect(progress.getByText('正在核对…', { exact: true })).toHaveCount(0);
-  for (const company of companies.slice(1)) {
-    await progress.locator(`[data-company="${company.id}"]`).getByRole('button', { name: '查看进度' }).click();
+  await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
+  const workspace = page.getByTestId('payroll-workspace');
+  const records = page.locator('[data-testid="workspace-payroll-row"]:visible');
+  await expect(workspace).toBeVisible();
+  await expect(records).toHaveCount(8);
+  const selector = workspace.locator('label').filter({ has: page.getByRole('combobox', { name: '发薪公司' }) }).locator('.el-select__wrapper');
+  for (const [index, company] of companies.entries()) {
+    await selector.click();
+    await page.getByRole('option').nth(index + 1).click();
     await expect(page).toHaveURL(new RegExp(`subjectId=${company.id}.*month=2026-10|month=2026-10.*subjectId=${company.id}`));
-    await expect(progress.locator(`[data-company="${company.id}"]`)).toHaveAttribute('aria-current', 'true');
+    await expect(records).toHaveCount(2);
   }
+  await selector.click(); await page.getByRole('option', { name: '全部授权公司', exact: true }).click();
+  await expect(records).toHaveCount(8);
+  await expect(workspace).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByTestId('monthly-purpose')).toHaveCount(1);
   await expect(page.getByTestId('monthly-purpose')).toBeVisible();
   await expect(page.getByTestId('monthly-purpose')).toHaveText('隔离验证');
-  await expect(page.getByText('正在核对当月办理状态…', { exact: true })).toHaveCount(0);
-  await expect(progress).not.toContainText('税后实发');
+  await expect(workspace).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('companies.png'), fullPage: true });
 });
@@ -91,5 +95,6 @@ test('预览入口可用虚构经办身份正常登录', async ({ page }) => {
   await page.getByTestId('preview-login').click();
   await expect(page).toHaveURL(/\/dashboard$/);
   await page.goto('/payroll/monthly?month=2026-10');
-  await expect(page.getByTestId('payroll-company-progress').locator('li')).toHaveCount(4);
+  await expect(page.getByTestId('payroll-workspace')).toBeVisible();
+  await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
 });

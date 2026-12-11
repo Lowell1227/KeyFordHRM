@@ -43,14 +43,38 @@ test('capability-specific pages and original admin planning fallback', () => {
 test('payroll menus prioritize monthly actions and place personal access after operating tools', () => {
   const all = actor(['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle']);
   const group = buildNavigation(routes, all).find(row => row.key === 'compensation');
-  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '考勤与封账', '试算与核算', '复核与审批', '结果与补差', '工资资料', '扣缴资料', '资料审核', '我的薪酬权限']);
+  assert.deepEqual(group.groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '考勤核对', '核算记录', '工资审批', '工资结果', '工资资料', '扣缴资料', '资料审核', '我的薪酬权限']);
+  assert.equal(group.groups.find(row => row.key === 'compensation:materials').label, '资料准备');
+  for (const route of payroll()) assert.equal(route.meta.title, route.meta.navigation.label);
   assert.equal(group.defaultPath, '/payroll/monthly');
-  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '复核与审批', '我的薪酬权限']);
-  assert.deepEqual(buildNavigation(routes, actor(['payroll_export'])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度算薪', '结果与补差', '我的薪酬权限']);
+  for (const cap of ['payroll_review', 'payroll_approve']) assert.deepEqual(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '工资审批', '我的薪酬权限']);
+  assert.deepEqual(buildNavigation(routes, actor(['payroll_export'])).find(row => row.key === 'compensation').groups.flatMap(row => row.items.map(item => item.label)), ['月度工资', '工资结果', '我的薪酬权限']);
   const monthly = payroll().find(row => row.path === '/payroll/monthly');
   assert.equal(monthly.meta.navigation.order, 0);
   for (const cap of ['attendance_edit', 'attendance_seal', 'payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle', 'payroll_parameter_review']) {
     assert.equal(buildNavigation(routes, actor([cap])).find(row => row.key === 'compensation').defaultPath, '/payroll/monthly');
+  }
+});
+
+test('monthly employee detail keeps the monthly parent selected and requires readable payroll capabilities', () => {
+  const monthly = payroll().find(route => route.path === '/payroll/monthly');
+  const detail = monthly.children?.find(route => route.name === 'PayrollMonthlyEmployeeDetail');
+  assert.ok(detail, 'monthly employee detail route must exist');
+  assert.equal(detail.path, 'batches/:batchId/people/:employeeId');
+  assert.equal(detail.meta.title, '个人工资明细');
+  assert.equal(detail.meta.activeNavigationPath, '/payroll/monthly');
+  assert.equal(detail.meta.requiresAuth, true);
+  assert.equal(detail.meta.payrollOnly, true);
+  const readable = ['payroll_edit', 'payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle'];
+  assert.deepEqual(detail.meta.payrollCapabilities, readable);
+  for (const capability of readable) assert.equal(canAccessRoute(detail, actor([capability])), true, capability);
+  for (const capability of ['attendance_edit', 'attendance_seal', 'payroll_parameter_review']) {
+    const user = actor([capability]);
+    assert.equal(canAccessRoute(monthly, user), true, capability);
+    assert.equal(canAccessRoute(detail, user), false, capability);
+  }
+  for (const user of [actor([], 'system_admin'), actor([], 'hr'), actor(['payroll_view'], 'hr', false)]) {
+    assert.equal(canAccessRoute(detail, user), false);
   }
 });
 

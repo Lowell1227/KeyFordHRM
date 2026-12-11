@@ -209,7 +209,7 @@ async function sealAttendance(page: Page, id: string, succeeds: boolean) {
 }
 
 async function createBatch(page: Page, own: { batchId?: string }): Promise<Batch> {
-  await payrollMenu(page, '月度工资核算', '/payroll/batches');
+  await payrollMenu(page, '核算记录', '/payroll/batches');
   await selectScope(page);
   await activate(page.getByRole('button', { name: '新建核算', exact: true }));
   const dialog = page.getByRole('dialog', { name: '新建工资核算', exact: true });
@@ -227,7 +227,7 @@ async function createBatch(page: Page, own: { batchId?: string }): Promise<Batch
 }
 
 async function openBatch(page: Page, kind: 'approvals' | 'results', batchId: string) {
-  await payrollMenu(page, kind === 'approvals' ? '工资审批' : '最终结果与补差', `/payroll/${kind}`);
+  await payrollMenu(page, kind === 'approvals' ? '工资审批' : '工资结果', `/payroll/${kind}`);
   await selectScope(page);
   const results = page.locator((page.viewportSize()?.width ?? 1440) <= 768 ? '.mobile-result-list' : '.desktop-result-table');
   await expect(results.getByRole('button', { name: '查看办理', exact: true })).toHaveCount(1);
