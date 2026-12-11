@@ -10,6 +10,7 @@ export type PayrollEmployeeScope = { employeeIds: string[]; evidenceRef: string;
 export interface PayrollPolicyConfig {
   employeeScope?: PayrollEmployeeScope;
   attendanceMappings?: Record<string, { type: 'paid_leave' | 'unpaid_leave' | 'sick_leave' | 'business_trip' | 'outing' | 'makeup' | 'overtime'; overtimeKind?: PayrollOvertimeKind }>;
+  missingPunch?: { mode: 'no_deduction'; evidenceRef: string };
   fixedSalaryBasis?: 'monthly_workdays' | null;
   workCalendars?: Record<string, PayrollWorkCalendar>;
   rounding: 'item_half_up' | null;

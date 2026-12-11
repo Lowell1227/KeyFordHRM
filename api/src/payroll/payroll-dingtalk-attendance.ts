@@ -12,7 +12,9 @@ import {
   PayrollAttendanceRecord,
   PayrollAttendanceType,
   PayrollOvertimeKind,
+  PayrollOvertimeCompensation,
 } from "./payroll-attendance-normalizer";
+import { AttendanceMakeup, AttendanceMissingPunch, eligiblePendingMakeup } from "./payroll-attendance-exceptions";
 
 export interface PayrollDingtalkAttendanceSourceProof {
   kind: "derived-normal" | "approval" | "punch" | "superseded-normal";
@@ -34,6 +36,11 @@ export interface PayrollDingtalkAttendanceOptions {
   /** Persistently allocated BEFORE the upstream read; serialize publication with the saved sourceState. */
   observationVersion: number;
   previous: PayrollDingtalkAttendanceSourceState[];
+  requireOvertimeProof?: boolean;
+  cutoffAt?: string | null;
+  approvedMissingPunchRule?: { policyId: string; evidenceRef: string };
+  priorMissingPunches?: AttendanceMissingPunch[];
+  afterSeal?: boolean;
   /** Only facts already reviewed by the backend; never accept these from a sync client. */
   confirmedAbsences?: Array<{
     employeeId: string;
@@ -64,6 +71,9 @@ export interface PayrollDingtalkAttendanceConversion {
   scope: DingtalkAttendanceRead["scope"];
   pending: DingtalkAttendancePending[];
   sourceState: PayrollDingtalkAttendanceSourceState[];
+  coverageComplete: boolean;
+  missingPunches: AttendanceMissingPunch[];
+  makeups: AttendanceMakeup[];
 }
 export const PAYROLL_DINGTALK_ATTENDANCE_PENDING_LABELS: Readonly<
   Record<string, string>
@@ -132,6 +142,9 @@ export const PAYROLL_DINGTALK_ATTENDANCE_PENDING_LABELS: Readonly<
   OVERTIME_CLASSIFICATION_UNPROVEN:
     "\u52a0\u73ed\u5206\u7c7b\u6216\u65f6\u6bb5\u5f85\u6838",
   OVERTIME_KIND_REQUIRED: "\u52a0\u73ed\u65e5\u7c7b\u578b\u672a\u660e\u786e",
+  OVERTIME_COMPENSATION_UNPROVEN: "加班终审单缺核定补偿方式，请回钉钉补齐",
+  OVERTIME_FINAL_DURATION_UNPROVEN: "缺少可核验的加班最终时长或时段",
+  APPROVAL_AFTER_CUTOFF_UNRECONCILED: "发现截止后终审，无法用当前结果重建原截止考勤",
   PAGINATION_DUPLICATE: "\u5206\u9875\u8fd4\u56de\u91cd\u590d\u6765\u6e90",
   PAGINATION_INVALID: "\u5206\u9875\u7ed3\u679c\u683c\u5f0f\u5f02\u5e38",
   PAGINATION_LIMIT: "\u5206\u9875\u8fbe\u5230\u5b89\u5168\u4e0a\u9650",
@@ -239,7 +252,7 @@ function hash(raw: unknown): string {
     .update(JSON.stringify(sorted(raw)))
     .digest("hex");
 }
-const millis = (value: string) => Date.parse(value);
+const millis = (value?: string | null) => Date.parse(value ?? "");
 const validInterval = (row: Interval) =>
   typeof row.startsAt === "string" &&
   typeof row.endsAt === "string" &&
@@ -291,11 +304,15 @@ function dayInterval(workDate: string): Interval | null {
   };
 }
 
-function intervalHours(parts: Interval[]): string | null {
-  const duration = parts.reduce(
+function intervalMilliseconds(parts: Interval[]) {
+  return parts.reduce(
     (sum, row) => sum.plus(millis(row.endsAt) - millis(row.startsAt)),
     new D(0),
   );
+}
+
+function intervalHours(parts: Interval[]): string | null {
+  const duration = intervalMilliseconds(parts);
   const value = new Hour(duration.toString()).div(3600000);
   return value.isFinite() &&
     duration.minus(value.times(3600000)).abs().lte("1e-30")
@@ -487,10 +504,23 @@ export function payrollAbsenceCandidate(
     hours,
     proofHash: hash({
       schema: "payroll-absence-candidate-v1",
-      day,
+      day: withoutObservation(day),
       expected: { ...expected, units: new D(expected.units).toString() },
     }),
   };
+}
+
+function withoutObservation(day: DingtalkAttendanceDay) {
+  const { observedAt: _, observationStartedAt: __, approvals, ...stable } = day;
+  return { ...stable, approvals: approvals.map(({ observedAt: __, ...approval }) => approval) };
+}
+
+function missingPunchProof(day: DingtalkAttendanceDay, rests: Interval[], wanted: PayrollAttendanceInput["expected"][number]) {
+  const schedule = day.schedule.map(row => [row.id, row.classId, row.workDate, row.checkType, millis(row.plannedAt), row.isRest]);
+  const punches = day.punches.map(row => [row.id, row.planId, row.workDate, row.checkType, millis(row.plannedAt),
+    millis(row.checkedAt), row.result, row.location]);
+  const stable = (rows: unknown[][]) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+  return hash({ schema: "missing-punch-facts-v2", schedule: stable(schedule), punches: stable(punches), rests, wanted });
 }
 
 function confirmedAbsenceRecords(
@@ -558,6 +588,8 @@ export function convertDingtalkAttendance(
     };
   const state = new Map<string, PayrollDingtalkAttendanceSourceState>(),
     observed = new Set<string>();
+  const missingPunches: AttendanceMissingPunch[] = [], makeups: AttendanceMakeup[] = [];
+  const carriedApprovals = new Map<string, { employeeId: string; workDate: string }>();
   const provenDays = new Map<
     string,
     { working: Interval[]; evidenceHash: string }
@@ -594,6 +626,8 @@ export function convertDingtalkAttendance(
       sourceState: [...state.values()].sort((a, b) =>
         a.sourceId.localeCompare(b.sourceId),
       ),
+      coverageComplete: read.complete && read.pending.length === 0,
+      missingPunches, makeups,
     };
   };
   if (!read.complete) note("QUERY_COVERAGE_INCOMPLETE");
@@ -695,6 +729,8 @@ export function convertDingtalkAttendance(
     evidence: unknown,
     overtimeKind?: PayrollOvertimeKind,
     proof?: PayrollDingtalkAttendanceSourceProof,
+    overtimeCompensation?: PayrollOvertimeCompensation,
+    missingPunchTreatment?: "no_deduction",
   ) {
     const sourceId = `dt:${hash([read.organizationKey, day.employeeId, day.workDate, identity])}`;
     const record: PayrollAttendanceRecord = {
@@ -709,6 +745,10 @@ export function convertDingtalkAttendance(
       hours: quantity,
       unit: "hour",
       ...(overtimeKind ? { overtimeKind } : {}),
+      ...(overtimeCompensation ? { overtimeCompensation } : {}),
+      ...(missingPunchTreatment && options.approvedMissingPunchRule && options.cutoffAt ? { missingPunchTreatment,
+        missingPunchEvidence: { policyId: options.approvedMissingPunchRule.policyId, cutoffAt: options.cutoffAt },
+      } : {}),
     };
     save(sourceId, record, evidence, proof);
   }
@@ -817,13 +857,69 @@ export function convertDingtalkAttendance(
     const { shifts, rests } = plan;
     const working = wanted.required ? plan.working : [],
       leave: Interval[] = [];
+    const missingId = (punch: DingtalkAttendanceDay["punches"][number]) =>
+      `dt:${hash([read.organizationKey, day.employeeId, day.workDate, ["missing_punch", punch.id, punch.planId, punch.checkType]])}`;
+    const explicitMissing = day.punches.filter(punch => wanted.required && punch.result === "NotSigned" &&
+      punch.checkedAt === null && punch.location === "Normal" &&
+      shifts.some(shift => (shift.on === punch.planId || shift.off === punch.planId) && millis(shift.endsAt) <= millis(day.observedAt)) &&
+      day.punches.filter(row => row.planId === punch.planId).length === 1 &&
+      day.schedule.some(row => row.id === punch.planId && row.checkType === punch.checkType &&
+        !row.isRest && millis(row.plannedAt) === millis(punch.plannedAt)));
+    const coverageComplete = read.complete && day.complete && !read.pending.length;
+    const observedAt = day.observedAt;
+    let missing: AttendanceMissingPunch | undefined;
+    if (coverageComplete && observedAt && explicitMissing.length) {
+      const sourceIds = explicitMissing.map(missingId).sort();
+      const proofHash = missingPunchProof(day, rests, wanted);
+      const previous = options.priorMissingPunches?.find(row => row.employeeId === day.employeeId &&
+        row.workDate === day.workDate && row.proofHash === proofHash);
+      missing = { employeeId: day.employeeId, workDate: day.workDate, sourceIds, proofHash, observedAt,
+        firstObservedAt: previous?.firstObservedAt ?? observedAt };
+      missingPunches.push(missing);
+    }
+    const cutoff = Date.parse(options.cutoffAt ?? "");
+    const canKeepMissing = !!missing && Date.parse(missing.firstObservedAt) <= cutoff &&
+      Date.parse(day.observationStartedAt ?? missing.observedAt) >= cutoff && !!options.approvedMissingPunchRule;
+    const acceptedMakeupIds = new Set<string>();
     for (const approval of day.approvals) {
       const approvalIdentity = hash(["approval", approval.processInstanceId]);
+      const { observedAt: workflowObservedAt, ...stableApproval } = approval;
       const cancelled = approval.state === "cancelled";
+      const mappingKey = safeMappingKey(approval);
+      const mapping = mappingKey ? options.approvalMappings[mappingKey] : undefined;
+      const makeup = mapping?.type === "makeup";
+      if (makeup && workflowObservedAt && approval.submittedAt && coverageComplete) {
+        const linkedPunches = explicitMissing.filter(row => row.approvalLinked && row.processInstanceId === approval.processInstanceId);
+        const links = linkedPunches.map(missingId).sort();
+        const status = cancelled ? approval.terminalProof?.status === "REJECTED" ? "rejected" : "cancelled" : approval.state;
+        if (status !== "revoked" && (status !== "pending" || links.length > 0)) {
+          const terminalHash = approval.finishedAt && status !== "pending"
+            ? hash([approvalIdentity, status, approval.submittedAt, approval.finishedAt, approval.terminalProof ?? null,
+              approval.startsAt, approval.endsAt, approval.duration, approval.unit]) : undefined;
+          makeups.push({ employeeId: day.employeeId, workDate: day.workDate, processHash: approvalIdentity,
+            missingSourceIds: links, status, submittedAt: approval.submittedAt, observedAt: workflowObservedAt,
+            ...(linkedPunches.length ? { plannedTimes: linkedPunches.map(row => row.plannedAt).sort() } : {}),
+            ...(approval.approvalReference ? { approvalReference: approval.approvalReference } : {}),
+            ...(approval.finishedAt && terminalHash ? { finishedAt: approval.finishedAt, terminalHash } : {}) });
+          if (status === "pending" && canKeepMissing && options.cutoffAt && eligiblePendingMakeup({
+            submittedAt: approval.submittedAt, observedAt: workflowObservedAt, cutoffAt: options.cutoffAt, missingSourceIds: links,
+            coverageComplete, approvedRule: true,
+          })) {
+            for (const sourceId of links) acceptedMakeupIds.add(sourceId);
+            carriedApprovals.set(approvalIdentity, day);
+            continue;
+          }
+        }
+      }
+      if (!options.afterSeal && Number.isFinite(cutoff) && millis(day.observedAt) >= cutoff &&
+        approval.state === "approved" && !(millis(approval.finishedAt) <= cutoff)) {
+        note("APPROVAL_AFTER_CUTOFF_UNRECONCILED", day);
+        continue;
+      }
       if (
         cancelled &&
-        (approval.terminalProof?.status !== "TERMINATED" ||
-          !/^[a-f0-9]{64}$/.test(approval.terminalProof.fingerprint))
+        ((!makeup && approval.terminalProof?.status !== "TERMINATED") ||
+          !/^[a-f0-9]{64}$/.test(approval.terminalProof?.fingerprint ?? ""))
       ) {
         note("APPROVAL_TERMINAL_STATE_UNPROVEN", day);
         continue;
@@ -831,7 +927,7 @@ export function convertDingtalkAttendance(
       const approvalProof: PayrollDingtalkAttendanceSourceProof = {
         kind: "approval",
         identityHash: approvalIdentity,
-        evidenceHash: hash(cancelled ? approval.terminalProof : approval),
+        evidenceHash: hash(cancelled ? approval.terminalProof : stableApproval),
         ...(cancelled
           ? { terminalHash: approval.terminalProof!.fingerprint }
           : {}),
@@ -864,10 +960,6 @@ export function convertDingtalkAttendance(
           continue;
         }
       }
-      const mappingKey = safeMappingKey(approval);
-      const mapping = mappingKey
-        ? options.approvalMappings[mappingKey]
-        : undefined;
       if (
         !mapping ||
         ![
@@ -895,7 +987,18 @@ export function convertDingtalkAttendance(
             : "APPROVAL_NOT_FINAL",
           day,
         );
-      if (approval.unit !== "hour") {
+      const strictOvertime = mapping.type === "overtime" && approval.state === "approved" && options.requireOvertimeProof;
+      const overtime = strictOvertime ? approval.overtime : undefined;
+      if (strictOvertime && !overtime?.mode) {
+        note("OVERTIME_COMPENSATION_UNPROVEN", day);
+        continue;
+      }
+      if (strictOvertime && (!overtime?.finalValue || !["hour", "minute"].includes(overtime.finalUnit ?? "") ||
+        !/^[a-f0-9]{64}$/.test(overtime.finalEvidenceHash ?? ""))) {
+        note("OVERTIME_FINAL_DURATION_UNPROVEN", day);
+        continue;
+      }
+      if (!strictOvertime && approval.unit !== "hour") {
         note(
           approval.unit === "day" ? "DAY_CONVERSION_REQUIRED" : "UNKNOWN_UNIT",
           day,
@@ -903,16 +1006,17 @@ export function convertDingtalkAttendance(
         continue;
       }
       const interval = {
-        startsAt: approval.startsAt ?? "",
-        endsAt: approval.endsAt ?? "",
+        startsAt: overtime?.finalStartsAt ?? approval.startsAt ?? "",
+        endsAt: overtime?.finalEndsAt ?? approval.endsAt ?? "",
       };
+      const duration = overtime?.finalValue ?? approval.duration;
       if (
         !validInterval(interval) ||
-        !approval.duration ||
-        !/^\d{1,12}(\.\d{1,4})?$/.test(approval.duration) ||
-        !new D(approval.duration).gt(0)
+        !duration ||
+        !/^\d{1,12}(\.\d{1,30})?$/.test(duration) ||
+        !new D(duration).gt(0)
       ) {
-        note("APPROVAL_INTERVAL_UNPROVEN", day);
+        note(strictOvertime ? "OVERTIME_FINAL_DURATION_UNPROVEN" : "APPROVAL_INTERVAL_UNPROVEN", day);
         continue;
       }
       if (
@@ -924,8 +1028,11 @@ export function convertDingtalkAttendance(
       }
       const pieces = subtract([interval], rests),
         quantity = hours(pieces, day);
-      if (quantity === null || !new D(quantity).eq(approval.duration)) {
-        note("APPROVAL_DURATION_UNPROVEN", day);
+      const matched = overtime
+        ? new D(duration).times(overtime.finalUnit === "minute" ? 60000 : 3600000).eq(intervalMilliseconds(pieces))
+        : quantity !== null && new D(quantity).eq(duration);
+      if (quantity === null || !matched) {
+        note(strictOvertime ? "OVERTIME_FINAL_DURATION_UNPROVEN" : "APPROVAL_DURATION_UNPROVEN", day);
         continue;
       }
       if (mapping.type === "overtime") {
@@ -973,9 +1080,10 @@ export function convertDingtalkAttendance(
           mapping.type,
           approval.state === "approved" ? "effective" : approval.state,
           part,
-          cancelled ? approval.terminalProof : approval,
+          cancelled ? approval.terminalProof : stableApproval,
           mapping.overtimeKind,
           approvalProof,
+          overtime?.mode,
         );
       }
       if (approval.state === "approved" && mapping.type !== "overtime")
@@ -1028,6 +1136,20 @@ export function convertDingtalkAttendance(
       const { on, off, missing, valid } = shiftPunches(day, shift);
       if (absence && missing && !subtract(regular, absence).length) continue;
       if (!valid) {
+        const shiftMissing = [...on, ...off].filter(punch => explicitMissing.includes(punch));
+        const recognized = on.length === 1 && off.length === 1 && shiftMissing.length > 0 &&
+          [...on, ...off].every(punch => shiftMissing.includes(punch)
+            ? !punch.approvalLinked || acceptedMakeupIds.has(missingId(punch))
+            : punch.result === "Normal" && punch.location === "Normal" && !!punch.checkedAt && !punch.approvalLinked);
+        if (canKeepMissing && recognized) {
+          for (const punch of shiftMissing) {
+            add(day, ["missing_punch", punch.id, punch.planId, punch.checkType], shift, "missing_punch", "effective", "0",
+              { punch, rule: options.approvedMissingPunchRule }, undefined,
+              { kind: "punch", identityHash: hash([punch.id, punch.planId, punch.checkType]), evidenceHash: hash(punch) },
+              undefined, "no_deduction");
+          }
+          continue;
+        }
         note("NORMAL_COVERAGE_UNPROVEN", day);
         continue;
       }
@@ -1137,9 +1259,21 @@ export function convertDingtalkAttendance(
   for (const previous of [...state.values()]) {
     if (!inScope(previous.record) || observed.has(previous.sourceId)) continue;
     const proof = previous.proof;
+    const carried = proof?.kind === "approval" ? carriedApprovals.get(proof.identityHash) : undefined;
+    if (carried && previous.record.type === "makeup" && carried.employeeId === previous.record.employeeId &&
+      carried.workDate === previous.record.workDate && previous.record.state === "pending") {
+      save(previous.sourceId, { ...previous.record, state: "superseded", sourceVersion: options.observationVersion },
+        { cutoffAt: options.cutoffAt, pending: true }, proof);
+      continue;
+    }
+    if (carried && previous.record.type === "makeup" && carried.employeeId === previous.record.employeeId &&
+      carried.workDate === previous.record.workDate && previous.record.state === "superseded") {
+      input.records.push(structuredClone(previous.record));
+      continue;
+    }
     if (
       (previous.record.state === "superseded" &&
-        previous.record.type === "normal" &&
+        ["normal", "missing_punch"].includes(previous.record.type) &&
         proof?.kind === "superseded-normal") ||
       (previous.record.state === "cancelled" &&
         proof?.kind === "approval" &&
@@ -1153,9 +1287,9 @@ export function convertDingtalkAttendance(
       `${previous.record.employeeId}:${previous.record.workDate}`,
     );
     if (
-      previous.record.type === "normal" &&
+      (previous.record.type === "normal" && proof?.kind === "derived-normal" ||
+        previous.record.type === "missing_punch" && proof?.kind === "punch") &&
       previous.record.state === "effective" &&
-      proof?.kind === "derived-normal" &&
       coverage &&
       validInterval(previous.record) &&
       !subtract([previous.record], coverage.working).length
@@ -1170,7 +1304,7 @@ export function convertDingtalkAttendance(
         coverage.evidenceHash,
         {
           kind: "superseded-normal",
-          identityHash: proof.identityHash,
+          identityHash: proof!.identityHash,
           evidenceHash: coverage.evidenceHash,
           previousFingerprint: previous.fingerprint,
         },

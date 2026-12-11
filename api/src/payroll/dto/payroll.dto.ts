@@ -57,7 +57,7 @@ export class PayrollStandardDto extends PayrollSubjectDto {
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveTo?: string;
   @IsOptional() @IsString() @MaxLength(18) fixedMonthly!: string | null;
   @IsOptional() @IsString() @MaxLength(18) performanceBase!: string | null;
-  @IsOptional() @IsIn(['included', 'additional', 'none']) performanceMode!: 'included' | 'additional' | 'none' | null;
+  @IsOptional() @IsIn(['included', 'included_fixed', 'additional', 'none']) performanceMode!: 'included' | 'included_fixed' | 'additional' | 'none' | null;
   @IsString() @Length(1, 500) evidence!: string;
 }
 export class PayrollRuleDto extends PayrollSubjectDto {
@@ -76,7 +76,11 @@ export class PayrollOpeningDto extends PayrollMonthDto {
   @IsString() @Matches(/^-?\d{1,12}(\.\d{1,2})?$/) amount!: string;
   @IsString() @Length(1, 200) reference!: string;
 }
-export class PayrollAdjustmentDto extends PayrollOpeningDto { @IsString() @Length(1, 500) reason!: string; }
+export class PayrollAdjustmentDto extends PayrollOpeningDto {
+  @IsString() @Length(1, 500) reason!: string;
+  @IsString() @Length(1, 200) @Matches(/\S/) sourceKey!: string;
+  @IsUUID() requestId!: string;
+}
 class AttendanceExpectedDto {
   @IsUUID() employeeId!: string;
   @IsString() @MaxLength(10) workDate!: string;

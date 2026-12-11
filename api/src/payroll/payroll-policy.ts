@@ -26,7 +26,14 @@ function reference(value: unknown): string | null {
   return value.trim();
 }
 export function normalizePayrollPolicy(input: unknown): PayrollPolicyWithScope {
-  const raw = object(input, ['employeeScope', 'attendanceMappings', 'fixedSalaryBasis', 'workCalendars', 'rounding', 'monthlyUnits', 'normalHourly', 'paidHourly', 'overtime', 'reviewers', 'approvers', 'cutoverMonth', 'performance']);
+  const raw = object(input, ['employeeScope', 'attendanceMappings', 'missingPunch', 'fixedSalaryBasis', 'workCalendars', 'rounding', 'monthlyUnits', 'normalHourly', 'paidHourly', 'overtime', 'reviewers', 'approvers', 'cutoverMonth', 'performance']);
+  let missingPunch: PayrollPolicyConfig['missingPunch'];
+  if (raw.missingPunch !== undefined) {
+    const value = object(raw.missingPunch, ['mode', 'evidenceRef']);
+    const evidenceRef = reference(value.evidenceRef);
+    if (value.mode !== 'no_deduction' || !evidenceRef) throw new BadRequestException('请填写已批准缺卡不扣款制度的依据');
+    missingPunch = { mode: 'no_deduction', evidenceRef };
+  }
   const employeeScope = raw.employeeScope === undefined ? undefined : normalizePayrollEmployeeScope(raw.employeeScope);
   const attendanceMappings: NonNullable<PayrollPolicyConfig['attendanceMappings']> = {};
   const attendanceEntries = Object.entries(object(raw.attendanceMappings));
@@ -79,7 +86,8 @@ export function normalizePayrollPolicy(input: unknown): PayrollPolicyWithScope {
   }
   if (Object.keys(monthlyUnits).length > 24 || Object.keys(performance).length > 24) throw new BadRequestException('请按有效期拆分规则版本');
   if (raw.cutoverMonth != null) { if (typeof raw.cutoverMonth !== 'string') throw new BadRequestException('启用切点不正确'); payrollMonth(raw.cutoverMonth); }
-  return { ...(employeeScope ? { employeeScope } : {}), ...(raw.attendanceMappings !== undefined ? { attendanceMappings } : {}), ...(raw.fixedSalaryBasis != null ? { fixedSalaryBasis: 'monthly_workdays' as const } : {}),
+  return { ...(employeeScope ? { employeeScope } : {}), ...(raw.attendanceMappings !== undefined ? { attendanceMappings } : {}),
+    ...(missingPunch ? { missingPunch } : {}), ...(raw.fixedSalaryBasis != null ? { fixedSalaryBasis: 'monthly_workdays' as const } : {}),
     ...(calendarEntries.length ? { workCalendars } : {}), rounding: raw.rounding == null ? null : 'item_half_up', monthlyUnits,
     normalHourly: decimal(raw.normalHourly), paidHourly,
     overtime: { hourlyBase: decimal(ot.hourlyBase), weekday: decimal(ot.weekday), restday: decimal(ot.restday), holiday: decimal(ot.holiday) },

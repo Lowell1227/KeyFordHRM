@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { calculatePayroll, PayrollAbsence, PayrollOvertime, PayrollSegment } from './payroll-calculator';
+import { calculatePayroll, calculatesPayrollPerformance, PAYROLL_PERFORMANCE_MODES, PayrollAbsence, PayrollOvertime, PayrollSegment } from './payroll-calculator';
 import { readPayrollPerformance, PayrollPerformanceSource } from './payroll-performance-source';
 import { PayrollCapture, PayrollCapturedLine, PayrollDomain, PayrollPolicyConfig, PayrollSourceReader, PAYROLL_ITEM_CODES } from './payroll-contracts';
 import { isPayrollEmployment, payrollAttendanceConflicts, payrollDays, payrollEmployments, payrollJson } from './payroll-data.service';
@@ -11,7 +11,7 @@ import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 
 type AttendanceDay = { employeeId: string; workDate: string; units: string | null; required: boolean | null;
-  records: Array<{ type: string; state: string; hours: string; effectiveHours: string | null; resolution: string; unit: string; overtimeKind?: string }>; issues: string[] };
+  records: Array<{ type: string; state: string; hours: string; effectiveHours: string | null; resolution: string; unit: string; overtimeKind?: string; overtimeCompensation?: 'pay' | 'time_off' }>; issues: string[] };
 const D = Prisma.Decimal.clone({ precision: 40 });
 function quantity(value: unknown, nonzero = false): string | null {
   if (typeof value !== 'string' || !/^\d{1,12}(\.\d{1,4})?$/.test(value)) return null;
@@ -39,10 +39,12 @@ export class PayrollSourcesService implements PayrollSourceReader {
     ] }, select: { id: true, standardId: true, ruleId: true, previousParameterId: true, snapshotHash: true }, orderBy: { id: 'asc' } });
     const ruleLinks = releases.filter(row => row.ruleId).map(row => ({ parameterId: row.ruleId!, previousParameterId: row.previousParameterId }));
     const standardLinks = releases.filter(row => row.standardId).map(row => ({ parameterId: row.standardId!, previousParameterId: row.previousParameterId }));
+    const approvedFixedStandards = new Set<string>();
     for (const release of releases) {
       const kind = release.standardId ? 'standard' : 'rule';
       const row = release.standardId ? standards.find(value => value.id === release.standardId) : policies.find(value => value.id === release.ruleId);
       if (!row || payrollHash(payrollParameterDefinition(kind, row)) !== release.snapshotHash) issues.push('已发布参数的状态或内容与审核快照不一致，请核对版本');
+      else if (kind === 'standard') approvedFixedStandards.add(row.id);
     }
     const openings = await tx.payrollOpeningBalance.findMany({ where: { subjectId, domain, attributionMonth: month, employeeId: { in: employees } }, orderBy: { id: 'asc' } });
     const settlements = await tx.payrollSettlement.findMany({ where: { line: { employeeId: { in: employees }, attributionMonth: month, version: { batch: { subjectId, purpose: domain } } } },
@@ -71,6 +73,7 @@ export class PayrollSourcesService implements PayrollSourceReader {
       const days = Array.isArray(payload?.days) ? payload.days.filter(row => row.employeeId === employeeId) : [];
       const denominators = new Set<string>();
       const calendarVersions = new Set<string>(), bases = new Set<string>(), coefficientTables = new Set<string>();
+      const structures = new Set<string>();
       const modes = new Set<string>(), manualEntries = new Map<string, { policyId: string; amount: string; evidenceRef: string }>();
       const manualDates: string[] = [];
       let employedDates = 0;
@@ -117,18 +120,27 @@ export class PayrollSourcesService implements PayrollSourceReader {
         }
         denominators.add(new D(denominator).toString());
         let coefficient: string | null = null;
-        const manual = config.performance?.[month]?.sourceKind === 'manual';
-        modes.add(standard.performanceMode === 'none' ? 'none' : manual ? 'manual' : 'automatic');
-        if (manual && standard.performanceMode !== 'none') {
-          const mapping = config.performance[month], amount = mapping.manualAmounts?.[employeeId];
+        const mapping = config.performance?.[month];
+        const manual = mapping?.sourceKind === 'manual';
+        const structure = standard.performanceMode as PayrollSegment['performanceMode'];
+        const includedFixed = structure === 'included_fixed';
+        structures.add(structure);
+        if (includedFixed) {
+          modes.add('included_fixed');
+          if (domain === 'formal' && !approvedFixedStandards.has(standard.id)) personal.push('含薪工资标准尚未完成主管审核');
+          if (manual && mapping.manualAmounts?.[employeeId] !== undefined) personal.push('绩效已含在月薪，不能同时填写人工绩效金额');
+        } else if (manual && structure !== 'none') {
+          modes.add('manual');
+          const amount = mapping.manualAmounts?.[employeeId];
           manualDates.push(date);
-          if (standard.performanceMode !== 'additional') personal.push('人工绩效须在固定月薪之外另计');
+          if (structure !== 'additional') personal.push('人工绩效须在固定月薪之外另计');
           if (typeof amount !== 'string' || !/^\d{1,12}(\.\d{1,2})?$/.test(amount) || !mapping.evidenceRef?.trim()) personal.push('人工绩效工资金额或确认依据待补充');
           else manualEntries.set(policy.id, { policyId: policy.id, amount: new D(amount).toFixed(2), evidenceRef: mapping.evidenceRef.trim() });
-        } else if (manual && config.performance[month].manualAmounts?.[employeeId] !== undefined) {
+        } else if (manual && mapping.manualAmounts?.[employeeId] !== undefined) {
+          modes.add('none');
           personal.push('该员工绩效结构为不适用，请核对人工金额与工资标准');
-        } else if (standard.performanceMode !== 'none') {
-          const mapping = config.performance?.[month];
+        } else if (structure !== 'none') {
+          modes.add('automatic');
           if (strict) {
             if (!mapping?.coefficientVersion?.trim() || !mapping.evidenceRef?.trim()) personal.push('统一绩效系数表版本与确认依据待配置');
             else coefficientTables.add(payrollHash({ version: mapping.coefficientVersion, evidenceRef: mapping.evidenceRef,
@@ -159,11 +171,11 @@ export class PayrollSourcesService implements PayrollSourceReader {
               if (coefficient === null) personal.push('薪酬侧等级系数待配置');
             }
           }
-        }
-        if (!['included', 'additional', 'none'].includes(standard.performanceMode ?? '')) personal.push('工资结构待配置');
+        } else modes.add('none');
+        if (!PAYROLL_PERFORMANCE_MODES.includes(structure)) personal.push('工资结构待配置');
         segments.push({ from: date, to: date, units, monthUnits: denominator, fixedMonthly: standard.fixedMonthly?.toString() ?? null,
-          performanceBase: manual ? null : standard.performanceBase?.toString() ?? null,
-          performanceMode: manual ? 'none' : standard.performanceMode as PayrollSegment['performanceMode'], coefficient });
+          performanceBase: manual || includedFixed ? null : standard.performanceBase?.toString() ?? null,
+          performanceMode: manual && !includedFixed ? 'none' : structure, coefficient });
         for (const record of day.records ?? []) {
           if (record.state !== 'effective' || record.resolution !== 'usable') continue;
           const hours = durationQuantity(record.effectiveHours);
@@ -173,7 +185,7 @@ export class PayrollSourcesService implements PayrollSourceReader {
             if (paidHourly === null || normalHourly === null) personal.push('假勤待遇或正常计薪单位价待配置');
             else absences.push({ hours, normalHourly, paidHourly });
           }
-          if (record.type === 'overtime') {
+          if (record.type === 'overtime' && record.overtimeCompensation !== 'time_off') {
             const kind = record.overtimeKind;
             const rate = kind && ['weekday', 'restday', 'holiday'].includes(kind) ? quantity(config.overtime?.[kind as 'weekday' | 'restday' | 'holiday']) : null;
             const base = quantity(config.overtime?.hourlyBase);
@@ -185,15 +197,17 @@ export class PayrollSourcesService implements PayrollSourceReader {
       if (calendarVersions.size > 1 || bases.size > 1) personal.push('当月固定工资折算依据或工作日日历存在冲突');
       if (coefficientTables.size > 1) personal.push('当月统一绩效系数表版本存在冲突');
       if (performanceFacts.filter(row => row.employeeId === employeeId).length > 1) personal.push('同一归属月存在多个考核来源，请登记唯一的个人月度结果');
-      if (modes.has('manual') && modes.size > 1) personal.push('同一归属月不能混用人工绩效与自动绩效或不适用结构');
+      if (structures.has('included_fixed') && structures.has('additional')) personal.push('同一归属月切换了含薪和另计，请核对人工绩效覆盖期间');
+      else if (modes.has('manual') && modes.size > 1) personal.push('同一归属月不能混用人工绩效与自动绩效或不适用结构');
       const entries = [...manualEntries.values()].sort((a, b) => a.policyId.localeCompare(b.policyId));
       if (new Set(entries.map(entry => JSON.stringify([entry.amount, entry.evidenceRef]))).size > 1) personal.push('当月人工绩效金额或确认依据存在冲突');
       if (modes.has('manual')) manualPerformance.push({ employeeId, month, workDates: manualDates, entries });
-      if (bases.has('monthly_workdays') && segments.some(segment => segment.performanceMode !== 'none')
+      const performanceSegments = segments.filter(segment => calculatesPayrollPerformance(segment.performanceMode));
+      if (bases.has('monthly_workdays') && performanceSegments.length
         && (employedDates !== payrollDays(month).length || new Set(segments.map(segment =>
           JSON.stringify([segment.performanceMode, segment.performanceBase]))).size > 1)) {
         personal.push('月中入离职或绩效基数变更的绩效计发比例待确认');
-        for (const segment of segments) if (segment.performanceMode !== 'none') segment.coefficient = null;
+        for (const segment of performanceSegments) segment.coefficient = null;
       }
       if (denominators.size !== 1) personal.push('当月计薪单位缺失或规则间不一致');
       if (employmentNumbers.size !== 1) personal.push('当期任职工号缺失或存在多个值');
@@ -203,7 +217,7 @@ export class PayrollSourcesService implements PayrollSourceReader {
         const item = calculated.items.find(row => row.code === code);
         const manualAmount = code === 'performance' && modes.has('manual') ? entries[0]?.amount : undefined;
         const notApplicable = calculated.status === 'ready' && !item && (
-          (code === 'performance' && !modes.has('manual') && segments.every(segment => segment.performanceMode === 'none'))
+          (code === 'performance' && !modes.has('manual') && !performanceSegments.length)
           || (code === 'absence' && !absences.length) || (code === 'overtime' && !overtime.length) || code === 'adjustment');
         const authorized = adjustments.filter(row => row.employeeId === employeeId && row.itemCode === code);
         const adjustment = authorized.reduce((sum, row) => sum.plus(row.amount), new D(0));
@@ -231,7 +245,8 @@ export class PayrollSourcesService implements PayrollSourceReader {
       ...(releases.length ? { parameterReleases: releases } : {}),
       employments: employments.filter(row => domain === 'formal' || row.contractSubjectId === subjectId).map(row => ({ ...row,
         user: { id: row.user.id, name: row.user.name } })), scopeIssues: [...new Set(issues)], openings,
-      settlements, adjustments, ...(manualPerformance.length ? { manualPerformance } : {}),
+      settlements, adjustments: adjustments.map(({ sourceKey, ...row }) => sourceKey == null ? row : { ...row, sourceKey }),
+      ...(manualPerformance.length ? { manualPerformance } : {}),
       performance: performanceFacts.sort((a, b) => `${a.employeeId}:${a.cycleId}`.localeCompare(`${b.employeeId}:${b.cycleId}`)) });
     return { sourceHash: payrollHash(sources), sources, issues: [...new Set(issues)], lines, approvalPath,
       reviewerCount: first?.reviewers.length ?? 0, gross: issues.length ? null : lines.reduce((sum, row) => sum.plus(row.amount ?? '0'), new D(0)).toFixed(2) };

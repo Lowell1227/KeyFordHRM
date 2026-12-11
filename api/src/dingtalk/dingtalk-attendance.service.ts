@@ -4,6 +4,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { ConfigService } from "@nestjs/config";
 import { createHash } from "node:crypto";
 import { isUUID } from "class-validator";
+import type { OvertimeSource } from "@/payroll/payroll-attendance-window.service";
 import { DingtalkIdentity, DingtalkService } from "./dingtalk.service";
 import {
   DingtalkDeadlineError,
@@ -24,6 +25,7 @@ export interface DingtalkAttendanceQuery {
   operator: DingtalkAttendanceBinding;
   bindings: DingtalkAttendanceBinding[];
   workflowInstanceRead?: boolean;
+  overtimeSource?: OvertimeSource | null;
 }
 export interface DingtalkAttendancePending {
   code: string;
@@ -67,12 +69,27 @@ export interface DingtalkAttendanceApproval {
   duration: string | null;
   unit: string | null;
   state: "approved" | "pending" | "revoked" | "cancelled";
-  terminalProof?: { status: "TERMINATED"; fingerprint: string };
+  terminalProof?: { status: "TERMINATED" | "REJECTED"; fingerprint: string };
+  submittedAt?: string;
+  finishedAt?: string;
+  observedAt?: string;
+  approvalReference?: string;
+  overtime?: {
+    mode?: "pay" | "time_off";
+    approvedHours: string | null;
+    finalValue?: string;
+    finalUnit?: "hour" | "minute";
+    finalEvidenceHash?: string;
+    finalStartsAt?: string;
+    finalEndsAt?: string;
+  };
 }
 export interface DingtalkAttendanceDay {
   employeeId: string;
   workDate: string;
   complete: boolean;
+  observedAt?: string;
+  observationStartedAt?: string;
   punches: DingtalkAttendancePunch[];
   schedule: DingtalkAttendanceSchedule[];
   approvals: DingtalkAttendanceApproval[];
@@ -165,6 +182,7 @@ export class DingtalkAttendanceService {
     identity: DingtalkIdentity = Object.freeze({ appKey: this.config.get<string>('DINGTALK_APP_KEY'), appSecret: this.config.get<string>('DINGTALK_APP_SECRET'), corpId: this.config.get<string>('DINGTALK_CORP_ID') }),
   ): Promise<DingtalkAttendanceRead> {
     this.validate(query, identity.corpId);
+    const observationStartedAt = new Date().toISOString();
     const workDates = dates(query.from, query.to),
       pending: DingtalkAttendancePending[] = [];
     const days: DingtalkAttendanceDay[] = query.bindings.flatMap((binding) =>
@@ -304,6 +322,7 @@ export class DingtalkAttendanceService {
         }
       }
     const workflow = new Map<string, Json | ReadFailure>();
+    const workflowObservedAt = new Map<string, string>();
     const workflowState = async (
       id: string,
       userId: string,
@@ -324,6 +343,7 @@ export class DingtalkAttendanceService {
               ).result,
             ),
           );
+          workflowObservedAt.set(id, new Date().toISOString());
         } catch (error) {
           workflow.set(
             id,
@@ -341,6 +361,9 @@ export class DingtalkAttendanceService {
       )
         failure("APPROVAL_PERSON_MISMATCH");
       if (instance.status === "TERMINATED") return "cancelled";
+      if (instance.status === "COMPLETED" && instance.result === "refuse" && timestamp(instance.createTime) && timestamp(instance.finishTime)) return "cancelled";
+      if (instance.status === "RUNNING" && timestamp(instance.createTime) && !text(instance.mainProcessInstanceId)
+        && !["MODIFY", "REVOKE"].includes(instance.bizAction)) return "pending";
       if (instance.status !== "COMPLETED" || instance.result !== "agree")
         failure("APPROVAL_TERMINAL_STATE_UNPROVEN");
       const main = text(instance.mainProcessInstanceId);
@@ -506,6 +529,7 @@ export class DingtalkAttendanceService {
             if (seen.has(processInstanceId)) failure("APPROVAL_DUPLICATE");
             seen.add(processInstanceId);
             let state: DingtalkAttendanceApproval["state"] = "pending";
+            let instance: Json | undefined;
             try {
               if (query.workflowInstanceRead !== true)
                 failure("WORKFLOW_PERMISSION_UNCONFIRMED");
@@ -513,9 +537,17 @@ export class DingtalkAttendanceService {
                 processInstanceId,
                 binding.dingtalkUserId,
               );
+              instance = workflow.get(processInstanceId) as Json;
             } catch (error) {
               note(error, "workflow", day);
             }
+            const submittedAt = instance ? timestamp(instance.createTime) : null;
+            const finishedAt = instance ? timestamp(instance.finishTime) : null;
+            const observedAt = instance ? workflowObservedAt.get(processInstanceId) : undefined;
+            const businessId = instance ? text(instance.businessId) : null;
+            const terminalStatus = instance?.status === "TERMINATED" ? "TERMINATED" as const : "REJECTED" as const;
+            const overtime = state === "approved" && query.overtimeSource && instance
+              ? this.overtimeEvidence(query.overtimeSource, row, instance, binding.dingtalkUserId, workDate, processInstanceId) : undefined;
             day.approvals.push({
               processInstanceId,
               businessType: Number.isInteger(row.biz_type)
@@ -532,15 +564,20 @@ export class DingtalkAttendanceService {
                   : null,
               unit: text(row.duration_unit),
               state,
+              ...(submittedAt ? { submittedAt } : {}),
+              ...(finishedAt ? { finishedAt } : {}),
+              ...(observedAt ? { observedAt } : {}),
+              ...(businessId && /^[a-zA-Z0-9_-]{1,80}$/.test(businessId) ? { approvalReference: businessId } : {}),
+              ...(overtime ? { overtime } : {}),
               ...(state === "cancelled"
                 ? {
                     terminalProof: {
-                      status: "TERMINATED" as const,
+                      status: terminalStatus,
                       fingerprint: digest([
                         "workflow-terminal-v1",
                         processInstanceId,
                         binding.dingtalkUserId,
-                        "TERMINATED",
+                        terminalStatus,
                       ]),
                     },
                   }
@@ -597,6 +634,10 @@ export class DingtalkAttendanceService {
                 day,
               );
           }
+          if (day.complete) {
+            day.observationStartedAt = observationStartedAt;
+            day.observedAt = new Date().toISOString();
+          }
         } catch (error) {
           note(error, "day", day);
         }
@@ -615,6 +656,27 @@ export class DingtalkAttendanceService {
       days,
       pending,
       complete: !pending.length && days.every((day) => day.complete),
+    };
+  }
+
+  private overtimeEvidence(source: OvertimeSource, row: Json, instance: Json, userId: string, workDate: string, processId: string) {
+    const values: Json[] = Array.isArray(instance.formComponentValues) ? instance.formComponentValues : [];
+    const components = values.filter(value => value?.id === source.compensationComponent || value?.bizAlias === source.compensationComponent);
+    const choice = components.length === 1 ? components[0].value : undefined;
+    const mode = choice === source.payValue ? 'pay' as const : choice === source.timeOffValue ? 'time_off' as const : undefined;
+    const raw = row[source.finalHoursField];
+    const approvedHours = row.duration_unit === 'hour' && typeof row.duration === 'string' ? row.duration : null;
+    if ((typeof raw !== 'string' && typeof raw !== 'number') || !/^\d{1,12}(\.\d{1,4})?$/.test(String(raw))) {
+      return { mode, approvedHours };
+    }
+    const finalValue = String(raw);
+    const finalStartsAt = source.finalStartsAtField ? timestamp(row[source.finalStartsAtField]) : null;
+    const finalEndsAt = source.finalEndsAtField ? timestamp(row[source.finalEndsAtField]) : null;
+    if (source.finalStartsAtField && (!finalStartsAt || !finalEndsAt)) return { mode, approvedHours };
+    return { mode, approvedHours, finalValue, finalUnit: source.finalUnit,
+      finalEvidenceHash: digest(['overtime-final-v2', userId, workDate, processId, source.finalHoursField,
+        source.finalUnit, finalValue, finalStartsAt, finalEndsAt]),
+      ...(finalStartsAt && finalEndsAt ? { finalStartsAt, finalEndsAt } : {}),
     };
   }
 

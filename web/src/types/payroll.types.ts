@@ -7,7 +7,38 @@ export interface PayrollOperator { id: string; name: string; capabilities: strin
 export interface PayrollCycle { id: string; name: string; type?: string; startDate?: string; endDate?: string }
 export interface AttendanceIssue { employeeId?: string; workDate?: string; code: string; message: string }
 export interface AttendanceDay { employeeId: string; workDate: string; units: unknown; required: unknown; records: unknown[]; issues: Array<AttendanceIssue | string> }
-export interface PayrollAttendance { id: string; month: string; version: number; status: string; payload: { month: string; days: AttendanceDay[]; issues: AttendanceIssue[]; version: string }; review: unknown[]; sealedAt: string | null }
+export interface PayrollAttendanceCorrection {
+  key: string; employeeId: string; workDate: string; originalSnapshotId: string; finishedAt: string; processHash: string;
+  approvalReference?: string;
+  status: 'approved' | 'rejected' | 'cancelled';
+}
+export interface PayrollAttendancePendingMakeup {
+  employeeId: string; workDate: string; processHash: string; approvalReference?: string;
+}
+export interface PayrollAttendance { id: string; month: string; version: number; status: string; payload: {
+  month: string; days: AttendanceDay[]; issues: AttendanceIssue[]; version: string;
+  cutoff?: { pendingMakeups: PayrollAttendancePendingMakeup[] };
+  corrections?: PayrollAttendanceCorrection[];
+}; review: unknown[]; sealedAt: string | null }
+export interface PayrollAttendanceSources {
+  makeupLink: string | null; remindersEnabled: boolean;
+  overtime: null | { compensationComponent: string; payValue: string; timeOffValue: string; finalHoursField: string;
+    finalUnit: 'hour' | 'minute'; finalStartsAtField?: string; finalEndsAtField?: string };
+}
+export interface PayrollAttendanceWindow {
+  subjectId: string; month: string; revision: number;
+  default: { day: number; time: string | null; reminderDays: number };
+  override: null | { date: string; time: string; reminderDays: number };
+  cutoffAt: string | null; reminderStartsAt: string | null; sealed: boolean;
+  cutoffRevision?: number | null; originSnapshotId?: string | null; frozenPendingMakeups?: PayrollAttendancePendingMakeup[];
+  recordedCorrections?: PayrollAttendanceCorrection[];
+  phase: 'unconfigured' | 'before_reminders' | 'reminders' | 'closed';
+  makeup: { monthlyLimit: 3; linkAvailable: boolean; quotaStatus: 'unverified' };
+  sources: PayrollAttendanceSources;
+}
+export interface PayrollAttendanceReminder {
+  id: string; employeeId: string; channel: string; status: string; acceptedAt: string | null; createdAt: string;
+}
 export interface PayrollSourceInput { sourceKey: string; input: Record<string, unknown>; complete?: boolean; scope?: { employeeIds: string[]; from: string; to: string } }
 export interface PayrollAttendanceSyncJob {
   id: string; subjectId: string; month: string; domain: 'formal';
@@ -16,13 +47,14 @@ export interface PayrollAttendanceSyncJob {
   issues: Array<{ code: string; message: string; mappingKey?: string }>;
   createdAt: string; updatedAt: string; finishedAt: string | null; canCancel: boolean; canRetry: boolean;
 }
-export interface PayrollStandardInput { subjectId: string; employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: 'included' | 'additional' | 'none' | null; evidence: string }
+export interface PayrollStandardInput { subjectId: string; employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: 'included' | 'included_fixed' | 'additional' | 'none' | null; evidence: string }
 export interface PayrollStandard extends PayrollStandardInput { id: string; version: number; status: string; employee?: {name: string; employeeNo: string | null} }
 export interface PayrollPerformanceMapping { cycleIds: string[]; coefficients: Partial<Record<'A' | 'B' | 'C' | 'D', string>>; sourceKind?: 'manual' | 'official' | 'fictional' | null; manualAmounts?: Record<string, string>; coefficientVersion?: string | null; evidenceRef?: string | null }
 export interface PayrollWorkCalendar { sourceVersion: string; evidenceRef: string; days: Array<{ workDate: string; units: string }> }
 export interface PayrollRuleConfig {
   employeeScope?: { employeeIds: string[]; evidenceRef: string; affiliationCompanyIds?: string[]; excludedEmployeeIds?: string[] };
   attendanceMappings?: Record<string, { type: 'paid_leave' | 'unpaid_leave' | 'sick_leave' | 'business_trip' | 'outing' | 'makeup' | 'overtime'; overtimeKind?: 'weekday' | 'restday' | 'holiday' }>;
+  missingPunch?: { mode: 'no_deduction'; evidenceRef: string };
   fixedSalaryBasis?: 'monthly_workdays' | null;
   workCalendars?: Record<string, PayrollWorkCalendar>;
   monthlyUnits: Record<string, string>;
@@ -105,7 +137,12 @@ export interface PayrollDeductionsPreviewResult {
   payDate: string; payMonth: string; mode: PayrollDeductionsPreviewMode; basis: 'fictional'; approvalStatus: 'not_submitted';
   rows: PayrollDeductionsPreviewRow[]; totals: PayrollDeductionsAmounts | null;
 }
-export interface PayrollAdjustmentInput { subjectId: string; employeeId: string; month: string; itemCode: PayrollItemCode; amount: string; reason: string; reference: string }
-export interface PayrollAdjustment extends PayrollAdjustmentInput { id: string; createdAt?: string }
+export interface PayrollAdjustmentInput {
+  subjectId: string; employeeId: string; month: string; itemCode: PayrollItemCode; amount: string;
+  reason: string; reference: string; sourceKey: string; requestId: string;
+}
+export interface PayrollAdjustment extends Omit<PayrollAdjustmentInput, 'sourceKey' | 'requestId'> {
+  id: string; createdAt?: string; sourceKey: string | null;
+}
 export interface PayrollOpeningInput { subjectId: string; employeeId: string; month: string; itemCode: PayrollItemCode; amount: string; reference: string }
 export interface PayrollOpening extends Omit<PayrollOpeningInput, 'amount' | 'month'> { id: string; month?: string; attributionMonth?: string; amount: string | null; confirmedAt?: string | null; createdAt?: string }

@@ -159,7 +159,9 @@ test('manual preview validates empty/invalid/out-of-month dates and never calcul
   ]);
   assert.deepEqual(errors, []);
   const directory = path.join(web, 'src/views/compensation/payroll');
-  for (const file of fs.readdirSync(directory)) assertServerMoneyBoundary(file, fs.readFileSync(path.join(directory, file), 'utf8'));
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    if (entry.isFile()) assertServerMoneyBoundary(entry.name, fs.readFileSync(path.join(directory, entry.name), 'utf8'));
+  }
 });
 
 test('only an editable current nonformal calculated/pending/approved batch shows preview', async t => {

@@ -325,6 +325,7 @@ async function inPreview(guardsOnly, sourceHashes, companyScope) {
       await tx.payrollExportRecord.deleteMany({ where: versionScope });
       await tx.payrollLine.deleteMany({ where: versionScope });
       await tx.payrollVersion.deleteMany({ where: { batch: subjectScope } });
+      await tx.payrollAdjustmentRequest.deleteMany({ where: { adjustment: subjectScope } });
       for (const table of ['payrollBatch', 'payrollEvent', 'payrollParameterRelease', 'payrollAdjustment',
         'payrollOpeningBalance', 'payrollStandard', 'payrollDeductionProfile', 'payrollPolicy', 'payrollAttendanceSnapshot', 'payrollGrant']) {
         await tx[table].deleteMany({ where: subjectScope });
@@ -747,8 +748,17 @@ async function inPreview(guardsOnly, sourceHashes, companyScope) {
     });
     await check('approved_correction_does_not_repeat_contributions_or_overwrite_paid', async () => {
       const original = await latest(batch), frozen = await frozenVersion(original.id);
-      await s.data.addAdjustment({ subjectId, employeeId: users.employee, month, itemCode: 'adjustment', amount: '500',
-        reason: 'fictional late correction', reference: `${prefix}:fictional-correction-source` }, actor('hr'));
+      const adjustment = { subjectId, employeeId: users.employee, month, itemCode: 'adjustment', amount: '500',
+        reason: 'fictional late correction', reference: `${prefix}:fictional-correction-source`,
+        sourceKey: `${prefix}:fictional-correction#1`, requestId: randomUUID() };
+      const [first, replay] = await Promise.all([
+        s.data.addAdjustment(adjustment, actor('hr')),
+        s.data.addAdjustment(adjustment, actor('hr')),
+      ]);
+      assert.equal(first.id, replay.id);
+      await assert.rejects(() => s.data.addAdjustment({ ...adjustment, itemCode: 'fixed', requestId: randomUUID() }, actor('hr')), status(409));
+      assert.equal(await db.payrollAdjustment.count({ where: { subjectId } }), 1);
+      assert.equal(await db.payrollAdjustmentRequest.count({ where: { adjustmentId: first.id } }), 1);
       correction = await calculate(await create('formal', { correctionOfId: batch.id }));
       const version = await latest(correction);
       assert.deepEqual(version.issues, []);

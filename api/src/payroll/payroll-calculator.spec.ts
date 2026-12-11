@@ -73,6 +73,14 @@ describe('calculatePayroll', () => {
     expect(result.gross).toBe('8700.00');
   });
 
+  it.each([['20', '10000.00'], ['10', '5000.00']])('counts fixed included performance once at %s work units', (units, gross) => {
+    const result = calculatePayroll(input({ segments: [segment({
+      fixedMonthly: '10000', units, performanceMode: 'included_fixed',
+    })] }));
+    expect(result).toMatchObject({ status: 'ready', gross, issues: [] });
+    expect(result.items.map(entry => [entry.code, entry.amount])).toEqual([['fixed', gross]]);
+  });
+
   it('sums two effective salary standards before item rounding to get 18400', () => {
     const result = calculatePayroll(
       input({

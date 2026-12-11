@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { PayrollAccessService } from './payroll-access.service';
 import { PayrollMonthlyQueryDto, PayrollMonthlyRosterQueryDto } from './dto/payroll-monthly.dto';
@@ -18,6 +18,7 @@ import { PayrollPolicyConfig } from './payroll-contracts';
 import { parsePayrollReadinessRecord } from './dto/payroll-readiness.dto';
 import { PayrollReadinessService } from './payroll-readiness.service';
 import { assertPayrollNetShape } from './payroll-net';
+import { PayrollAttendanceWindowService } from './payroll-attendance-window.service';
 
 export type PayrollMonthlyLink = { path: string; query: Record<string, string>; label: string };
 type Scope = { actor: AuthUser; capabilities: PayrollCapability[]; canConfigure: boolean; canReadRoster: boolean; signature: string };
@@ -28,7 +29,8 @@ export type PayrollMonthlyStep = { key: string; label: string; status: 'complete
 @Injectable()
 export class PayrollMonthlyService {
   constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService,
-    private readonly readinessService: PayrollReadinessService) {}
+    private readonly readinessService: PayrollReadinessService,
+    @Optional() private readonly windows?: PayrollAttendanceWindowService) {}
   async board(query: PayrollMonthlyQueryDto, actor: AuthUser): Promise<{
     subjectId: string; month: string; domain: PayrollDomain; purpose: 'reconciliation' | 'formal' | 'validation';
     roster: { included: number | null; unassigned: number | null; conflict: number | null; excluded: number | null;
@@ -98,19 +100,21 @@ export class PayrollMonthlyService {
       const ruleLinks = roster.releases.flatMap(row => row.ruleId ? [{ parameterId: row.ruleId, previousParameterId: row.previousParameterId }] : []);
       let missing = 0;
       for (const person of people) {
+        const structures = new Set<string>();
         const complete = person.workDates.every(day => {
           const at = new Date(`${day}T00:00:00.000Z`);
           const ownStandards = effectivePayrollParameters(approved.filter(row => row.employeeId === person.employeeId), standardLinks, at);
           const rules = effectivePayrollParameters(roster.policies, ruleLinks, at);
           if (ownStandards.length !== 1 || rules.length !== 1 || ownStandards[0].fixedMonthly === null) return false;
           const standard = ownStandards[0], config = rules[0].config as unknown as PayrollPolicyConfig;
-          if (standard.performanceMode === 'none') return true;
           const manual = config.performance?.[month];
-          return standard.performanceMode === 'additional' && manual?.sourceKind === 'manual'
-            && typeof manual.manualAmounts?.[person.employeeId] === 'string' && /^\d{1,12}(\.\d{1,2})?$/.test(manual.manualAmounts[person.employeeId])
-            && Boolean(manual.evidenceRef?.trim());
+          const amount = manual?.sourceKind === 'manual' ? manual.manualAmounts?.[person.employeeId] : undefined;
+          if (standard.performanceMode) structures.add(standard.performanceMode);
+          if (standard.performanceMode === 'none' || standard.performanceMode === 'included_fixed') return amount === undefined;
+          return standard.performanceMode === 'additional' && typeof amount === 'string' && /^\d{1,12}(\.\d{1,2})?$/.test(amount)
+            && Boolean(manual?.evidenceRef?.trim());
         });
-        if (!complete) missing++;
+        if (!complete || structures.has('included_fixed') && structures.has('additional')) missing++;
       }
       add({ key: 'standards', label: '工资与人工绩效', status: missing || !people.length ? 'blocked' : 'complete', count: missing,
         detail: !people.length ? '先确认本月人员范围' : missing ? `${missing}人工资标准或人工绩效尚未完成主管审核` : `${people.length}人资料已按有效日期核对`,
@@ -141,9 +145,15 @@ export class PayrollMonthlyService {
       const complete = !!expected.length && !missing && payload?.sync?.complete === true && Array.isArray(payload.issues) && !payload.issues.length
         && payload.sync.coverage?.length === expected.length && coverage.size === expected.length;
       const sealed = complete && attendance?.status === 'sealed' && attendance.sealedHash === payrollHash({ sourceHash: attendance.sourceHash, review: attendance.review });
+      const window = this.windows ? await this.windows.read(subjectId, month, scope.actor) : null;
+      const cutoff = window?.sealed && !window.originSnapshotId ? '补卡与封账截止：历史时点待核实'
+        : window?.cutoffAt ? `补卡与封账截止：${new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai',
+        year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(window.cutoffAt))}（北京时间）`
+        : window ? `补卡与封账截止：${window.sealed ? '历史时点待核实' : '待设置具体时刻'}` : '';
+      const detail = !expected.length ? '先确认本月已审人员、日历及身份绑定'
+        : sealed ? `${expected.length}个人日已完整覆盖并封账` : complete ? '覆盖已完整，等待核对封账' : `待补覆盖${missing}个人日，待核问题${payload?.issues?.length ?? 0}项`;
       add({ key: 'attendance', label: '考勤核对与封账', status: sealed ? 'complete' : complete ? 'pending' : 'blocked',
-        count: missing + (payload?.issues?.length ?? 0), detail: !expected.length ? '先确认本月已审人员、日历及身份绑定'
-          : sealed ? `${expected.length}个人日已完整覆盖并封账` : complete ? '覆盖已完整，等待核对封账' : `待补覆盖${missing}个人日，待核问题${payload?.issues?.length ?? 0}项`,
+        count: missing + (payload?.issues?.length ?? 0), detail: [detail, cutoff].filter(Boolean).join('；'),
         handler: sealed ? null : complete ? '考勤封账人员' : '考勤经办人', to: canAttendance ? link('/payroll/attendance', '办理考勤') : null });
     }
     const readiness = domain === 'formal' && (full || has('payroll_review') || has('payroll_approve'))

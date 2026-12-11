@@ -3,6 +3,7 @@ import type { PayrollReadinessDetail, PayrollReadinessInput, PayrollReadinessReq
 import type { PayrollParameterRelease, PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollNetPaymentInput, PayrollCancelNetRemainderInput, PayrollAttendanceSyncJob } from '@/types/payroll.types';
 import type { AxiosResponse } from 'axios';
 import type { PayslipPublication } from '@/types/payslip.types';
+import type { PayrollAttendanceReminder, PayrollAttendanceWindow } from '@/types/payroll.types';
 import type { PayrollAccess, PayrollEmployee, PayrollScopeCandidate, PayrollOperator, PayrollCycle, PayrollAttendance, PayrollSourceInput, PayrollStandard, PayrollStandardInput, PayrollRule, PayrollRuleInput, PayrollBatch, PayrollBatchInput, PayrollAdjustment, PayrollAdjustmentInput, PayrollOpening, PayrollOpeningInput, PayrollDeductionsPreviewInput, PayrollDeductionsPreviewResult } from '@/types/payroll.types';
 
 const root = '/payroll';
@@ -31,6 +32,11 @@ export const payrollApi = {
   operators: (subjectId: string) => get<PayrollOperator[]>('/operators', { subjectId }),
   cycles: (subjectId: string) => get<PayrollCycle[]>('/performance-cycles', { subjectId }),
   attendance: (subjectId: string, month: string) => get<PayrollAttendance[]>('/attendance', { subjectId, month }),
+  attendanceWindow: (subjectId: string, month: string) => get<PayrollAttendanceWindow>('/attendance/window', { subjectId, month }),
+  saveAttendanceWindow: (body: { subjectId: string; month: string; expectedRevision: number } & Partial<Pick<PayrollAttendanceWindow, 'default' | 'override' | 'sources'>>) =>
+    http.put<never, PayrollAttendanceWindow>(`${root}/attendance/window`, body, localErrors),
+  attendanceReminders: (subjectId: string, month: string) => get<PayrollAttendanceReminder[]>('/attendance/window/reminders', { subjectId, month }),
+  retryAttendanceReminders: (subjectId: string, month: string) => post<PayrollAttendanceReminder[]>('/attendance/window/reminders/retry', { subjectId, month }),
   fixture: (subjectId: string, month: string, corrected: boolean) => get<PayrollSourceInput>('/attendance/fixture-response', { subjectId, month, corrected }),
   syncAttendance: (subjectId: string, month: string, source: PayrollSourceInput) => post<PayrollAttendance>('/attendance/sync', { subjectId, month, ...source }),
   attendanceJobs: (subjectId: string, month: string) => get<PayrollAttendanceSyncJob[]>('/attendance/dingtalk/jobs', { subjectId, month }),

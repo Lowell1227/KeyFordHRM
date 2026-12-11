@@ -166,6 +166,24 @@ function manualPeopleState(attributionMonth: string) {
   if (!state) return { employees: [], loading: true, error: '' };
   return companyScope.value ? { ...state, employees: state.employees.filter(person => !person.unavailableReason && isInPayrollScope(person, rule.value.config.employeeScope)) } : state;
 }
+function manualStructureConflicts(attributionMonth: string): Record<string, string> {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(attributionMonth)) return {};
+  const lastDay = new Date(Date.UTC(Number(attributionMonth.slice(0, 4)), Number(attributionMonth.slice(5)), 0)).toISOString().slice(0, 10);
+  const first = rule.value.effectiveFrom > `${attributionMonth}-01` ? rule.value.effectiveFrom : `${attributionMonth}-01`;
+  const last = rule.value.effectiveTo && rule.value.effectiveTo < lastDay ? rule.value.effectiveTo : lastDay;
+  if (first > last) return {};
+  const latest = new Map<string, PayrollStandard>();
+  for (const row of standards.value) {
+    if (row.status !== 'active' || row.effectiveFrom.slice(0, 10) > last) continue;
+    if ((latest.get(row.employeeId)?.version ?? 0) < row.version) latest.set(row.employeeId, row);
+  }
+  const modes = { included_fixed: '绩效已含在月薪，请清除人工绩效金额', included: '历史含薪结构不支持另填人工绩效', none: '该员工的工资标准不适用绩效，请清除人工绩效金额' };
+  return Object.fromEntries([...latest.values()].flatMap(row => {
+    if (row.effectiveFrom.slice(0, 10) > first || row.effectiveTo && row.effectiveTo.slice(0, 10) < last) return [];
+    const mode = row.performanceMode;
+    return mode && mode !== 'additional' ? [[row.employeeId, modes[mode]]] : [];
+  }));
+}
 watch(() => [subjectId.value, companyScope.value, rule.value.effectiveFrom, rule.value.effectiveTo,
   ...mappings.value.filter(mapping => mapping.sourceKind === 'manual').map(mapping => mapping.month)], () => {
   for (const mapping of mappings.value) if (mapping.sourceKind === 'manual') void loadManualPeople(mapping.month);
@@ -185,6 +203,11 @@ function removeMapping(index: number) {
   mappings.value.splice(index, 1);
   Object.keys(fields).filter(key => key.startsWith('performance.')).forEach(key => delete fields[key]);
 }
+function setMissingPunchNoDeduction(enabled: boolean) {
+  if (enabled) rule.value.config.missingPunch ??= { mode: 'no_deduction', evidenceRef: '' };
+  else delete rule.value.config.missingPunch;
+  delete fields['missingPunch.evidenceRef'];
+}
 async function save() {
   Object.keys(fields).forEach(key => delete fields[key]); formError.value = '';
   const value = kind.value === 'standard' ? standard.value : rule.value;
@@ -198,11 +221,16 @@ async function save() {
     if (!standard.value.employeeId) fields.employeeId = '请选择员工';
     if (!standard.value.evidence.trim()) fields.evidence = '请填写确认依据';
     for (const key of ['fixedMonthly', 'performanceBase'] as const) {
+      if (key === 'performanceBase' && standard.value.performanceMode === 'included_fixed') continue;
       const amount = standard.value[key];
       if (amount && !isDecimal(amount)) fields[key] = '请填写非负十进制金额';
     }
   } else {
     const config = rule.value.config;
+    if (config.missingPunch) {
+      const evidence = config.missingPunch.evidenceRef.trim();
+      if (!evidence || evidence.length > 200) fields['missingPunch.evidenceRef'] = '请填写缺卡不扣款的制度依据，最多 200 字';
+    }
     const classification = attendanceMappingPayload(attendanceMappings.value);
     for (const [key, message] of Object.entries(classification.errors)) fields[`attendanceMappings.${key}`] = message;
     config.attendanceMappings = classification.value;
@@ -229,6 +257,10 @@ async function save() {
         const people = manualPeopleState(mapping.month);
         if (!people || people.loading || people.error) fields[`${prefix}people`] = '请先完成本月人员核对，读取失败时可重新读取';
         for (const [key, message] of Object.entries(manualPerformanceErrors(mapping, people?.employees.map(person => person.id) ?? []))) fields[`${prefix}${key}`] = message;
+        const conflicts = manualStructureConflicts(mapping.month);
+        for (const [id, amount] of Object.entries(mapping.manualAmounts ?? {})) {
+          if (amount.trim() && conflicts[id]) fields[`${prefix}manualAmounts.${id}`] = conflicts[id];
+        }
         continue;
       }
       if (Object.values(mapping.coefficients).some(value => value && !isDecimal(value))) fields[`${prefix}coefficients`] = '绩效系数应为非负十进制数';
@@ -245,9 +277,10 @@ async function save() {
   try {
     if (kind.value === 'standard') {
       const s = standard.value;
-      savedDraft.value = { kind: 'standard', row: await payrollApi.createStandard({ subjectId: subjectId.value, employeeId: s.employeeId, effectiveFrom: s.effectiveFrom, effectiveTo: s.effectiveTo || undefined, fixedMonthly: s.fixedMonthly || null, performanceBase: s.performanceBase || null, performanceMode: s.performanceMode || null, evidence: s.evidence.trim() }) };
+      savedDraft.value = { kind: 'standard', row: await payrollApi.createStandard({ subjectId: subjectId.value, employeeId: s.employeeId, effectiveFrom: s.effectiveFrom, effectiveTo: s.effectiveTo || undefined, fixedMonthly: s.fixedMonthly || null, performanceBase: s.performanceMode === 'included_fixed' ? null : s.performanceBase || null, performanceMode: s.performanceMode || null, evidence: s.evidence.trim() }) };
     } else {
       const r = rule.value, config = clone(r.config);
+      if (config.missingPunch) config.missingPunch.evidenceRef = config.missingPunch.evidenceRef.trim();
       config.normalHourly ||= null; config.cutoverMonth ||= null; config.rounding ||= null;
       config.monthlyUnits = Object.fromEntries(Object.entries(config.monthlyUnits).filter(([, value]) => value !== ''));
       if (config.fixedSalaryBasis === 'monthly_workdays' && config.workCalendars?.[month.value]) {
@@ -331,8 +364,22 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
           <template v-if="kind === 'standard'">
             <p v-if="!isLocalPreview && !employees.length" class="form-note" role="status">本月暂无已审核发薪人员。请先提交工资规则中的名单，由直属主管审核发布后再录个人标准。</p>
             <el-form-item label="员工" :error="fields.employeeId"><el-select v-model="standard.employeeId" filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
-            <div class="form-grid"><el-form-item label="固定月标准" :error="fields.fixedMonthly"><el-input v-model="standard.fixedMonthly" inputmode="decimal" placeholder="未确认" /></el-form-item><el-form-item label="个人绩效基数（自动关联时使用）" :error="fields.performanceBase"><el-input v-model="standard.performanceBase" inputmode="decimal" placeholder="人工填写绩效金额时可留空" /></el-form-item></div>
-            <el-form-item label="绩效工资结构"><el-select v-model="standard.performanceMode" clearable><el-option v-if="standard.performanceMode === 'included'" label="含薪（历史配置）" value="included" /><el-option label="另计" value="additional" /><el-option label="不适用" value="none" /></el-select></el-form-item>
+            <el-form-item label="绩效工资结构">
+              <el-select v-model="standard.performanceMode" clearable>
+                <el-option label="含在月薪" value="included_fixed" />
+                <el-option label="另计" value="additional" />
+                <el-option label="不适用" value="none" />
+                <el-option v-if="standard.performanceMode === 'included'" label="含薪（历史配置）" value="included" />
+              </el-select>
+            </el-form-item>
+            <div class="form-grid">
+              <el-form-item :label="standard.performanceMode === 'included_fixed' ? '固定月标准（已含绩效）' : '固定月标准'" :error="fields.fixedMonthly">
+                <el-input v-model="standard.fixedMonthly" inputmode="decimal" placeholder="未确认" />
+              </el-form-item>
+              <el-form-item v-if="standard.performanceMode !== 'included_fixed'" label="个人绩效基数（自动关联时使用）" :error="fields.performanceBase">
+                <el-input v-model="standard.performanceBase" inputmode="decimal" placeholder="人工填写绩效金额时可留空" />
+              </el-form-item>
+            </div>
             <el-form-item label="确认依据" :error="fields.evidence"><el-input v-model="standard.evidence" type="textarea" :rows="3" maxlength="500" /></el-form-item>
           </template>
           <template v-else>
@@ -344,6 +391,14 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <el-alert v-if="fields.monthlyUnits && rule.config.fixedSalaryBasis === 'monthly_workdays'" :title="fields.monthlyUnits" type="error" :closable="false" />
             <div class="form-grid"><el-form-item v-if="rule.config.fixedSalaryBasis !== 'monthly_workdays'" :label="`${month} 计薪单位`" :error="fields.monthlyUnits"><el-input v-model="rule.config.monthlyUnits[month]" inputmode="decimal" placeholder="未确认" /></el-form-item><el-form-item label="舍入规则"><el-select v-model="rule.config.rounding" clearable><el-option label="按员工工资项汇总后四舍五入到分" value="item_half_up" /></el-select></el-form-item><el-form-item label="正常计薪小时单价" :error="fields.normalHourly"><el-input v-model="rule.config.normalHourly" inputmode="decimal" placeholder="未确认" /></el-form-item><el-form-item label="正式启用归属月切点"><el-date-picker v-model="rule.config.cutoverMonth" type="month" value-format="YYYY-MM" clearable /></el-form-item></div>
             <h3>假勤小时待遇</h3><div class="form-grid"><el-form-item v-for="(label, key) in ({ unpaid_leave: '事假', sick_leave: '病假', absence: '确认旷工', late: '迟到时段小时待遇', early: '早退时段小时待遇' } as const)" :key="key" :label="label" :error="fields[`paidHourly.${key}`]"><el-input v-model="rule.config.paidHourly[key]" inputmode="decimal" placeholder="未确认" /></el-form-item></div>
+            <el-form-item label="缺卡计薪口径">
+              <el-checkbox :model-value="!!rule.config.missingPunch" @change="setMissingPunchNoDeduction($event === true)">
+                经批准的制度允许缺卡不扣款
+              </el-checkbox>
+            </el-form-item>
+            <el-form-item v-if="rule.config.missingPunch" label="缺卡不扣款制度依据" :error="fields['missingPunch.evidenceRef']">
+              <el-input v-model="rule.config.missingPunch.evidenceRef" maxlength="200" />
+            </el-form-item>
             <PayrollAttendanceMappingsEditor v-model="attendanceMappings" :errors="attendanceMappingErrors" />
             <h3>加班</h3><div class="form-grid"><el-form-item v-for="(label, key) in ({ hourlyBase: '小时基数', weekday: '工作日倍率', restday: '休息日倍率', holiday: '节假日倍率' } as const)" :key="key" :label="label" :error="fields[`overtime.${key}`]"><el-input v-model="rule.config.overtime[key]" inputmode="decimal" placeholder="未确认" /></el-form-item></div>
             <h3>工资批次复核与审批</h3><div class="form-grid"><el-form-item label="复核人（按选择顺序）"><el-select v-model="rule.config.reviewers" multiple filterable><el-option v-for="person in reviewerOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item><el-form-item label="审批人（按选择顺序）"><el-select v-model="rule.config.approvers" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item></div>
@@ -352,7 +407,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
               <div class="form-grid"><el-form-item label="归属月" :error="fields[`performance.${index}.month`]"><el-date-picker v-model="mapping.month" type="month" value-format="YYYY-MM" @update:model-value="clearMappingErrors(index)" /></el-form-item><el-form-item label="来源类型"><el-select v-model="mapping.sourceKind" clearable @update:model-value="clearMappingErrors(index)"><el-option label="HR填写金额" value="manual" /><el-option label="正式公示结果" value="official" /><el-option label="虚构验收来源" value="fictional" /></el-select></el-form-item></div>
               <PayrollManualPerformanceEditor v-if="mapping.sourceKind === 'manual'" :model-value="mapping" :month="mapping.month"
                 :employees="manualPeopleState(mapping.month).employees" :loading="manualPeopleState(mapping.month).loading"
-                :load-error="manualPeopleState(mapping.month).error" :errors="mappingErrors(index)"
+                :load-error="manualPeopleState(mapping.month).error" :errors="mappingErrors(index)" :structure-conflicts="manualStructureConflicts(mapping.month)"
                 @retry="!isLocalPreview && mapping.month === month && rule.config.employeeScope ? loadScopePeople() : loadManualPeople(mapping.month, true)" @update:model-value="updateMapping(index, $event)" />
               <template v-else>
                 <el-form-item label="绩效周期" :error="fields[`performance.${index}.cycleIds`]"><el-select v-model="mapping.cycleIds" multiple filterable><el-option v-for="cycle in cycles" :key="cycle.id" :value="cycle.id" :label="cycle.name" :disabled="rule.config.fixedSalaryBasis === 'monthly_workdays' && (cycle.type !== 'monthly' || cycle.startDate?.slice(0, 7) !== mapping.month || cycle.endDate?.slice(0, 7) !== mapping.month)" /></el-select></el-form-item>

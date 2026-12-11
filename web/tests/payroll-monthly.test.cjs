@@ -48,6 +48,7 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     '@/stores/auth.store': { useAuthStore: () => auth },
     '@/api/payroll.api': { payrollError: async error => error.response?.data?.message ?? error.message },
     '@/api/payroll-monthly.api': { payrollMonthlyApi: api }, '@element-plus/icons-vue': {},
+    './PayrollCompaniesProgress.vue': { default: { render: () => null } },
     '@/components/common/business-list/BusinessListPage.vue': {}, '@/components/common/MobileResultCard.vue': {}, '@/components/common/ListPagination.vue': {},
   };
   if (renderTemplate) {
@@ -78,15 +79,14 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
 }
 
 test('monthly route is explicitly subject-capability gated, never system-admin granted', () => {
-  const source = fs.readFileSync(path.join(root, 'router/routes.ts'), 'utf8');
-  const entry = source.match(/\{\s*path: '\/payroll\/monthly',[\s\S]*?\n  \},/)?.[0];
+  const entry = loader()(path.join(root, 'router/routes.ts')).routes.find(route => route.path === '/payroll/monthly');
   assert.ok(entry, 'monthly payroll route is missing');
-  assert.match(entry, /payrollOnly: true/); assert.match(entry, /payrollCapabilities:/); assert.match(entry, /order: 0/);
-  assert.doesNotMatch(entry, /system_admin/);
+  assert.equal(entry.meta.payrollOnly, true);
+  assert.ok(Array.isArray(entry.meta.payrollCapabilities) && entry.meta.payrollCapabilities.length > 0);
+  assert.equal(entry.meta.navigation.order, 0);
   const { canAccessRoute } = loader()(path.join(root, 'router/navigation.ts'));
-  const route = { meta: { payrollOnly: true, payrollCapabilities: ['payroll_edit', 'payroll_parameter_review'] } };
-  assert.equal(canAccessRoute(route, { sysRole: 'system_admin', canViewAll: true, payrollAccess: { enabled: true, subjects: [] } }), false);
-  assert.equal(canAccessRoute(route, { sysRole: 'employee', canViewAll: false, payrollAccess: { enabled: true, subjects: [{ id: 'payer-a', capabilities: ['payroll_parameter_review'] }] } }), true);
+  assert.equal(canAccessRoute(entry, { sysRole: 'system_admin', canViewAll: true, payrollAccess: { enabled: true, subjects: [] } }), false);
+  assert.equal(canAccessRoute(entry, { sysRole: 'employee', canViewAll: false, payrollAccess: { enabled: true, subjects: [{ id: 'payer-a', capabilities: ['payroll_parameter_review'] }] } }), true);
 });
 
 test('presentation keeps unknown counts unknown and preserves server link plus selected natural month', () => {
@@ -113,6 +113,16 @@ test('payer change clears old data synchronously and late success cannot cross s
   assert.equal(f.state.dashboard.value, undefined); await flush();
   old.resolve(summary()); await pending; assert.equal(f.state.dashboard.value, undefined);
   next.resolve(summary('payer-b')); await flush(); assert.equal(f.state.dashboard.value.subjectId, 'payer-b');
+});
+
+test('another authorized company remains selectable while the current summary is slow', async t => {
+  const f = fixture(t); await flush(); const old = deferred();
+  f.api.monthly = async (id, month) => id === 'payer-a' ? old.promise : summary(id, month);
+  const pending = f.state.load(); f.state.selectCompany('payer-b'); await flush();
+  assert.equal(f.state.subjectId.value, 'payer-b');
+  assert.equal(f.state.dashboard.value.subjectId, 'payer-b');
+  old.resolve(summary('payer-a')); await pending;
+  assert.equal(f.state.dashboard.value.subjectId, 'payer-b');
 });
 
 test('failed monthly request is not a zero summary and retry recovers in place', async t => {

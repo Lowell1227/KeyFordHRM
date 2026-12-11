@@ -38,6 +38,40 @@ function netSnapshot() {
       result: { status: 'ready' as const, issues: [], ...amounts, evidence: { parameter: { id: randomUUID() } } }, ledger: {} }], totals: amounts };
   return { ...body, sourceHash: netSnapshotHash(body) };
 }
+
+describe('monthly attendance cutoff projection', () => {
+  it('shows the authoritative frozen Beijing cutoff from the attendance window', async () => {
+    const f = setup();
+    const windows = { read: jest.fn(async () => ({ cutoffAt: '2026-11-03T10:00:00.000Z', sealed: true, originSnapshotId: randomUUID() })) };
+    const service = Reflect.construct(PayrollMonthlyService, [f.db, f.access, f.readiness, windows]) as PayrollMonthlyService;
+    const board = await service.board({ subjectId: subject, month: '2026-10' }, f.person as any);
+    expect(board.steps.find(step => step.key === 'attendance')?.detail).toContain('补卡与封账截止：2026-11-03 18:00（北京时间）');
+    expect(windows.read).toHaveBeenCalledWith(subject, '2026-10', expect.objectContaining({ id: hr }));
+  });
+  it('keeps an old sealed month unknown when a company default is present but the origin was not frozen', async () => {
+    const f = setup();
+    const windows = { read: jest.fn(async () => ({ cutoffAt: '2026-11-05T10:00:00.000Z', sealed: true, originSnapshotId: null })) };
+    const service = Reflect.construct(PayrollMonthlyService, [f.db, f.access, f.readiness, windows]) as PayrollMonthlyService;
+    const board = await service.board({ subjectId: subject, month: '2026-10' }, f.person as any);
+    const detail = board.steps.find(step => step.key === 'attendance')?.detail;
+    expect(detail).toContain('补卡与封账截止：历史时点待核实');
+    expect(detail).not.toContain('2026-11-05');
+  });
+  it('keeps an unconfigured cutoff explicit instead of presenting a default midnight', async () => {
+    const f = setup();
+    const windows = { read: jest.fn(async () => ({ cutoffAt: null, sealed: false })) };
+    const service = Reflect.construct(PayrollMonthlyService, [f.db, f.access, f.readiness, windows]) as PayrollMonthlyService;
+    const board = await service.board({ subjectId: subject, month: '2026-10' }, f.person as any);
+    expect(board.steps.find(step => step.key === 'attendance')?.detail).toContain('补卡与封账截止：待设置具体时刻');
+  });
+  it('does not read the attendance window for an approval-only role', async () => {
+    const f = setup(['payroll_approve'], false);
+    const windows = { read: jest.fn() };
+    const service = Reflect.construct(PayrollMonthlyService, [f.db, f.access, f.readiness, windows]) as PayrollMonthlyService;
+    await service.board({ subjectId: subject, month: '2026-10' }, f.person as any);
+    expect(windows.read).not.toHaveBeenCalled();
+  });
+});
 function signedRequest() {
   const id = randomUUID(), batchId = randomUUID(), versionId = randomUUID(), submitterId = randomUUID(), approverId = randomUUID();
   const net = netSnapshot(), sourceHash = 'a'.repeat(64), netHash = netSnapshotHash(net);
@@ -331,6 +365,23 @@ describe('monthly payroll board projection', () => {
     expect(result.steps.find(row => row.key === 'results')?.to).toBeFalsy();
     expect(result.nextAction).toBeNull();
     expect(s.db.payrollBatch.findMany.mock.calls[0][0].select.versions.select.netSnapshot).toBe(false);
+  });
+  it.each([false, true])('checks approved fixed included performance without requiring a manual result (manual conflict: %s)', async manualConflict => {
+    const s = setup();
+    if (manualConflict) {
+      s.policy.config.performance = { '2026-10': { sourceKind: 'manual', manualAmounts: { [employee]: '0.00' }, evidenceRef: 'Fictional' } };
+      s.release.snapshotHash = payrollHash(payrollParameterDefinition('rule', s.policy));
+    }
+    const standard = { id: randomUUID(), subjectId: subject, domain: 'formal', employeeId: employee, status: 'active', version: 1,
+      effectiveFrom: date('2026-10-01'), effectiveTo: null, fixedMonthly: { toString: () => '10000.00' }, performanceBase: null,
+      performanceMode: 'included_fixed', evidence: 'Fictional' };
+    s.db.payrollStandard.findMany.mockResolvedValue([standard]);
+    s.db.payrollParameterRelease.findMany.mockImplementation(async ({ where }) => where.status !== 'approved' ? [] : where.kind === 'rule' ? [s.release]
+      : where.kind === 'standard' ? [{ standardId: standard.id, previousParameterId: null, parameterVersion: 1,
+        snapshotHash: payrollHash(payrollParameterDefinition('standard', standard as any)) }] : []);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'standards')).toMatchObject(manualConflict
+      ? { status: 'blocked', count: 1 } : { status: 'complete', count: 0 });
   });
   it('does not call one available standard complete when another employee is missing one', async () => {
     const s = setup(), second = randomUUID();

@@ -16,6 +16,22 @@ async function renderReview(t, release) {
   const loaded = new Module(filename, module);
   loaded.paths = Module._nodeModulePaths(path.dirname(filename));
   const original = loaded.require.bind(loaded);
+  const helpers = new Map();
+  function loadHelper(file) {
+    if (helpers.has(file)) return helpers.get(file).exports;
+    const helper = new Module(file, module);
+    helper.paths = Module._nodeModulePaths(path.dirname(file));
+    const fallback = helper.require.bind(helper);
+    helper.require = id => {
+      const relative = path.resolve(path.dirname(file), `${id}.ts`);
+      return id.startsWith('./') && fs.existsSync(relative) ? loadHelper(relative) : fallback(id);
+    };
+    helpers.set(file, helper);
+    helper._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+    } }).outputText, file);
+    return helper.exports;
+  }
   const pass = { setup: (_, { slots }) => () => vue.h('div', slots.default?.()) };
   loaded.require = id => {
     if (id === 'element-plus') return { ElMessageBox: {} };
@@ -26,9 +42,7 @@ async function renderReview(t, release) {
     if (id.endsWith('BusinessListPage.vue')) return { setup: (_, { slots }) => () => vue.h('main', slots.detail?.()) };
     if (id.endsWith('.vue')) return pass;
     if (id.startsWith('./') && fs.existsSync(path.resolve(path.dirname(filename), `${id}.ts`))) {
-      const file = path.resolve(path.dirname(filename), `${id}.ts`), helper = new Module(file, module);
-      helper._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
-      return helper.exports;
+      return loadHelper(path.resolve(path.dirname(filename), `${id}.ts`));
     }
     return original(id);
   };
@@ -87,4 +101,11 @@ test('automatic review retains coefficients and null standard base is not mislab
   assert.ok(automatic.includes('绩效系数')); assert.ok(automatic.includes('Approved-v1')); assert.ok(automatic.includes('1.2'));
   const standard = await renderReview(t, release({ fixedMonthly: '10000', performanceBase: null, performanceMode: 'additional', evidence: 'Approved fixed wage' }, { kind: 'standard' }));
   assert.ok(standard.includes('未配置（人工金额不使用）'));
+});
+
+test('review identifies wages already including performance without reporting a missing performance base', async t => {
+  const text = await renderReview(t, release({ fixedMonthly: '10000', performanceBase: null,
+    performanceMode: 'included_fixed', evidence: 'Fictional' }, { kind: 'standard' }));
+  assert.match(text, /绩效已含在月薪/);
+  assert.doesNotMatch(text, /未配置（人工金额不使用）/);
 });

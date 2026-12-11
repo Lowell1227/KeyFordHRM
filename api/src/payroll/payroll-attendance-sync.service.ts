@@ -1,6 +1,6 @@
 import { Inject } from '@nestjs/common';
 import { RuntimeSettingsService } from '@/system-configuration/runtime-settings.service';
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { PayrollAttendanceSyncJob, Prisma } from '@prisma/client';
@@ -20,15 +20,20 @@ import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { normalizePayrollWorkCalendar } from './payroll-work-calendar';
 import { normalizePayrollPolicy } from './payroll-policy';
 import { lockPayrollSubject, payrollDate, payrollHash, payrollMonth } from './payroll-transaction';
+import { AttendanceMissingPunch } from './payroll-attendance-exceptions';
+import { OvertimeSource, PayrollAttendanceWindowService } from './payroll-attendance-window.service';
 
 type Reader = Prisma.TransactionClient | PrismaService;
 type Cell = { employeeId: string; workDate: string; required: boolean; units: string; policyId: string; covered?: boolean };
 type Binding = DingtalkAttendanceBinding & { unionId: string };
 type Context = { hash: string; cells: Cell[]; bindings: Binding[]; operator: Binding; corpId: string; identity: DingtalkIdentity;
-  mappings: Map<string, PayrollDingtalkAttendanceOptions['approvalMappings']>; workflowRead: boolean };
+  mappings: Map<string, PayrollDingtalkAttendanceOptions['approvalMappings']>; workflowRead: boolean;
+  cutoffAt: string | null; overtimeSource: OvertimeSource | null;
+  missingRules: Map<string, PayrollDingtalkAttendanceOptions['approvedMissingPunchRule']> };
 type Claim = { job: PayrollAttendanceSyncJob; actor: AuthUser; context: Context; cells: Cell[]; token: string;
   previous: PayrollDingtalkAttendanceSourceState[]; previousHash: string; snapshotHash: string;
-  confirmedAbsences: PayrollDingtalkAttendanceOptions['confirmedAbsences'] };
+  confirmedAbsences: PayrollDingtalkAttendanceOptions['confirmedAbsences'];
+  priorMissingPunches: AttendanceMissingPunch[]; afterSeal: boolean };
 const active = ['queued', 'processing'];
 const retriable = ['failed', 'blocked', 'cancelled'];
 const leaseMs = 120_000;
@@ -83,7 +88,8 @@ export class PayrollAttendanceSyncService {
   private readonly logger = new Logger(PayrollAttendanceSyncService.name);
   private running = false;
   constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService, private readonly data: PayrollDataService,
-    private readonly gateway: DingtalkAttendanceService, private readonly dingtalk: DingtalkService, @Inject(RuntimeSettingsService) private readonly config: ConfigService) {}
+    private readonly gateway: DingtalkAttendanceService, private readonly dingtalk: DingtalkService, @Inject(RuntimeSettingsService) private readonly config: ConfigService,
+    @Optional() private readonly windows?: PayrollAttendanceWindowService) {}
   async start(input: PayrollAttendanceSyncStartDto, actor: AuthUser): Promise<AttendanceSyncJob> {
     this.keys(input, ['subjectId', 'month', 'requestId']); this.uuid(input.subjectId); this.uuid(input.requestId); payrollMonth(input.month);
     return this.transaction(async tx => {
@@ -206,9 +212,14 @@ export class PayrollAttendanceSyncService {
         const token = randomUUID();
         await tx.payrollAttendanceSyncJob.update({ where: { id }, data: { status: 'processing', leaseToken: token,
           leaseUntil: new Date(Date.now() + leaseMs), attempts: { increment: 1 }, finishedAt: null } });
-        const confirmed = (snapshot?.payload as { confirmedAbsences?: PayrollDingtalkAttendanceOptions['confirmedAbsences'] } | undefined)?.confirmedAbsences;
+        const payload = snapshot?.payload as { confirmedAbsences?: PayrollDingtalkAttendanceOptions['confirmedAbsences'];
+          dingtalk?: { missingPunches?: AttendanceMissingPunch[] } } | undefined;
+        const afterSeal = snapshot?.status === 'sealed' || !!(this.windows && await tx.payrollAttendanceSnapshot.findFirst({
+          where: { subjectId: job.subjectId, month: job.month, domain: 'formal', status: 'sealed' }, select: { id: true },
+        }));
         return { job, actor, context, cells, token, previous, previousHash: hash(previous), snapshotHash: this.snapshotHash(snapshot),
-          confirmedAbsences: Array.isArray(confirmed) ? confirmed : [] };
+          confirmedAbsences: Array.isArray(payload?.confirmedAbsences) ? payload.confirmedAbsences : [],
+          priorMissingPunches: payload?.dingtalk?.missingPunches ?? [], afterSeal };
       } catch (error) {
         await tx.payrollAttendanceSyncJob.update({ where: { id }, data: { status: 'blocked', issues: json([...this.savedIssues(job), this.errorIssue(error)]),
           leaseToken: null, leaseUntil: null, finishedAt: new Date() } });
@@ -223,7 +234,8 @@ export class PayrollAttendanceSyncService {
     const publicBinding = ({ employeeId, dingtalkUserId, corpId }: Binding): DingtalkAttendanceBinding => ({ employeeId, dingtalkUserId, corpId });
     const read = await this.gateway.readRange({ month: claim.job.month, from: first.workDate, to: last.workDate,
       organization: { corpId: claim.context.corpId, verified: true }, operator: publicBinding(claim.context.operator),
-      bindings: [publicBinding(binding)], workflowInstanceRead: claim.context.workflowRead }, claim.context.identity);
+      bindings: [publicBinding(binding)], workflowInstanceRead: claim.context.workflowRead,
+      ...(claim.context.overtimeSource ? { overtimeSource: claim.context.overtimeSource } : {}) }, claim.context.identity);
     if (read.month !== claim.job.month || read.scope.from !== first.workDate || read.scope.to !== last.workDate
       || read.scope.employeeIds.length !== 1 || read.scope.employeeIds[0] !== first.employeeId) throw new Blocked('UPSTREAM_SCOPE_MISMATCH');
     const seen = new Set<string>();
@@ -244,17 +256,20 @@ export class PayrollAttendanceSyncService {
         complete: (read.complete || explainedPartial) && days.length === cells.length && days.every(day => day.complete) && !pending.length,
       }, { expected: cells.map(({ employeeId, workDate, required, units }) => ({ employeeId, workDate, required, units })),
         observationVersion: claim.job.observationVersion, previous: claim.previous.filter(row => cells.some(cell => sameDay(row.record, cell))),
-        confirmedAbsences: claim.confirmedAbsences, approvalMappings: claim.context.mappings.get(first.policyId)! });
+        confirmedAbsences: claim.confirmedAbsences, approvalMappings: claim.context.mappings.get(first.policyId)!,
+        requireOvertimeProof: true, cutoffAt: claim.context.cutoffAt, afterSeal: claim.afterSeal,
+        approvedMissingPunchRule: claim.context.missingRules.get(first.policyId), priorMissingPunches: claim.priorMissingPunches });
     };
-    // Keep the upstream window, but publish contiguous proven/pending ranges separately so one bad day cannot downgrade its neighbours.
-    const groups: Array<{ cells: Cell[]; complete: boolean }> = [];
+    // Preserve source coverage separately from calculation readiness when publishing contiguous days.
+    const groups: Array<{ cells: Cell[]; complete: boolean; coverageComplete: boolean }> = [];
     for (const cell of claim.cells) {
       const converted = convert([cell]);
       const global = converted.pending.find(entry => globalFailures.has(entry.code));
       if (global) throw new Blocked(global.code);
       const group = groups[groups.length - 1];
-      if (group?.complete === converted.complete) group.cells.push(cell);
-      else groups.push({ cells: [cell], complete: converted.complete });
+      const { complete, coverageComplete } = converted;
+      if (group?.complete === complete && group.coverageComplete === coverageComplete) group.cells.push(cell);
+      else groups.push({ cells: [cell], complete, coverageComplete });
     }
     let job = claim.job, snapshotHash = claim.snapshotHash;
     for (const [index, group] of groups.entries()) {
@@ -322,7 +337,12 @@ export class PayrollAttendanceSyncService {
       } });
       return json({ schema: 1, provider: 'dingtalk', jobId: current.id, observationVersion: current.observationVersion,
         contextHash: context.hash, completedCells, totalCells: current.totalCells, complete,
-        sourceStateHash: hash(converted.sourceState), sourceState: converted.sourceState, absenceCandidates, issues: allIssues });
+        sourceStateHash: hash(converted.sourceState), sourceState: converted.sourceState, absenceCandidates, issues: allIssues,
+        sourceCoverageComplete: converted.coverageComplete,
+        missingPunches: converted.missingPunches.map(fact => {
+          const binding = context.bindings.find(row => row.employeeId === fact.employeeId)!;
+          return { ...fact, recipientProof: payrollHash([context.corpId, binding.dingtalkUserId, binding.unionId]) };
+        }), makeups: converted.makeups });
     });
     return { job: publishedJob, snapshot };
   }
@@ -357,7 +377,11 @@ export class PayrollAttendanceSyncService {
       return { employeeId: id, dingtalkUserId: userId, unionId, corpId };
     });
     if (new Set(bindings.map(row => row.dingtalkUserId)).size !== bindings.length || new Set(bindings.map(row => row.unionId)).size !== bindings.length) throw new Blocked('IDENTITY_REQUIRED');
+    const windowState = await this.windows?.internalWindow(tx, subjectId, month, 'formal');
+    const cutoffAt = windowState?.window.cutoffAt ?? null;
+    const overtimeSource = windowState?.config?.sources?.overtime ?? null;
     const mappings = new Map<string, PayrollDingtalkAttendanceOptions['approvalMappings']>(), calendars = new Map<string, ReturnType<typeof normalizePayrollWorkCalendar>>();
+    const missingRules = new Map<string, PayrollDingtalkAttendanceOptions['approvedMissingPunchRule']>();
     const links = releases.filter(row => row.ruleId).map(row => ({ parameterId: row.ruleId!, previousParameterId: row.previousParameterId }));
     const cells: Cell[] = [];
     for (const row of days) {
@@ -369,21 +393,27 @@ export class PayrollAttendanceSyncService {
         if (raw.attendanceMappings === undefined) throw new Blocked('MAPPINGS_REQUIRED');
         try { calendars.set(policy.id, normalizePayrollWorkCalendar(month, raw.workCalendars?.[month])); }
         catch { throw new Blocked('CALENDAR_REQUIRED'); }
-        try { mappings.set(policy.id, normalizePayrollPolicy(policy.config).attendanceMappings!); }
+        try {
+          const normalized = normalizePayrollPolicy(policy.config);
+          mappings.set(policy.id, normalized.attendanceMappings!);
+          if (normalized.missingPunch) missingRules.set(policy.id, { policyId: policy.id, evidenceRef: normalized.missingPunch.evidenceRef });
+        }
         catch { throw new Blocked('MAPPINGS_REQUIRED'); }
       }
       const calendar = calendars.get(policy.id)!.days.find(day => day.workDate === row.workDate)!;
       cells.push({ employeeId: row.employeeId, workDate: row.workDate, required: new Prisma.Decimal(calendar.units).gt(0), units: calendar.units, policyId: policy.id });
     }
     cells.sort((a, b) => a.employeeId.localeCompare(b.employeeId) || a.workDate.localeCompare(b.workDate));
-    const contextHash = hash({ corpId, appKey, workflowRead, operator: { id: actor.id, sysRole: actor.sysRole, deptId: actor.deptId,
+    const contextHash = hash({ corpId, appKey, workflowRead, ...(cutoffAt ? { cutoffAt } : {}),
+      ...(overtimeSource ? { overtimeSource } : {}), ...(missingRules.size ? { missingRules: [...missingRules.entries()].sort() } : {}),
+      operator: { id: actor.id, sysRole: actor.sysRole, deptId: actor.deptId,
       isAssessorOnly: actor.isAssessorOnly, canViewAll: actor.canViewAll, hrCapabilities: [...(actor.hrCapabilities ?? [])].sort() },
       cells, bindings, records: records.map(({ user, ...record }) => record).sort((a, b) => a.id.localeCompare(b.id)),
       policies: policies.filter(row => calendars.has(row.id)).map(row => ({ id: row.id, version: row.version,
         effectiveFrom: row.effectiveFrom, effectiveTo: row.effectiveTo, calendar: calendars.get(row.id), mappings: mappings.get(row.id),
         releases: releases.filter(link => link.ruleId === row.id) })).sort((a, b) => a.id.localeCompare(b.id)) });
     return { hash: contextHash, cells, bindings: bindings.filter(row => row.employeeId !== actor.id || days.some(day => day.employeeId === actor.id)),
-      operator: bindings.find(row => row.employeeId === actor.id)!, mappings, corpId, workflowRead, identity };
+      operator: bindings.find(row => row.employeeId === actor.id)!, mappings, corpId, workflowRead, identity, cutoffAt, overtimeSource, missingRules };
   }
   private async verifyIdentities(claim: Claim) {
     try {

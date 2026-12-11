@@ -1,5 +1,7 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { isUUID } from 'class-validator';
+import { recordPayrollAdjustment, type PayrollAdjustmentInput } from './payroll-adjustment-record';
 import { payrollAttendanceHash } from './payroll-attendance-integrity';
 import { PrismaService } from '@/prisma/prisma.service';
 import { AuthUser } from '@/common/types/auth.types';
@@ -9,7 +11,10 @@ import { PayrollDomain, PAYROLL_ITEM_CODES } from './payroll-contracts';
 import { assertPayrollVersion, lockPayrollAuthorization, lockPayrollSubject, payrollDate, payrollDecimal, payrollHash, payrollMonth } from './payroll-transaction';
 import { normalizeAttendance, PayrollAttendanceInput, PayrollAttendanceResult } from './payroll-attendance-normalizer';
 import { normalizePayrollPolicy } from './payroll-policy';
+import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { normalizeDeductionSettings } from './payroll-deduction-settings';
+import { AttendanceCorrection, AttendanceCutoffEvidence, AttendanceMakeup, AttendanceMissingPunch, payrollAttendanceCorrection } from './payroll-attendance-exceptions';
+import { PayrollAttendanceWindowService, readAttendanceWindowSeal, resolvePayrollAttendanceWindow } from './payroll-attendance-window.service';
 import { hasHrCapability } from '@/auth/hr-capabilities';
 import { PayrollEmploymentOverlapException, PayrollPolicyWithScope, payrollScopeEmploymentDays, payrollScopeMatches, payrollScopeSources, readFormalPayrollEmployments, readPayrollScopeCandidates, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
 
@@ -21,7 +26,9 @@ export interface PayrollAttendanceSync {
   complete?: boolean;
 }
 type CoverageDay = { employeeId: string; workDate: string; complete: boolean };
-type AttendancePayload = PayrollAttendanceResult & { dingtalk?: Prisma.InputJsonValue; sync?: {
+type AttendancePayload = PayrollAttendanceResult & { dingtalk?: Prisma.InputJsonValue;
+  cutoff?: AttendanceCutoffEvidence; corrections?: AttendanceCorrection[];
+  sync?: {
   requestHash: string; scope: PayrollAttendanceScope; queryComplete: boolean; complete: boolean; coverage: CoverageDay[];
 } };
 const attendanceKey = (row: { employeeId: string; workDate: string }) => JSON.stringify([row.employeeId, row.workDate]);
@@ -177,7 +184,8 @@ function mergedAttendance(input: PayrollAttendanceSync, scope: PayrollAttendance
 
 @Injectable()
 export class PayrollDataService {
-  constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService) {}
+  constructor(private readonly prisma: PrismaService, private readonly access: PayrollAccessService,
+    @Optional() private readonly windows?: PayrollAttendanceWindowService) {}
   private async domain(tx: Prisma.TransactionClient | PrismaService) { return this.access.assertDomain(tx, this.access.maintenancePurpose()); }
   async employees(subjectId: string, month: string, actor: AuthUser) {
     const scopes = await this.access.getAccess(actor), scope = scopes.subjects.find(row => row.id === subjectId);
@@ -330,20 +338,48 @@ export class PayrollDataService {
       }
       if (sourceEvidence !== undefined) {
         const evidence = sourceEvidence as Record<string, Prisma.InputJsonValue>;
-        if (Array.isArray(evidence.absenceCandidates)) {
-          const prior = (latest?.payload as unknown as AttendancePayload | undefined)?.dingtalk as Record<string, any> | undefined;
-          const retained = Array.isArray(prior?.absenceCandidates) ? prior.absenceCandidates.filter((entry: any) =>
+        const prior = (latest?.payload as unknown as AttendancePayload | undefined)?.dingtalk as Record<string, unknown> | undefined;
+        const combined = { ...evidence };
+        for (const field of ['absenceCandidates', 'missingPunches', 'makeups']) {
+          const history = prior?.[field], current = evidence[field];
+          if (!Array.isArray(current)) continue;
+          const retained = Array.isArray(history) ? history.filter(entry =>
             !scope.employeeIds.includes(entry.employeeId) || entry.workDate < scope.from || entry.workDate > scope.to) : [];
-          normalized.dingtalk = payrollJson({ ...evidence, absenceCandidates: [...retained, ...evidence.absenceCandidates] });
-        } else normalized.dingtalk = sourceEvidence;
+          combined[field] = payrollJson([...retained, ...current]);
+        }
+        normalized.dingtalk = payrollJson(combined);
       }
       const confirmed = (latest?.payload as { confirmedAbsences?: unknown } | undefined)?.confirmedAbsences;
       if (Array.isArray(confirmed)) Object.assign(normalized, { confirmedAbsences: payrollJson(confirmed) });
+      const priorCorrections = (latest?.payload as unknown as AttendancePayload | undefined)?.corrections ?? [];
+      const terminalEvidence = sourceEvidence as { sourceCoverageComplete?: boolean; makeups?: AttendanceMakeup[] } | undefined;
+      const checked = terminalEvidence?.sourceCoverageComplete === true ? terminalEvidence.makeups : undefined;
+      const discovered: AttendanceCorrection[] = [];
+      if (this.windows && checked?.some(row => row.status !== 'pending' && row.finishedAt && row.terminalHash)) {
+        const { first: original } = await readAttendanceWindowSeal(tx, input.subjectId, input.month, domain);
+        const cutoff = original?.evidence;
+        if (original?.sealedHash && cutoff && Date.parse(cutoff.cutoffAt)) {
+          for (const pending of cutoff.pendingMakeups) {
+            const terminal = checked.find(row => row.processHash === pending.processHash && row.employeeId === pending.employeeId && row.workDate === pending.workDate &&
+              row.status !== 'pending' && Date.parse(row.finishedAt ?? '') > Date.parse(cutoff.cutoffAt) && row.terminalHash);
+            if (!terminal || terminal.status === 'pending' || !terminal.finishedAt || !terminal.terminalHash) continue;
+            const correction = payrollAttendanceCorrection({ snapshotId: original.id, sealedHash: original.sealedHash, cutoffAt: cutoff.cutoffAt },
+              pending, { finishedAt: terminal.finishedAt, terminalHash: terminal.terminalHash, status: terminal.status });
+            if (priorCorrections.some(row => row.key === correction.key) || await tx.payrollEvent.findFirst({
+              where: { subjectId: input.subjectId, action: 'attendance_late_makeup', metadata: { path: ['key'], equals: correction.key } }, select: { id: true },
+            })) continue;
+            discovered.push(correction);
+          }
+        }
+      }
+      if (priorCorrections.length || discovered.length) normalized.corrections = [...priorCorrections, ...discovered];
       const sourceHash = payrollAttendanceHash(normalized);
       const row = await tx.payrollAttendanceSnapshot.create({ data: { subjectId: input.subjectId, month: input.month, domain, version: (latest?.version ?? 0) + 1,
         sourceKey: input.sourceKey, sourceHash, payload: payrollJson(normalized),
         review: Array.isArray(latest?.review) ? payrollJson(latest.review) : [], createdById: actor.id } });
       await this.event(tx, input.subjectId, actor.id, 'attendance_sync', { snapshotId: row.id, version: row.version });
+      for (const correction of discovered) await this.event(tx, input.subjectId, actor.id, 'attendance_late_makeup',
+        { ...correction, observedSnapshotId: row.id });
       return row;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
@@ -361,7 +397,7 @@ export class PayrollDataService {
       await this.event(tx, row.subjectId, actor.id, 'attendance_review', { snapshotId: row.id }); return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
-  async seal(id: string, expectedVersion: number, actor: AuthUser) {
+  async seal(id: string, expectedVersion: number, actor: AuthUser, automatic?: { now: Date; windowRevision: number }) {
     return this.prisma.$transaction(async tx => {
       const row = await this.attendanceForWrite(tx, id, actor, 'attendance_seal');
       await lockPayrollSubject(tx, row.subjectId, row.domain as PayrollDomain);
@@ -376,9 +412,53 @@ export class PayrollDataService {
       }
       const newer = await tx.payrollAttendanceSnapshot.findFirst({ where: { subjectId: row.subjectId, month: row.month, domain: row.domain, version: { gt: row.version } } });
       if (newer) throw new ConflictException('已有更新的同步版本，请核对最新版本');
-      const result = await tx.payrollAttendanceSnapshot.update({ where: { id }, data: { status: 'sealed', sealedAt: new Date(), sealedById: actor.id,
-        sealedHash: payrollHash({ sourceHash: row.sourceHash, review: row.review }) } });
-      await this.event(tx, row.subjectId, actor.id, 'attendance_seal', { snapshotId: row.id, version: row.version }); return result;
+      const now = automatic?.now ?? new Date();
+      const state = await this.windows?.internalWindow(tx, row.subjectId, row.month, row.domain as PayrollDomain, now);
+      const window = state?.window ?? resolvePayrollAttendanceWindow(row.subjectId, row.month, null, now);
+      const cutoffRevision = state?.cutoffRevision ?? window.revision;
+      if (automatic && (window.phase !== 'closed' || cutoffRevision !== automatic.windowRevision || state?.seal.sealed || await tx.payrollAttendanceSyncJob.findFirst({
+        where: { subjectId: row.subjectId, month: row.month, domain: row.domain, status: { in: ['queued', 'processing'] } }, select: { id: true },
+      }))) throw new ConflictException('自动封账条件已变化，待有权人员重新核对');
+      if (state && row.domain === 'formal' && !window.cutoffAt && !state.seal.sealed) {
+        throw new ConflictException('请先设置公司默认或本月考勤截止时刻，再办理首次封账');
+      }
+      if (window.cutoffAt && window.phase !== 'closed') throw new ConflictException('补卡窗口尚未截止');
+      const makeupProof = payload.dingtalk as { makeups?: AttendanceMakeup[]; missingPunches?: AttendanceMissingPunch[] } | undefined;
+      const acceptedMissing = payload.days.flatMap(day => day.records
+        .filter(record => record.type === 'missing_punch' && record.missingPunchTreatment === 'no_deduction' && record.state === 'effective'));
+      const acceptedMissingIds = new Set(acceptedMissing.map(record => record.sourceId));
+      if (acceptedMissing.length) {
+        if (!window.cutoffAt || acceptedMissing.some(record => record.missingPunchEvidence?.cutoffAt !== window.cutoffAt)) {
+          throw new ConflictException('缺卡核定依据对应的截止时点已变化，请重新同步');
+        }
+        const { policies, releases } = await readReviewedPayrollScopePolicies(tx, row.subjectId, row.domain as PayrollDomain);
+        const links = releases.filter(release => release.ruleId).map(release => ({ parameterId: release.ruleId!, previousParameterId: release.previousParameterId }));
+        for (const record of acceptedMissing) {
+          const [rule, conflict] = effectivePayrollParameters(policies, links, payrollDate(record.workDate));
+          if (!rule || conflict || record.missingPunchEvidence?.policyId !== rule.id ||
+            normalizePayrollPolicy(rule.config).missingPunch?.mode !== 'no_deduction') {
+            throw new ConflictException('缺卡计薪规则已变化或缺少生效依据，请重新同步');
+          }
+        }
+      }
+      const pendingMakeups = (makeupProof?.makeups ?? []).filter(fact => fact.status === 'pending');
+      if (pendingMakeups.some(fact => !window.cutoffAt || !fact.missingSourceIds.length ||
+        fact.missingSourceIds.some(sourceId => !acceptedMissingIds.has(sourceId)) ||
+        !(Date.parse(fact.submittedAt ?? '') <= Date.parse(window.cutoffAt)) ||
+        !(Date.parse(fact.observedAt ?? '') >= Date.parse(window.cutoffAt)))) {
+        throw new ConflictException('在途补卡缺少可核验的截止态，请重新同步后核对');
+      }
+      const sealedPayload = window.cutoffAt ? { ...payload, cutoff: { cutoffAt: window.cutoffAt,
+        reminderStartsAt: window.reminderStartsAt, revision: cutoffRevision, pendingMakeups,
+        ...(acceptedMissingIds.size ? { missingPunches: (makeupProof?.missingPunches ?? []).filter(fact => fact.sourceIds.some(id => acceptedMissingIds.has(id))) } : {}),
+      } } : null;
+      const sourceHash = sealedPayload ? payrollAttendanceHash(sealedPayload) : row.sourceHash;
+      const result = await tx.payrollAttendanceSnapshot.update({ where: { id }, data: { status: 'sealed', sealedAt: now, sealedById: actor.id,
+        ...(sealedPayload ? { payload: payrollJson(sealedPayload), sourceHash } : {}),
+        sealedHash: payrollHash({ sourceHash, review: row.review }) } });
+      await this.event(tx, row.subjectId, actor.id, 'attendance_seal', { snapshotId: row.id, version: row.version,
+        ...(window.cutoffAt ? { cutoffAt: window.cutoffAt, windowRevision: cutoffRevision, automatic: !!automatic } : {}),
+      }); return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
   async standards(subjectId: string, actor: AuthUser) {
@@ -415,7 +495,10 @@ export class PayrollDataService {
       await this.access.assert(tx, actor, input.subjectId, 'payroll_edit');
       const from = payrollDate(input.effectiveFrom), to = input.effectiveTo ? payrollDate(input.effectiveTo) : null;
       if (to && to < from) throw new BadRequestException('生效结束日期不能早于开始日期');
-      if (!input.evidence?.trim() || input.evidence.length > 500 || (input.performanceMode != null && !['none', 'included', 'additional'].includes(input.performanceMode))) throw new BadRequestException('请填写确认依据和有效工资结构');
+      if (!input.evidence?.trim() || input.evidence.length > 500 || (input.performanceMode != null && !['none', 'included', 'included_fixed', 'additional'].includes(input.performanceMode))) throw new BadRequestException('请填写确认依据和有效工资结构');
+      if (input.performanceMode === 'included_fixed' && input.performanceBase != null) {
+        throw new BadRequestException('含在月薪的绩效按固定标准计发，请清除另行配置的个人绩效基数');
+      }
       await this.employeeForWrite(tx, input.subjectId, input.employeeId, domain);
       const latest = await tx.payrollStandard.findFirst({ where: { subjectId: input.subjectId, employeeId: input.employeeId, domain }, orderBy: { version: 'desc' } });
       const result = await tx.payrollStandard.create({ data: { subjectId: input.subjectId, employeeId: input.employeeId, domain, version: (latest?.version ?? 0) + 1,
@@ -566,19 +649,40 @@ export class PayrollDataService {
     }
     const input = { month, expected, records }; return { sourceKey: `fixture:${payrollHash({ input, complete: true })}`, input, complete: true };
   }
-  async addAdjustment(input: { subjectId: string; employeeId: string; month: string; itemCode: string; amount: string; reason: string; reference: string }, actor: AuthUser) {
-    return this.prisma.$transaction(async tx => {
-      await this.access.assert(tx, actor, input.subjectId, 'payroll_edit'); const domain = await this.domain(tx); await lockPayrollSubject(tx, input.subjectId, domain);
-      await lockPayrollAuthorization(tx, input.subjectId);
-      await this.access.assert(tx, actor, input.subjectId, 'payroll_edit'); payrollMonth(input.month);
-      const employees = await payrollEmployments(tx, input.subjectId, input.month, domain);
-      if (!employees.some(row => row.userId === input.employeeId) || !(PAYROLL_ITEM_CODES as readonly string[]).includes(input.itemCode)
-        || !input.reason?.trim() || input.reason.length > 500 || !input.reference?.trim() || input.reference.length > 200) throw new BadRequestException('请核对调整人员、项目、原因和依据');
+  async addAdjustment(input: PayrollAdjustmentInput, actor: AuthUser) {
+    const subjectId = input.subjectId.toLowerCase();
+    const write = () => this.prisma.$transaction(async tx => {
+      await this.access.assert(tx, actor, subjectId, 'payroll_edit');
+      const domain = await this.domain(tx);
+      await lockPayrollSubject(tx, subjectId, domain);
+      await lockPayrollAuthorization(tx, subjectId);
+      await this.access.assert(tx, actor, subjectId, 'payroll_edit');
+      payrollMonth(input.month);
+
+      const reason = input.reason?.trim(), reference = input.reference?.trim(), sourceKey = input.sourceKey?.trim();
+      if (!input.employeeId || !(PAYROLL_ITEM_CODES as readonly string[]).includes(input.itemCode)
+        || !reason || input.reason.length > 500 || !reference || input.reference.length > 200) {
+        throw new BadRequestException('请核对调整人员、项目、原因和依据');
+      }
+      if (!sourceKey || sourceKey.includes('\0') || input.sourceKey.length > 200 || !isUUID(input.requestId)) {
+        throw new BadRequestException('请填写有效的来源事项编号和请求编号');
+      }
       const amount = payrollDecimal(input.amount, false, true)!;
       if (amount.decimalPlaces() > 2) throw new BadRequestException('授权调整金额最多两位小数');
-      const result = await tx.payrollAdjustment.create({ data: { ...input, domain, amount, reason: input.reason.trim(), reference: input.reference.trim(), createdById: actor.id } });
-      await this.event(tx, input.subjectId, actor.id, 'adjustment_recorded', { adjustmentId: result.id }); return result;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      const employeeId = input.employeeId.toLowerCase();
+      return recordPayrollAdjustment(tx, domain, actor.id, input.requestId.toLowerCase(),
+        { subjectId, employeeId, month: input.month, itemCode: input.itemCode, amount, reason, reference, sourceKey }, async () => {
+          const employees = await payrollEmployments(tx, subjectId, input.month, domain);
+          if (!employees.some(row => row.userId === employeeId)) throw new BadRequestException('请核对调整人员的当月发薪归属');
+        });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted });
+    try {
+      return await write();
+    } catch (error) {
+      // Requests for different subjects can race for the same actor's request ID.
+      if ((error as { code?: string })?.code === 'P2002') return write();
+      throw error;
+    }
   }
   private event(tx: Prisma.TransactionClient, subjectId: string, actorId: string, action: string, metadata: Prisma.InputJsonValue) {
     return tx.payrollEvent.create({ data: { subjectId, actorId, action, metadata } });

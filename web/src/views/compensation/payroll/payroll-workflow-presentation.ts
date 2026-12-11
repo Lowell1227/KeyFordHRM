@@ -9,7 +9,7 @@ const object = (value: unknown): Data => value && typeof value === 'object' && !
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const text = (value: unknown): string => value === null || value === undefined || value === '' ? '待配置' : String(value);
 const keys = (a: Data, b: Data) => [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
-const performanceMode = (value: unknown) => (({ additional: '固定月薪之外另计', none: '不适用', included: '含薪（历史配置）' } as Record<string, string>)[String(value)] ?? '待配置');
+const performanceMode = (value: unknown) => (({ additional: '固定月薪之外另计', none: '不适用', included: '含薪（历史配置）', included_fixed: '含在月薪' } as Record<string, string>)[String(value)] ?? '待配置');
 const hourlyLabels: Record<string, string> = { unpaid_leave: '事假', sick_leave: '病假', absence: '确认旷工', late: '迟到', early: '早退' };
 const overtimeLabels: Record<string, string> = { hourlyBase: '小时基数', weekday: '工作日倍率', restday: '休息日倍率', holiday: '节假日倍率' };
 export const payrollTracePerson = (id: string) => `人员待核（${id.slice(-8)}）`;
@@ -67,7 +67,8 @@ export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' |
   }
   if (release.kind === 'standard') {
     add('固定月薪', before.fixedMonthly, after.fixedMonthly);
-    add('个人绩效基数', before.performanceBase, after.performanceBase);
+    add('个人绩效基数', before.performanceMode === 'included_fixed' ? '不适用' : before.performanceBase,
+      after.performanceMode === 'included_fixed' ? '不适用' : after.performanceBase);
     add('绩效结构', performanceMode(before.performanceMode), performanceMode(after.performanceMode));
     add('确认依据', before.evidence, after.evidence);
   }
@@ -97,6 +98,12 @@ export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' |
     add('正式启用归属月', a.cutoverMonth, b.cutoverMonth);
     add('正常计薪小时单价', a.normalHourly, b.normalHourly);
     for (const [key, label] of Object.entries(hourlyLabels)) add(`${label}小时待遇`, object(a.paidHourly)[key], object(b.paidHourly)[key]);
+    const oldMissingPunch = object(a.missingPunch), nextMissingPunch = object(b.missingPunch);
+    if (oldMissingPunch.mode || nextMissingPunch.mode) {
+      const missingPunchLabel = (mode: unknown) => mode === 'no_deduction' ? '缺卡不扣款' : '待核对';
+      add('缺卡计薪口径', missingPunchLabel(oldMissingPunch.mode), missingPunchLabel(nextMissingPunch.mode));
+      add('缺卡制度依据', oldMissingPunch.evidenceRef, nextMissingPunch.evidenceRef);
+    }
     for (const [key, label] of Object.entries(overtimeLabels)) add(`加班 · ${label}`, object(a.overtime)[key], object(b.overtime)[key]);
     const path = (value: unknown) => list(value).map(id => person(String(id))).join(' → ') || '待配置';
     add('工资复核路径（按顺序）', path(a.reviewers), path(b.reviewers));
@@ -139,6 +146,7 @@ export function payrollEvidenceRows(value: unknown): PayrollDisplayRow[] {
     if ('fixedMonthly' in input) {
       add(`${prefix} 期间`, `${text(input.from)} 至 ${text(input.to)}`);
       add(`${prefix} 固定月薪（元）`, input.fixedMonthly);
+      if (input.performanceMode === 'included_fixed') add(`${prefix} 绩效结构`, '含在月薪');
       add(`${prefix} 应出勤 / 完整月工作日`, `${text(input.units)} / ${text(input.monthUnits)}`);
     }
     if ('performanceBase' in row) {

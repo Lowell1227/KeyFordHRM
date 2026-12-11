@@ -11,6 +11,7 @@ import { payrollParameterDefinition } from './payroll-parameter-definition';
 
 const subject = 'subject', other = 'other-subject', month = '2026-11';
 const actor = { id: 'editor' } as AuthUser;
+const secondEditor = { id: 'second-editor' } as AuthUser;
 const finance = { id: 'finance' } as AuthUser;
 const outsider = { id: 'outsider', sysRole: 'system_admin', canViewAll: true } as AuthUser;
 const date = (day: string) => new Date(`${day}T00:00:00.000Z`);
@@ -61,7 +62,8 @@ const request = (sourceKey = 'full', input = attendance(), patch: any = {}) => (
 // Prisma persistence is doubled. Normalization, employment selection, and capability decisions remain real.
 function setup() {
   const state = { employments: [employment('employee-a'), employment('employee-b')], snapshots: [] as any[], standards: [] as any[],
-    policies: [] as any[], releases: [] as any[], events: [] as any[], locked: [{ id: 'locked', sources: { original: true }, status: 'approved' }],
+    policies: [] as any[], releases: [] as any[], events: [] as any[], adjustments: [] as any[], adjustmentRequests: [] as any[],
+    locked: [{ id: 'locked', sources: { original: true }, status: 'approved' }],
     grants: [{ userId: actor.id, subjectId: subject, capabilities: ['attendance_edit', 'attendance_seal', 'payroll_edit'], revokedAt: null },
       { userId: finance.id, subjectId: subject, capabilities: ['payroll_settle'], revokedAt: null }] };
   const model = (name: 'snapshots' | 'standards' | 'policies') => ({
@@ -74,6 +76,22 @@ function setup() {
     update: jest.fn(async ({ where, data }) => { const row = state[name].find(row => matches(row, where)); Object.assign(row, clone(data)); return clone(row); }),
   });
   const tx = { $queryRaw: jest.fn().mockResolvedValue([]), payrollAttendanceSnapshot: model('snapshots'), payrollStandard: model('standards'), payrollPolicy: model('policies'),
+    payrollAdjustment: {
+      findUnique: jest.fn(async ({ where }) => clone(state.adjustments.find(row => matches(row, where)) ?? null)),
+      findMany: jest.fn(async ({ where }) => clone(state.adjustments.filter(row => matches(row, where)))),
+      create: jest.fn(async ({ data }) => {
+        const row = { id: randomUUID(), createdAt: date('2026-11-22'), ...clone(data) };
+        state.adjustments.push(row);
+        return clone(row);
+      }),
+    },
+    payrollAdjustmentRequest: {
+      findUnique: jest.fn(async ({ where }) => {
+        const request = state.adjustmentRequests.find(row => matches(row, where));
+        return request ? clone({ ...request, adjustment: state.adjustments.find(row => row.id === request.adjustmentId) }) : null;
+      }),
+      create: jest.fn(async ({ data }) => { state.adjustmentRequests.push(clone(data)); return clone(data); }),
+    },
     payrollParameterRelease: { findFirst: jest.fn(async () => null), findMany: jest.fn(async ({ where, select }) => state.releases.filter(row => matches(row, where)).map(row => project(row, select))) },
     systemConfig: { findUnique: jest.fn(async () => ({ value: { subjectIds: [subject], employeeIds: ['employee-a', 'employee-b'] } })) },
     employmentRecord: { findMany: jest.fn(async ({ where, select }) => state.employments.filter(row => matches(row, where)).map(row => project(row, select))) },
@@ -89,6 +107,75 @@ function setup() {
   const service = new PayrollDataService(prisma as any, access as any);
   return { state, tx, prisma, access, service };
 }
+
+describe('PayrollDataService adjustment requests', () => {
+  const adjustment = () => ({ subjectId: subject, employeeId: 'employee-a', month, itemCode: 'adjustment', amount: '25.00',
+    reason: 'Fictional adjustment', reference: 'Fictional approval', sourceKey: 'approved-form-15#1', requestId: randomUUID() });
+  const add = (s: ReturnType<typeof setup>, input: ReturnType<typeof adjustment>, user = actor) => s.service.addAdjustment(input, user);
+
+  it('returns the original adjustment for a normalized replay without adding money or audit records', async () => {
+    const s = setup(), input = adjustment();
+    const first = await s.service.addAdjustment(input, actor);
+    expect(await add(s, { ...input, amount: '25', reason: ' Fictional adjustment ', sourceKey: ' approved-form-15#1 ' })).toEqual(first);
+    expect(s.state.adjustments).toHaveLength(1);
+    expect(s.state.events).toHaveLength(1);
+    expect(s.state.events[0]).toMatchObject({ action: 'adjustment_recorded', metadata: { adjustmentId: first.id } });
+  });
+
+  it('rejects changing an existing request even when the new source has no adjustment', async () => {
+    const s = setup(), input = adjustment();
+    await s.service.addAdjustment(input, actor);
+    await expect(add(s, { ...input, sourceKey: 'approved-form-15#2' })).rejects.toThrow(ConflictException);
+    expect(s.state.adjustments).toHaveLength(1);
+  });
+
+  it.each([{ month: '2026-12' }, { itemCode: 'fixed' }, { amount: '30.00' }])(
+    'rejects reusing the same source with changed allocation or amount %p', async changed => {
+      const s = setup(), input = adjustment();
+      await s.service.addAdjustment(input, actor);
+      await expect(add(s, { ...input, ...changed, requestId: randomUUID() })).rejects.toThrow(ConflictException);
+      expect(s.state.adjustments).toHaveLength(1);
+    },
+  );
+
+  it('recognizes the same source from another authorized editor and remembers that editor’s request', async () => {
+    const s = setup(), input = adjustment();
+    s.state.grants.push({ ...s.state.grants[0], userId: secondEditor.id });
+    const first = await s.service.addAdjustment(input, actor);
+    const repeat = { ...input, requestId: randomUUID() };
+    expect(await s.service.addAdjustment(repeat, secondEditor)).toEqual(first);
+    expect(await s.service.addAdjustment(repeat, secondEditor)).toEqual(first);
+    await expect(add(s, { ...repeat, sourceKey: 'approved-form-15#2' }, secondEditor)).rejects.toThrow(ConflictException);
+    expect(s.state.adjustments).toHaveLength(1);
+    expect(s.state.events).toHaveLength(1);
+  });
+
+  it('allows distinct lines from the same approval document', async () => {
+    const s = setup(), input = adjustment();
+    await s.service.addAdjustment(input, actor);
+    await add(s, { ...input, sourceKey: 'approved-form-15#2', requestId: randomUUID() });
+    expect(s.state.adjustments).toHaveLength(2);
+    expect(s.state.events).toHaveLength(2);
+  });
+
+  it('denies a replay after the editor loses the grant', async () => {
+    const s = setup(), input = adjustment();
+    await s.service.addAdjustment(input, actor);
+    s.state.grants = [];
+    await expect(s.service.addAdjustment(input, actor)).rejects.toThrow(ForbiddenException);
+    expect(s.state.adjustments).toHaveLength(1);
+  });
+
+  it('reads legacy adjustments with null keys and does not infer a source from shared evidence', async () => {
+    const s = setup(), input = adjustment();
+    const { requestId: _requestId, ...legacy } = input;
+    s.state.adjustments.push({ ...legacy, id: 'legacy', domain: 'validation', createdById: actor.id, sourceKey: null });
+    expect(await s.service.adjustments(subject, month, actor)).toEqual([expect.objectContaining({ id: 'legacy', sourceKey: null })]);
+    await s.service.addAdjustment(input, actor);
+    expect(s.state.adjustments).toHaveLength(2);
+    expect(s.state.adjustments[0]).toMatchObject({ id: 'legacy', sourceKey: null });
+  });
+});
 
 describe('PayrollDataService focused regressions', () => {
   it.each(['sync', 'review', 'seal', 'saveStandard', 'saveRule', 'saveDeductions', 'clone', 'disable', 'confirmOpening', 'addAdjustment'])(

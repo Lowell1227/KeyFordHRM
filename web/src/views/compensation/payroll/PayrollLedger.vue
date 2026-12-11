@@ -12,12 +12,14 @@ const emit = defineEmits<{ changed: []; busy: [value: boolean] }>();
 const rows = ref<Array<PayrollAdjustment | PayrollOpening>>([]);
 const expanded = ref(false), busy = ref(false), error = ref('');
 const fields = reactive<Record<string, string>>({});
-const form = reactive({ employeeId: '', itemCode: '' as PayrollItemCode | '', amount: '', reason: '', reference: '' });
+const emptyForm = { employeeId: '', itemCode: '' as PayrollItemCode | '', amount: '', reason: '', reference: '', sourceKey: '' };
+const form = reactive({ ...emptyForm });
 const historyVisible = ref(false), history = ref<PayrollOpeningHistory | null>(null), historyLoading = ref(false), correctionError = ref('');
 const correctionFields = ref<Record<string, string>>({});
 const correction = reactive({ amount: '', reference: '', reason: '' });
 let historySequence = 0;
 let correctionRequest: { content: string; requestId: string } | null = null;
+let adjustmentRequest: { content: string; requestId: string } | null = null;
 let sequence = 0;
 watch(busy, value => emit('busy', value));
 const name = (id: string) => props.employees.find(person => person.id === id)?.name ?? id;
@@ -29,7 +31,8 @@ async function load() {
   catch (cause) { if (request === sequence) error.value = await payrollError(cause); }
 }
 watch(() => [props.subjectId, props.month, props.kind], () => {
-  Object.assign(form, { employeeId: '', itemCode: '', amount: '', reason: '', reference: '' });
+  Object.assign(form, emptyForm);
+  adjustmentRequest = null;
   historySequence++; historyVisible.value = false; history.value = null; correctionRequest = null; historyLoading.value = false;
   expanded.value = false; void load();
 }, { immediate: true });
@@ -62,18 +65,30 @@ async function correctOpening() {
   finally { busy.value = false; }
 }
 async function save() {
+  if (busy.value) return;
   Object.keys(fields).forEach(key => delete fields[key]); error.value = '';
   if (!form.employeeId) fields.employeeId = '请选择员工';
   if (!form.itemCode) fields.itemCode = '请选择工资项';
   if (!isDecimal(form.amount, true)) fields.amount = '请填写明确的十进制金额';
   if (!form.reference.trim()) fields.reference = '请填写确认凭证';
-  if (props.kind === 'adjustment' && !form.reason.trim()) fields.reason = '请填写调整原因';
+  if (props.kind === 'adjustment') {
+    if (!form.reason.trim()) fields.reason = '请填写调整原因';
+    if (!form.sourceKey.trim()) fields.sourceKey = '请填写原单事项编号';
+  }
   if (Object.keys(fields).length || !form.itemCode) return;
   busy.value = true;
   try {
     const value = { subjectId: props.subjectId, month: props.month, employeeId: form.employeeId, itemCode: form.itemCode, amount: form.amount, reference: form.reference.trim() };
-    if (props.kind === 'adjustment') await payrollApi.createAdjustment({ ...value, reason: form.reason.trim() }); else await payrollApi.createOpening(value);
-    Object.assign(form, { employeeId: '', itemCode: '', amount: '', reason: '', reference: '' });
+    if (props.kind === 'adjustment') {
+      const body = { ...value, reason: form.reason.trim(), sourceKey: form.sourceKey.trim() };
+      const content = JSON.stringify(body);
+      if (adjustmentRequest?.content !== content) adjustmentRequest = { content, requestId: crypto.randomUUID() };
+      await payrollApi.createAdjustment({ ...body, requestId: adjustmentRequest.requestId });
+      adjustmentRequest = null;
+    } else {
+      await payrollApi.createOpening(value);
+    }
+    Object.assign(form, emptyForm);
     await load(); emit('changed');
   } catch (cause) { error.value = await payrollError(cause); }
   finally { busy.value = false; }
@@ -84,12 +99,15 @@ async function save() {
     <el-button link type="primary" @click="expanded = !expanded">{{ kind === 'adjustment' ? '授权调整' : '历史已付登记' }} · {{ month }}（{{ rows.length }}）</el-button>
     <template v-if="expanded">
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <div class="ledger-records"><div v-for="row in rows" :key="row.id" class="ledger-record"><strong>{{ name(row.employeeId) }}</strong><span>{{ itemLabels[row.itemCode] }} · {{ recordedAmount(row) }}</span><span>{{ row.reference }}</span><span v-if="'reason' in row">{{ row.reason }}</span><el-button v-if="kind === 'opening'" link type="primary" :disabled="busy" @click="showOpeningHistory(row.id)">更正 / 历史</el-button></div><el-empty v-if="!rows.length" description="暂无确认记录" :image-size="48" /></div>
+      <div class="ledger-records"><div v-for="row in rows" :key="row.id" class="ledger-record"><strong>{{ name(row.employeeId) }}</strong><span>{{ itemLabels[row.itemCode] }} · {{ recordedAmount(row) }}</span><span v-if="'sourceKey' in row && row.sourceKey">来源事项编号 {{ row.sourceKey }}</span><span>{{ row.reference }}</span><span v-if="'reason' in row">{{ row.reason }}</span><el-button v-if="kind === 'opening'" link type="primary" :disabled="busy" @click="showOpeningHistory(row.id)">更正 / 历史</el-button></div><el-empty v-if="!rows.length" description="暂无确认记录" :image-size="48" /></div>
       <el-form label-position="top" class="ledger-form">
         <el-form-item label="员工" :error="fields.employeeId"><el-select v-model="form.employeeId" filterable :disabled="busy"><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
         <el-form-item label="工资项" :error="fields.itemCode"><el-select v-model="form.itemCode" :disabled="busy"><el-option v-for="(label, code) in itemLabels" :key="code" :value="code" :label="label" /></el-select></el-form-item>
         <el-form-item :label="kind === 'adjustment' ? '调整金额（可为负数）' : '该归属月已付税前金额'" :error="fields.amount"><el-input v-model="form.amount" inputmode="decimal" :disabled="busy" placeholder="待确认" /></el-form-item>
         <el-form-item v-if="kind === 'adjustment'" label="调整原因" :error="fields.reason"><el-input v-model="form.reason" :disabled="busy" maxlength="500" /></el-form-item>
+        <el-form-item v-if="kind === 'adjustment'" label="来源事项编号" :error="fields.sourceKey">
+          <el-input v-model="form.sourceKey" :disabled="busy" maxlength="200" placeholder="例如 OA-123#2" />
+        </el-form-item>
         <el-form-item label="确认凭证" :error="fields.reference"><el-input v-model="form.reference" :disabled="busy" maxlength="200" /></el-form-item>
         <el-form-item><el-button type="primary" :loading="busy" @click="save">{{ kind === 'adjustment' ? '登记授权调整' : '登记历史已付' }}</el-button></el-form-item>
       </el-form>

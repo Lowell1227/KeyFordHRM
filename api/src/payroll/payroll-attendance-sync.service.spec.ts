@@ -149,6 +149,66 @@ function approvalFixture() {
 describe('formal attendance durable jobs (fictional persistence and gateway only)', () => {
   beforeAll(() => jest.spyOn(global, 'fetch').mockRejectedValue(new Error('Live requests forbidden in this suite')));
   afterAll(() => jest.restoreAllMocks());
+
+  it.each([['approved', true, false], ['rejected', true, false], ['approved', false, false], ['rejected', true, true]] as const)(
+    'records a trusted late makeup %s when local coverage is %s and a neighbouring day has missing data %s', async (status, covered, adjacentGap) => {
+      const f = fixture(), readOriginal = f.gateway.readRange.getMockImplementation()!;
+      await f.start(); await f.service.dispatch();
+      const original = f.state.snapshots.at(-1);
+      const processId = 'fictional-makeup-instance', workDate = '2035-11-01';
+      const processHash = payrollHash(['approval', processId]);
+      original.status = 'sealed';
+      original.sealedHash = 'a'.repeat(64);
+      original.payload.cutoff = { cutoffAt: '2035-12-03T02:00:00.000Z', reminderStartsAt: null, revision: 1,
+        pendingMakeups: [{ employeeId, workDate, processHash, missingSourceIds: ['fictional-source'], status: 'pending' }] };
+      f.state.policies[0].config.attendanceMappings = {
+        '1:makeup:confirmed': { type: 'makeup' }, '3:overtime:confirmed': { type: 'overtime', overtimeKind: 'weekday' },
+      };
+      f.refreshRule();
+      f.gateway.readRange.mockImplementation(async query => {
+        const read = await readOriginal(query);
+        const day = read.days.find(row => row.workDate === workDate);
+        if (!day) return read;
+        if (adjacentGap) {
+          const neighbour = read.days.find(row => row.workDate === '2035-11-02')!;
+          expect(neighbour).toBeDefined();
+          neighbour.schedule = [];
+          neighbour.complete = read.complete = false;
+        }
+        const timing = { observedAt: '2035-12-04T02:00:00.000Z', submittedAt: '2035-12-02T02:00:00.000Z', finishedAt: '2035-12-03T03:00:00.000Z' };
+        (day as any).approvals = [
+          { ...timing, processInstanceId: processId, businessType: 1, tagName: 'makeup', subType: 'confirmed',
+            startsAt: workDate + 'T09:00:00+08:00', endsAt: workDate + 'T10:00:00+08:00', duration: '1', unit: 'hour',
+            state: status === 'approved' ? 'approved' : 'cancelled',
+            ...(status === 'rejected' ? { terminalProof: { status: 'REJECTED', fingerprint: 'b'.repeat(64) } } : {}) },
+          { ...timing, processInstanceId: 'fictional-other-overtime', businessType: 3, tagName: 'overtime', subType: 'confirmed',
+            startsAt: workDate + 'T17:00:00+08:00', endsAt: workDate + 'T18:00:00+08:00', duration: '1', unit: 'hour', state: 'approved' },
+        ];
+        if (!covered) day.complete = read.complete = false;
+        return read;
+      });
+      const data = new PayrollDataService(f.prisma, f.access, {} as any);
+      for (let i = 0; i < 2; i++) {
+        const service = new PayrollAttendanceSyncService(f.prisma, f.access, data, f.gateway as any, f.dingtalk as any,
+          { get: (key: string) => f.cfg[key] } as ConfigService);
+        await f.start(service); await service.dispatch();
+      }
+      const latest = f.state.snapshots.at(-1);
+      expect(latest.payload.sync.complete).toBe(false);
+      if (adjacentGap) {
+        expect(latest.payload.sync.coverage).toContainEqual({ employeeId, workDate: '2035-11-02', complete: false });
+        expect(latest.payload.dingtalk.issues).toContainEqual(expect.objectContaining({ employeeId, workDate: '2035-11-02', kind: 'fetch' }));
+      }
+      const differences = f.state.events.filter((row: any) => row.action === 'attendance_late_makeup');
+      expect(differences).toHaveLength(covered ? 1 : 0);
+      if (covered) {
+        expect(differences[0].metadata).toMatchObject({ originalSnapshotId: original.id, originalSealedHash: original.sealedHash, status });
+        expect(latest.payload.corrections).toHaveLength(1);
+      }
+      expect(original.status).toBe('sealed');
+      expect(original.payload.cutoff.pendingMakeups).toHaveLength(1);
+    },
+  );
   it('keeps an incomplete person-day pending while persisting later days and another employee, then retries only that day', async () => {
     const f = fixture(), secondId = '20000000-0000-4000-8000-000000000005';
     f.state.users.push({ ...f.state.users[1], id: secondId, dingtalkId: 'private-second', dingtalkUnionId: 'private-union-second' });

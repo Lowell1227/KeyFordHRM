@@ -1,5 +1,12 @@
 import { Prisma } from '@prisma/client';
 
+export const PAYROLL_PERFORMANCE_MODES = ['included', 'included_fixed', 'additional', 'none'] as const;
+export type PayrollPerformanceMode = typeof PAYROLL_PERFORMANCE_MODES[number];
+
+export function calculatesPayrollPerformance(mode: PayrollPerformanceMode): boolean {
+  return mode === 'included' || mode === 'additional';
+}
+
 export interface PayrollSegment {
   from: string;
   to: string;
@@ -7,7 +14,7 @@ export interface PayrollSegment {
   monthUnits: string;
   fixedMonthly: string | null;
   performanceBase: string | null;
-  performanceMode: 'included' | 'additional' | 'none';
+  performanceMode: PayrollPerformanceMode;
   coefficient: string | null;
 }
 
@@ -178,9 +185,9 @@ export function calculatePayroll(
         issues.push(`${path}: dates must be in the same calendar month`);
       }
     }
-    if (!['included', 'additional', 'none'].includes(entry.performanceMode)) {
+    if (!PAYROLL_PERFORMANCE_MODES.includes(entry.performanceMode)) {
       issues.push(
-        `${path}.performanceMode: included, additional or none is required`,
+        `${path}.performanceMode: included, included_fixed, additional or none is required`,
       );
     }
     const units = decimal(entry.units, `${path}.units`);
@@ -188,9 +195,7 @@ export function calculatePayroll(
     if (monthUnits?.isZero())
       issues.push(`${path}.monthUnits: must be greater than zero`);
     const fixedMonthly = decimal(entry.fixedMonthly, `${path}.fixedMonthly`);
-    const usesPerformance =
-      entry.performanceMode === 'included' ||
-      entry.performanceMode === 'additional';
+    const usesPerformance = calculatesPayrollPerformance(entry.performanceMode);
     const performanceBase =
       usesPerformance || entry.performanceBase != null
         ? decimal(entry.performanceBase, `${path}.performanceBase`)
@@ -358,7 +363,7 @@ export function calculatePayroll(
         'sum(fixedBase * units) / monthUnits',
       );
       const performance = segments.data
-        .filter((entry) => entry.input.performanceMode !== 'none')
+        .filter((entry) => calculatesPayrollPerformance(entry.input.performanceMode))
         .map((entry) => {
           const numerator = entry
             .performanceBase!.times(entry.units!)

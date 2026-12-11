@@ -9,6 +9,7 @@ const props = defineProps<{
   loading?: boolean;
   loadError?: string;
   errors: Record<string, string>;
+  structureConflicts?: Record<string, string>;
 }>();
 const emit = defineEmits<{ 'update:modelValue': [value: PayrollPerformanceMapping]; retry: [] }>();
 const people = computed(() => [
@@ -22,7 +23,7 @@ function amount(id: string, value: string) {
 </script>
 <template>
   <section class="manual-performance" data-testid="payroll-manual-performance">
-    <p class="amount-note">填写当月确认金额，留空为待确认；不按月中入离职自动折算。</p>
+    <p class="amount-note">只为绩效另计人员填写当月确认金额。留空表示待确认，填写 0 表示确认金额为零。金额按本月核定值计发。</p>
     <el-form-item label="绩效工资确认依据" :error="errors.evidenceRef">
       <el-input :model-value="modelValue.evidenceRef" maxlength="200" @update:model-value="emit('update:modelValue', { ...modelValue, evidenceRef: $event })" />
     </el-form-item>
@@ -35,7 +36,9 @@ function amount(id: string, value: string) {
       <div class="amount-grid">
         <el-form-item v-for="person in people" :key="person.id" :label="`${person.name}${person.employeeNo ? ` · ${person.employeeNo}` : ''} 绩效工资金额`" :error="errors[`manualAmounts.${person.id}`]">
           <el-input :model-value="modelValue.manualAmounts?.[person.id] ?? ''" inputmode="decimal" placeholder="待确认" clearable
+            :disabled="!!structureConflicts?.[person.id] && !modelValue.manualAmounts?.[person.id]?.trim()"
             :data-testid="`payroll-manual-amount-${person.id}`" @update:model-value="amount(person.id, $event)"><template #suffix>元</template></el-input>
+          <div v-if="structureConflicts?.[person.id] && !errors[`manualAmounts.${person.id}`]" class="amount-note">{{ structureConflicts?.[person.id] }}</div>
         </el-form-item>
       </div>
       <p v-if="!people.length" class="amount-note">该主体本月暂无有效人员</p>

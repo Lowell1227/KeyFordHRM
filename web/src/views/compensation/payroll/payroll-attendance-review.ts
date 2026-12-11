@@ -31,6 +31,14 @@ export function attendanceTime(value: unknown): string {
 export function attendanceRecordRows(records: unknown[]) {
   return records.map(value => {
     const row = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+    if (row.state === 'effective' && row.type === 'missing_punch' && row.missingPunchTreatment === 'no_deduction' && row.resolution === 'covered') {
+      return { typeLabel: '封账时仍缺卡', range: `${attendanceTime(row.startsAt)} 至 ${attendanceTime(row.endsAt)}`,
+        hours: '0', status: '已按核定制度计薪' };
+    }
+    if (row.type === 'overtime' && row.overtimeCompensation === 'time_off' && row.resolution === 'usable') {
+      return { typeLabel: '加班转调休', range: `${attendanceTime(row.startsAt)} 至 ${attendanceTime(row.endsAt)}`,
+        hours: String(row.effectiveHours), status: '转调休' };
+    }
     return { typeLabel: types[String(row.type)] ?? '来源待核对', range: `${attendanceTime(row.startsAt)} 至 ${attendanceTime(row.endsAt)}`,
       hours: row.resolution === 'usable' && typeof row.effectiveHours === 'string' ? row.effectiveHours : '待核定',
       status: row.resolution === 'usable' ? '可计薪' : row.resolution === 'covered' ? '已由有效记录覆盖'

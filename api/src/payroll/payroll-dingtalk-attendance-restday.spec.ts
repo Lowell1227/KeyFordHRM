@@ -3,6 +3,7 @@ import type { DingtalkAttendanceRead } from "../dingtalk/dingtalk-attendance.ser
 import { normalizeAttendance } from "./payroll-attendance-normalizer";
 import * as converter from "./payroll-dingtalk-attendance";
 import type { PayrollDingtalkAttendanceOptions } from "./payroll-dingtalk-attendance";
+import { DingtalkAttendanceService } from "../dingtalk/dingtalk-attendance.service";
 
 const employeeId = "00000000-0000-4000-8000-000000000001";
 const workDate = "2026-11-02";
@@ -99,6 +100,39 @@ function expectOvertime(value: ReturnType<typeof fixture>, hours: string) {
 }
 
 describe("non-required-day approved overtime conversion", () => {
+  it("requires actual compensation and final-duration evidence in strict payroll imports", () => {
+    const value = fixture();
+    Object.assign(value.options, { requireOvertimeProof: true });
+    expect(value.run().pending.map((row) => row.code)).toContain("OVERTIME_COMPENSATION_UNPROVEN");
+    expect(value.run().input.records).toHaveLength(0);
+  });
+
+  it("retains one time-off segment without converting it to paid overtime", () => {
+    const value = fixture();
+    Object.assign(value.options, { requireOvertimeProof: true });
+    Object.assign(value.day.approvals[0], {
+      overtime: { mode: "time_off", approvedHours: "1.5", finalValue: "2", finalUnit: "hour", finalEvidenceHash: "d".repeat(64) },
+    });
+    expect(expectOvertime(value, "2").input.records[0]).toMatchObject({ overtimeCompensation: "time_off" });
+  });
+
+  it.each([["10", true], ["11", false]] as const)("reconciles an actual ten-minute interval with %s final minutes", (minutes, matches) => {
+    const value = fixture();
+    value.options.requireOvertimeProof = true;
+    const approval = value.day.approvals[0];
+    approval.startsAt = at("18:00"); approval.endsAt = at("18:10");
+    const service = new DingtalkAttendanceService({} as any, {} as any);
+    const proof = (service as any).overtimeEvidence({
+      compensationComponent: "payMode", payValue: "payment", timeOffValue: "timeOff", finalHoursField: "actual_minutes", finalUnit: "minute",
+    }, { actual_minutes: minutes, duration: "1", duration_unit: "hour" },
+    { formComponentValues: [{ id: "payMode", value: "payment" }] }, "fictional-user", workDate, approval.processInstanceId);
+    approval.overtime = proof;
+    const result = value.run();
+    expect(result.complete).toBe(matches);
+    if (matches) expect(result.input.records).toEqual([expect.objectContaining({ overtimeCompensation: "pay" })]);
+    else expect(result.pending.map(row => row.code)).toContain("OVERTIME_FINAL_DURATION_UNPROVEN");
+  });
+
   it("accepts approved restday overtime without normal attendance", () => {
     expectOvertime(fixture(), "2");
   });
@@ -344,6 +378,79 @@ function candidate(value: ReturnType<typeof fixture>): AbsenceCandidate | null {
     value.options.expected[0],
   );
 }
+
+describe("verified makeup still pending at the payroll cutoff", () => {
+  function pendingCutoff() {
+    const value = absent();
+    punches(value);
+    Object.assign(value.day.punches[0], { result: "NotSigned", checkedAt: null,
+      approvalLinked: true, processInstanceId: "fictional-makeup" });
+    value.day.approvals = [{
+      processInstanceId: "fictional-makeup", businessType: 1, tagName: "makeup", subType: "confirmed",
+      startsAt: at("09:00"), endsAt: at("10:00"), duration: "1", unit: "hour", state: "pending",
+      submittedAt: "2026-12-03T08:00:00.000Z", observedAt: "2026-12-03T09:58:00.000Z",
+    }];
+    value.day.observedAt = value.day.approvals[0].observedAt;
+    value.options.approvalMappings = { "1:makeup:confirmed": { type: "makeup" } };
+    value.options.cutoffAt = "2026-12-03T10:00:00.000Z";
+    value.options.approvedMissingPunchRule = { policyId: "fictional-policy", evidenceRef: "fictional-reviewed-rule" };
+    const before = value.run();
+    expect(before.complete).toBe(false);
+    value.options.previous = before.sourceState;
+    value.options.priorMissingPunches = before.missingPunches;
+    value.options.observationVersion++;
+    value.day.approvals[0].observedAt = "2026-12-03T10:01:00.000Z";
+    value.day.observedAt = value.day.approvals[0].observedAt;
+    return value;
+  }
+
+  it("keeps the original missing punch and one in-flight approval without unresolved payroll issues", () => {
+    const value = pendingCutoff();
+    const result = value.run();
+    expect(result.complete).toBe(true);
+    expect(result.coverageComplete).toBe(true);
+    expect(result.makeups).toHaveLength(1);
+    expect(result.makeups[0]).toMatchObject({ status: "pending" });
+    expect(result.input.records.find(row => row.type === "missing_punch")).toMatchObject({ hours: "0", missingPunchTreatment: "no_deduction" });
+    expect(normalizeAttendance(result.input).issues).toEqual([]);
+  });
+
+  it.each([["approval_metadata", true], ["new_punch_result", false], ["new_source_id", false]] as const)(
+    "recognizes the pre-cutoff missing fact after %s only when raw punch evidence is unchanged", (change, complete) => {
+      const value = pendingCutoff();
+      const pending = value.day.approvals;
+      value.day.approvals = [];
+      const [first] = value.day.punches;
+      first.approvalLinked = false; delete first.processInstanceId;
+      value.day.observedAt = "2026-12-03T09:55:00.000Z";
+      value.options.previous = []; value.options.priorMissingPunches = [];
+      const baseline = value.run();
+      expect(baseline.missingPunches).toHaveLength(1);
+      value.options.priorMissingPunches = baseline.missingPunches;
+      value.options.previous = baseline.sourceState;
+      value.options.observationVersion++;
+      value.day.approvals = pending;
+      first.approvalLinked = true;
+      first.processInstanceId = pending[0].processInstanceId;
+      value.day.observedAt = "2026-12-03T10:01:00.000Z";
+      if (change === "new_punch_result") first.location = "Outside";
+      if (change === "new_source_id") first.id = "different-punch-source";
+      const result = value.run();
+      expect(result.complete).toBe(complete);
+      expect(result.input.records.some(row => row.missingPunchTreatment === "no_deduction")).toBe(complete);
+    },
+  );
+
+  it.each(["coverage", "rule", "baseline"] as const)("cannot repair a missing %s with a pending makeup", missing => {
+    const value = pendingCutoff();
+    if (missing === "coverage") value.day.complete = value.read.complete = false;
+    if (missing === "rule") value.options.approvedMissingPunchRule = undefined;
+    if (missing === "baseline") value.options.priorMissingPunches = [];
+    const result = value.run();
+    expect(result.complete).toBe(false);
+    expect(result.input.records.some(row => row.missingPunchTreatment === "no_deduction")).toBe(false);
+  });
+});
 function confirm(value: ReturnType<typeof fixture>, proof = candidate(value)!) {
   const records = proof.intervals.map((interval, index) => ({
     ...interval,

@@ -58,7 +58,12 @@ export class PayrollParameterReleasesService {
   private validate(kind: Kind, row: Parameter) {
     if (kind === 'standard') {
       const value = row as Prisma.PayrollStandardGetPayload<{}>;
-      if (value.fixedMonthly === null || !['additional', 'none'].includes(value.performanceMode ?? '') || !value.evidence.trim()) throw new ConflictException('请先补齐固定月薪、另计或不适用结构及确认依据');
+      if (value.fixedMonthly === null || !['additional', 'included_fixed', 'none'].includes(value.performanceMode ?? '') || !value.evidence.trim()) {
+        throw new ConflictException('请先补齐固定月薪、绩效工资结构及确认依据');
+      }
+      if (value.performanceMode === 'included_fixed' && value.performanceBase !== null) {
+        throw new ConflictException('含在月薪的绩效按固定标准计发，请清除另行配置的个人绩效基数');
+      }
     } else if (kind === 'deduction') {
       const profile = row as Prisma.PayrollDeductionProfileGetPayload<{}>;
       normalizeDeductionSettings({ subjectId: profile.subjectId, employeeId: profile.employeeId, payDate: profile.payDate.toISOString().slice(0, 10) }, profile.settings);

@@ -372,6 +372,31 @@ export class DingtalkService {
     content: string,
     url?: string,
   ): Promise<void> {
+    const { res, data } = await this.postWorkNotification(await this.prepareWorkNotification(dingtalkUserId, title, content, url));
+    if (!res.ok || data.errcode !== 0) {
+      throw new Error('钉钉发送工作通知失败，请检查平台权限');
+    }
+  }
+
+  async sendAttendanceMakeupNotification(dingtalkUserId: string, title: string, content: string, url: string,
+    stillEligible: () => Promise<boolean>): Promise<{ status: 'accepted' | 'failed' | 'unknown' | 'cancelled'; taskId?: string }> {
+    let request;
+    try { request = await this.prepareWorkNotification(dingtalkUserId, title, content, url, '申请补卡'); }
+    catch { return { status: 'failed' }; }
+    try { if (!await stillEligible()) return { status: 'cancelled' }; }
+    catch { return { status: 'failed' }; }
+    try {
+      const { res, data } = await this.postWorkNotification(request);
+      const receiptIsExact = typeof data.task_id === 'string' || typeof data.task_id === 'number' && Number.isSafeInteger(data.task_id);
+      if (res.ok && data.errcode === 0 && receiptIsExact && /^\d{1,30}$/.test(String(data.task_id))) {
+        return { status: 'accepted', taskId: String(data.task_id) };
+      }
+      // A remote rejection is retryable. A gateway failure or ambiguous receipt might already have sent.
+      return { status: res.status < 500 && Number.isInteger(data.errcode) && data.errcode !== 0 ? 'failed' : 'unknown' };
+    } catch { return { status: 'unknown' }; }
+  }
+
+  private async prepareWorkNotification(dingtalkUserId: string, title: string, content: string, url?: string, button = '查看详情') {
     const identity = this.getIdentitySnapshot();
     if (!identity.agentId) {
       throw new Error('缺少 DINGTALK_AGENT_ID 环境变量，无法发送工作通知');
@@ -386,25 +411,21 @@ export class DingtalkService {
       message.action_card = {
         title,
         markdown: content,
-        single_title: '查看详情',
+          single_title: button,
         single_url: url,
       };
       message.msgtype = 'action_card';
     }
+    return { token, body: { agent_id: identity.agentId, userid_list: dingtalkUserId, msg: message } };
+  }
 
-    const res = await this.safeFetch(`https://oapi.dingtalk.com/topapi/message/corpconversation/asyncsend_v2?access_token=${token}`, {
+  private async postWorkNotification(request: Awaited<ReturnType<DingtalkService['prepareWorkNotification']>>) {
+    const res = await this.safeFetch(`https://oapi.dingtalk.com/topapi/message/corpconversation/asyncsend_v2?access_token=${request.token}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        agent_id: identity.agentId,
-        userid_list: dingtalkUserId,
-        msg: message,
-      }),
+      body: JSON.stringify(request.body),
     });
-
-    const data = (await this.safeJson(res)) as { errcode?: number; errmsg?: string };
-    if (!res.ok || data.errcode !== 0) {
-      throw new Error('钉钉发送工作通知失败，请检查平台权限');
-    }
+    const data = (await this.safeJson(res)) as { errcode?: number; task_id?: number | string };
+    return { res, data };
   }
 }

@@ -82,7 +82,7 @@ test('switching back to an automatic source never sends hidden manual amounts', 
 });
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'Fictional employee', employeeNo: 'F001' }]) {
+function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'Fictional employee', employeeNo: 'F001' }], standards = []) {
   const viewFile = path.resolve(__dirname, '../src/views/compensation/payroll/PayrollStandardsView.vue');
   const { descriptor } = parse(fs.readFileSync(viewFile, 'utf8'));
   const loaded = new Module(viewFile, module);
@@ -99,7 +99,7 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     if (id === './payroll-manual-performance-form') return load();
     if (id === './payroll-state') return { isDecimal: value => /^\d+(\.\d+)?$/.test(value) };
     if (id === '@/api/payroll.api') return { payrollError: async error => error.message, payrollApi: {
-      standards: async () => [], rules: async () => [], operators: async () => [], cycles: async () => [],
+      standards: async () => standards, rules: async () => [], operators: async () => [], cycles: async () => [],
       employees: async (subject, month) => { reads.push([subject, month]); return employeesForMonth(month); },
       createRule: async value => { writes.push(value); }, createStandard: async value => { writes.push(value); },
     } };
@@ -143,6 +143,33 @@ test('the page saves manual wages without cycle/base requirements and excludes u
   await flush(); await state.save();
   assert.equal(writes.length, 1, JSON.stringify(state.fields));
   assert.deepEqual(writes[0].config.performance['2037-01'], { sourceKind: 'manual', manualAmounts: { employee: '0.00' }, evidenceRef: 'HR approved monthly amount', cycleIds: [], coefficients: {} });
+});
+
+test('saving manual amounts flags employees whose published fixed wages already include performance', async t => {
+  const employees = () => [{ id: 'employee', name: 'Fictional', employeeNo: 'F001' }];
+  const standards = [{ employeeId: 'employee', version: 1, status: 'active', effectiveFrom: '2037-01-01', performanceMode: 'included_fixed' }];
+  const { state, writes } = mountStandards(t, employees, standards); await flush();
+  state.edit('rule'); state.rule.value.effectiveFrom = '2037-01-01';
+  state.rule.value.config.fixedSalaryBasis = null;
+  state.mappings.value = [{ month: '2037-01', sourceKind: 'manual', manualAmounts: { employee: '0' }, evidenceRef: 'Fictional', cycleIds: [], coefficients: {} }];
+  await flush(); await state.save();
+  assert.equal(writes.length, 0);
+  assert.match(state.fields['performance.0.manualAmounts.employee'], /已含在月薪/);
+});
+
+test('a rule sends missing-punch no-deduction only with explicit reviewed policy evidence', async t => {
+  const { state, writes } = mountStandards(t); await flush();
+  state.edit('rule');
+  state.rule.value.effectiveFrom = '2037-01-01';
+  state.rule.value.config.fixedSalaryBasis = null;
+  assert.equal(state.rule.value.config.missingPunch, undefined);
+  state.rule.value.config.missingPunch = { mode: 'no_deduction', evidenceRef: '   ' };
+  await state.save();
+  assert.equal(writes.length, 0);
+  assert.match(state.fields['missingPunch.evidenceRef'], /制度依据/);
+  state.rule.value.config.missingPunch.evidenceRef = '  Fictional approved policy  ';
+  await state.save();
+  assert.deepEqual(writes[0].config.missingPunch, { mode: 'no_deduction', evidenceRef: 'Fictional approved policy' });
 });
 
 test('each manual attribution month uses its own employee source and out-of-scope input blocks saving', async t => {

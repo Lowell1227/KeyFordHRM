@@ -66,6 +66,17 @@ function formalRuleSetup() {
 }
 
 describe('payroll parameters require the submitting HR direct manager', () => {
+  it('publishes approved fixed included performance with its basis and preserves the old standard', async () => {
+    const s = fixture();
+    s.rows[0].performanceMode = 'included';
+    s.rows[1].performanceMode = 'included_fixed';
+    const original = payrollParameterDefinition('standard', s.rows[0]);
+    const request = await s.submit();
+    expect(request.snapshot).toMatchObject({ performanceMode: 'included_fixed', performanceBase: null, evidence: 'Fictional approval' });
+    await s.decide(request.id);
+    expect(s.rows[1]).toMatchObject({ status: 'active', performanceMode: 'included_fixed' });
+    expect(payrollParameterDefinition('standard', s.rows[0])).toEqual(original);
+  });
   it.each(['submit', 'decide', 'withdraw'])('fences %s only after subject locking and before parameter changes', async operation => {
     const s = fixture(), request = operation === 'submit' ? null : await s.submit();
     s.tx.$queryRaw.mockClear(); const statuses = s.rows.map(row => row.status), count = s.events.length;

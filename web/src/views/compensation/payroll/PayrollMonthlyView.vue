@@ -9,13 +9,15 @@ import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
 import type { PayrollMonthlyLink, PayrollMonthlyStep, PayrollMonthlySummary } from '@/types/payroll-monthly.types';
 import PayrollScope from './PayrollScope.vue';
 import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
+import PayrollCompaniesProgress from './PayrollCompaniesProgress.vue';
 import { usePayrollScope } from './usePayrollScope';
 import { monthlyCapabilities, monthlyCount, monthlyStatusLabels, monthlyTarget, rosterLabels } from './payroll-monthly-presentation';
 
 const auth = useAuthStore(), router = useRouter();
 const { access, subjects, subjectId, month, error: scopeError, loading: scopeLoading, refreshAccess } = usePayrollScope(monthlyCapabilities, { syncQuery: true, persistQuery: true });
 const dashboard = ref<PayrollMonthlySummary>();
-const loadError = ref(''), busy = ref(false), refreshing = ref(false);
+const loadError = ref(''), busy = ref(false), refreshing = ref(true);
+const companyRefreshKey = ref(0);
 const loading = computed(() => busy.value || scopeLoading.value || refreshing.value);
 const purposeLabels = { reconciliation: '历史工资对账', formal: '正式工资核算', validation: '隔离验证' };
 const companyName = computed(() => subjects.value.find(row => row.id === subjectId.value)?.name ?? '未选择发薪公司');
@@ -54,6 +56,7 @@ function refresh() {
   refreshFlight = (async () => {
     try {
       await refreshAccess();
+      companyRefreshKey.value++;
       // Drain scope watchers while refresh owns the single reload.
       await nextTick();
       if (!disposed) await load();
@@ -62,6 +65,10 @@ function refresh() {
   return refreshFlight;
 }
 function openLink(link: PayrollMonthlyLink) { void router.push(monthlyTarget(link, subjectId.value, month.value)); }
+function selectCompany(id: string) {
+  if (disposed || scopeLoading.value || refreshing.value || !subjects.value.some(subject => subject.id === id)) return;
+  if (subjectId.value === id) void refresh(); else subjectId.value = id;
+}
 onMounted(refresh);
 </script>
 
@@ -77,6 +84,7 @@ onMounted(refresh);
             <el-tag v-if="dashboard?.domain === 'validation'" type="warning">隔离预览</el-tag>
           </div>
         </header>
+        <PayrollCompaniesProgress :subjects="subjects" :month="month" :selected="subjectId" :refresh-key="companyRefreshKey" :suspended="refreshing" :current-busy="busy" :current="dashboard" @select="selectCompany" />
         <div v-if="scopeError || loadError" class="monthly-feedback" role="alert" data-testid="monthly-error">
           <span>{{ scopeError || loadError }}</span>
           <el-button :icon="RefreshRight" :disabled="loading" @click="refresh">重新加载</el-button>

@@ -59,6 +59,26 @@ describe('DingtalkService', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).agent_id).toBe('agent-1');
   });
 
+  it('does not send a makeup reminder after its scope expires during token acquisition', async () => {
+    fetchMock.mockResolvedValueOnce(mockJsonResponse({ errcode: 0, access_token: 'fictional-token' }));
+    const result = await service.sendAttendanceMakeupNotification('fictional-user', 'title', 'body', 'https://oa.dingtalk.com/fictional', async () => false);
+    expect(result).toEqual({ status: 'cancelled' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ errcode: 60011 }, true, 200, { status: 'failed' }],
+    [{ errcode: 20 }, false, 503, { status: 'unknown' }],
+    [{ errcode: 0, task_id: Number.MAX_SAFE_INTEGER + 4 }, true, 200, { status: 'unknown' }],
+    [{ errcode: 0, task_id: '9007199254740999' }, true, 200, { status: 'accepted', taskId: '9007199254740999' }],
+  ] as const)('classifies a makeup reminder response without marking an uncertain receipt delivered (%j)', async (response, ok, status, expected) => {
+    fetchMock.mockResolvedValueOnce(mockJsonResponse({ errcode: 0, access_token: 'fictional-token' }))
+      .mockResolvedValueOnce(mockJsonResponse(response, ok, status));
+    const result = await service.sendAttendanceMakeupNotification('fictional-user', 'title', 'body', 'https://oa.dingtalk.com/fictional', async () => true);
+    expect(result).toEqual(expected);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body).msg.action_card.single_title).toBe('申请补卡');
+  });
+
   it('does not expose raw upstream errors containing credentials', async () => {
     fetchMock.mockRejectedValueOnce(new Error('private-upstream-value'));
     await expect(service.getAccessToken()).rejects.not.toThrow('private-upstream-value');

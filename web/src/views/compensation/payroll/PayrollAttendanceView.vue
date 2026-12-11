@@ -13,6 +13,7 @@ import { attendanceIssueLabels } from './payroll-state';
 import PayrollScope from './PayrollScope.vue';
 import { usePayrollScope } from './usePayrollScope';
 import PayrollAttendanceSyncPanel from './PayrollAttendanceSyncPanel.vue';
+import PayrollAttendanceWindowPanel from './PayrollAttendanceWindowPanel.vue';
 import { payrollAbsenceApi } from '@/api/payroll-absence.api';
 import { payrollRecoveryApi } from '@/api/payroll-recovery.api';
 import type { PayrollAbsenceDetail, PayrollAttendanceReview } from '@/types/payroll-absence.types';
@@ -21,6 +22,8 @@ import { attendanceDayReviews, attendanceRecordRows, attendanceReviewLabels, att
 
 const { subjects, subjectId, month, has, error, loading, refreshAccess } = usePayrollScope(['attendance_edit', 'attendance_seal'], { persistQuery: true });
 const snapshots = ref<PayrollAttendance[]>([]);
+const windowAllowsSeal = ref(isLocalPreview);
+watch([subjectId, month], () => { windowAllowsSeal.value = isLocalPreview; });
 const employees = ref<PayrollEmployee[]>([]);
 const scopePending = computed(() => !isLocalPreview && !!subjectId.value && !loading.value && !error.value && !employees.value.length);
 const tab = ref('summary');
@@ -264,7 +267,8 @@ async function seal() {
         <el-button v-if="has('attendance_edit') && isLocalPreview" :disabled="loading" @click="sourceOpen = true; sourceError = ''; sourceComplete = false; partial = false">接收考勤</el-button>
         <el-button v-if="has('attendance_edit') && !isLocalPreview" :loading="syncBusy" :disabled="loading || busy || !!error || !employees.length || syncJobs.some(job => ['queued', 'processing'].includes(job.status))" @click="syncDingtalk()">同步钉钉考勤</el-button>
         <el-button v-if="!isLocalPreview && (syncJobs.length || syncError)" :disabled="busy" @click="syncOpen = true; loadJobs()">同步记录</el-button>
-        <el-button v-if="has('attendance_seal') && current && current.status !== 'sealed'" type="primary" :loading="busy" @click="seal">封账当前版本</el-button>
+        <el-button v-if="has('attendance_seal') && current && current.status !== 'sealed'" type="primary" :loading="busy"
+          :disabled="!windowAllowsSeal" @click="seal">封账当前版本</el-button>
       </PayrollScope>
       <el-tabs v-model="tab"><el-tab-pane label="月度汇总" name="summary" /><el-tab-pane label="异常核对" name="issues" /><el-tab-pane label="封账记录" name="history" /></el-tabs>
       <div v-if="tab !== 'history'" class="attendance-filters">
@@ -275,6 +279,9 @@ async function seal() {
       </div>
     </template>
     <template #feedback>
+      <PayrollAttendanceWindowPanel v-if="subjectId && month" :key="`${subjectId}:${month}`" :subject-id="subjectId" :month="month"
+        :can-configure="has('attendance_seal')" :can-payroll-edit="has('payroll_edit')" :snapshot="current" :latest="snapshots[0]"
+        :employees="employees" @seal-allowed="windowAllowsSeal = $event" />
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
       <el-alert v-else-if="scopePending" title="本月暂无已审核的发薪人员" type="info" :closable="false">
         <p>请在工资资料中核对人员范围、生效日期和任职记录，提交经办人的直属主管审核后再同步考勤。</p>

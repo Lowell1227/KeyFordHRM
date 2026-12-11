@@ -165,10 +165,51 @@ describe('payroll source capture', () => {
     const { data, capture } = manualFixture();
     data.employments[0].effectiveFrom = new Date('2026-11-11');
     data.attendance.payload.days = data.attendance.payload.days.slice(10);
+    data.standards[0].fixedMonthly = new Prisma.Decimal('8000');
+    (data.policies[0].config.performance[month] as any).manualAmounts[employeeId] = '1800.00';
     const result = await capture();
     expect(result.issues).toEqual([]);
-    expect(result.lines.find(row => row.itemCode === 'fixed')?.amount).toBe('8700.00');
-    expect(result.lines.find(row => row.itemCode === 'performance')?.amount).toBe('1234.56');
+    expect(result.lines.find(row => row.itemCode === 'fixed')?.amount).toBe('4000.00');
+    expect(result.lines.find(row => row.itemCode === 'performance')?.amount).toBe('1800.00');
+    expect(result.gross).toBe('5800.00');
+  });
+  it.each([['2026-11-01', '10000.00'], ['2026-11-11', '5000.00']])('counts approved fixed included performance once from %s', async (start, gross) => {
+    const value = formalFixture(workdayFixture());
+    const { data, capture } = value;
+    const standard = data.standards[0];
+    Object.assign(standard, { version: 1, performanceMode: 'included_fixed', fixedMonthly: new Prisma.Decimal('10000'), evidence: 'Fictional basis' });
+    data.releases.push({ id: 'standard-release', ruleId: null, standardId: standard.id, previousParameterId: null, parameterVersion: 1,
+      snapshotHash: payrollHash(payrollParameterDefinition('standard', standard as any)) });
+    data.employments[0].effectiveFrom = new Date(start);
+    data.attendance.payload.days = data.attendance.payload.days.map(day => ({ ...day, records: [] }));
+
+    const result = await capture('formal');
+    expect(result).toMatchObject({ gross, issues: [] });
+    expect(result.lines.find(row => row.itemCode === 'fixed')).toMatchObject({ amount: gross });
+    expect(result.lines.find(row => row.itemCode === 'performance')).toMatchObject({ status: 'not_applicable', amount: '0.00' });
+    expect(result.sources).not.toHaveProperty('manualPerformance');
+    expect(result.sources).toMatchObject({ standards: [expect.objectContaining({ performanceMode: 'included_fixed', evidence: 'Fictional basis' })] });
+    Object.assign(standard, { evidence: 'Changed without an approval' });
+    expect((await capture('formal')).issues.join()).toContain('审核快照不一致');
+    data.releases.pop();
+    expect((await capture('formal')).issues.join()).toContain('含薪工资标准尚未完成主管审核');
+  });
+  it('blocks an entered manual amount, including explicit zero, for fixed included performance', async () => {
+    const { data, capture } = manualFixture();
+    data.standards[0].performanceMode = 'included_fixed';
+    (data.policies[0].config.performance[month] as any).manualAmounts[employeeId] = '0.00';
+    const result = await capture();
+    expect(result.issues.join()).toContain('绩效已含在月薪，不能同时填写人工绩效金额');
+    expect(result.gross).toBeNull();
+  });
+  it('blocks a change between fixed included and added manual performance within the same wage month', async () => {
+    const { data, capture } = manualFixture();
+    const standard = data.standards[0];
+    Object.assign(standard, { effectiveTo: new Date('2026-11-10'), performanceMode: 'included_fixed' });
+    data.standards.push({ ...standard, id: 'additional', effectiveFrom: new Date('2026-11-11'), effectiveTo: null, performanceMode: 'additional' });
+    const result = await capture();
+    expect(result.gross).toBeNull();
+    expect(result.issues.join()).toContain('同一归属月切换了含薪和另计，请核对人工绩效覆盖期间');
   });
   it('manual zero is explicit; missing amount or basis blocks, without fallback to old base', async () => {
     const { data, capture } = manualFixture();
@@ -328,6 +369,22 @@ describe('payroll source capture', () => {
     const { data, capture } = fixture(); data.adjustments = [{ id: 'adjustment', employeeId, itemCode: 'fixed', amount: new Prisma.Decimal('50') }];
     data.settlements = [{ id: 'paid-adjusted', amount: new Prisma.Decimal('17450'), line: { employeeId, itemCode: 'fixed' } }];
     const result = await capture(); expect(result.lines[0].entitlement).toBe('17450.00'); expect(result.lines[0].amount).toBe('0.00');
+  });
+  it('a new null source key preserves the fingerprint of an unchanged historical adjustment', async () => {
+    const { data, capture } = fixture();
+    data.adjustments = [{ id: 'historical-adjustment', employeeId, itemCode: 'fixed', amount: new Prisma.Decimal('50') }];
+    const before = await capture();
+    data.adjustments[0].sourceKey = null;
+    const after = await capture();
+    expect(after.sourceHash).toBe(before.sourceHash);
+    expect(after.lines[0].entitlement).toBe('17450.00');
+  });
+  it('approved time off compensation does not also generate overtime pay', async () => {
+    const { data, capture } = fixture();
+    Object.assign(data.attendance.payload.days[0].records[1], { overtimeCompensation: 'time_off' });
+    const result = await capture();
+    expect(result.issues).toEqual([]);
+    expect(result.lines.find(row => row.itemCode === 'overtime')?.entitlement).toBe('0.00');
   });
   it('explicit monthly divisor is required instead of defaulting to days or21.75', async () => {
     const { data, capture } = fixture(); data.policies[0].config.monthlyUnits = {} as any;

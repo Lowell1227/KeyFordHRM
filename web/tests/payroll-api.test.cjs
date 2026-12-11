@@ -25,9 +25,11 @@ test('normalized attendance, month mappings, signed adjustment and opening zero 
   const { payrollApi: api, calls } = load();
   await api.syncAttendance('subject', '2026-11', { sourceKey: 'fictional', input: { expected: [], records: [] } });
   await api.createBatch({ subjectId: 'subject', month: '2026-11', payMonth: '2026-12', purpose: 'validation', additionalMonths: ['2026-09', '2026-10'] });
-  await api.createAdjustment({ subjectId: 'subject', employeeId: 'person', month: '2026-11', itemCode: 'adjustment', amount: '-12.30', reason: 'fictional', reference: 'approved-reference' });
+  await api.createAdjustment({ subjectId: 'subject', employeeId: 'person', month: '2026-11', itemCode: 'adjustment', amount: '-12.30',
+    reason: 'fictional', reference: 'approved-reference', sourceKey: 'fictional-order#1', requestId: '11111111-1111-4111-8111-111111111111' });
   await api.createOpening({ subjectId: 'subject', employeeId: 'person', month: '2026-11', itemCode: 'fixed', amount: '0', reference: 'explicit-zero' });
   assert.deepEqual(calls[0][2].input, { expected: [], records: [] }); assert.deepEqual(calls[1][2].additionalMonths, ['2026-09', '2026-10']); assert.equal(calls[2][2].amount, '-12.30'); assert.equal(calls[3][2].amount, '0');
+  assert.equal(calls[2][2].sourceKey, 'fictional-order#1'); assert.equal(calls[2][2].requestId, '11111111-1111-4111-8111-111111111111');
 });
 test('download errors decode locally and salary UI has no client money engine or persisted secret', async () => {
   const { payrollError } = load();

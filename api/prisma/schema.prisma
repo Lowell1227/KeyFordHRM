@@ -3263,12 +3263,26 @@ model PayrollAdjustment {
   amount Decimal @db.Decimal(16, 2)
   reason String @db.VarChar(500)
   reference String @db.VarChar(200)
+  sourceKey String? @map("source_key") @db.VarChar(200)
   createdById String @map("created_by_id") @db.Uuid
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   subject ContractSubject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
   employee User @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  requests PayrollAdjustmentRequest[]
   @@index([subjectId, employeeId, domain, month])
+  @@unique([domain, subjectId, employeeId, sourceKey], map: "payroll_adjustments_source_key")
   @@map("payroll_adjustments")
+}
+
+model PayrollAdjustmentRequest {
+  domain String @db.VarChar(20)
+  actorId String @map("actor_id") @db.Uuid
+  requestId String @map("request_id") @db.Uuid
+  adjustmentId String @map("adjustment_id") @db.Uuid
+  adjustment PayrollAdjustment @relation(fields: [adjustmentId], references: [id], onDelete: Restrict)
+  @@id([domain, actorId, requestId])
+  @@index([adjustmentId])
+  @@map("payroll_adjustment_requests")
 }
 
 model PayrollAttendanceSyncJob {

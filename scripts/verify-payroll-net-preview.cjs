@@ -59,7 +59,7 @@ async function verify(){
     assert.deepEqual(await excel(b),[10000,100,100,980,8820]);
     passed.push('encrypted_final_excel_no_payment_side_effect_explicit_atomic_payment_and_concurrent_replay');
     stage='correction';
-    await http('HR001','POST','/payroll/adjustments',{subjectId:m.subjectId,employeeId:m.employeeId,month:m.month,itemCode:'adjustment',amount:'500',reference:'虚构补差依据',reason:'虚构晚到更正，不改原批准版本'});
+    await http('HR001','POST','/payroll/adjustments',{subjectId:m.subjectId,employeeId:m.employeeId,month:m.month,itemCode:'adjustment',amount:'500',reference:'虚构补差依据',reason:'虚构晚到更正，不改原批准版本',sourceKey:'fictional-net-correction#1',requestId:randomUUID()});
     let correction=await http('HR001','POST','/payroll/batches',{subjectId:m.subjectId,month:m.month,payMonth:m.payMonth,purpose:'validation',correctionOfId:b.id});
     correction=await http('HR001','POST',`/payroll/batches/${correction.id}/calculate`,{expectedVersion:correction.version,payDate:m.payDate});
     assert.deepEqual(correction.versions[0].netSnapshot.totals,{gross:'500.00',socialInsurance:'0.00',housingFund:'0.00',incomeTax:'50.00',net:'450.00'});

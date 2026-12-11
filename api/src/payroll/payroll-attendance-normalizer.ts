@@ -17,6 +17,7 @@ export type PayrollAttendanceType =
   | 'not_required';
 
 export type PayrollOvertimeKind = 'weekday' | 'restday' | 'holiday';
+export type PayrollOvertimeCompensation = 'pay' | 'time_off';
 
 export interface PayrollAttendanceRecord {
   sourceId: string;
@@ -31,6 +32,9 @@ export interface PayrollAttendanceRecord {
   hours: string;
   unit: 'hour' | 'day' | 'unknown';
   overtimeKind?: PayrollOvertimeKind;
+  overtimeCompensation?: PayrollOvertimeCompensation;
+  missingPunchTreatment?: 'no_deduction';
+  missingPunchEvidence?: { policyId: string; cutoffAt: string };
 }
 
 export interface PayrollAttendanceInput {
@@ -199,6 +203,7 @@ function sanitize(source: PayrollAttendanceRecord): Candidate {
   const overtimeKind = ['weekday', 'restday', 'holiday'].includes(source.overtimeKind ?? '')
     ? source.overtimeKind
     : undefined;
+  const overtimeCompensation = source.overtimeCompensation;
   const sourceVersion =
     Number.isSafeInteger(source.sourceVersion) && source.sourceVersion >= 0 ? source.sourceVersion : null;
   if (sourceVersion === null) problems.push('INVALID_SOURCE_VERSION');
@@ -211,10 +216,13 @@ function sanitize(source: PayrollAttendanceRecord): Candidate {
   }
   if (!types.includes(source.type)) problems.push('INVALID_RECORD_TYPE');
   if (!['effective', 'pending', 'revoked', 'superseded', 'cancelled'].includes(source.state)
-    || source.state === 'superseded' && source.type !== 'normal'
+    || source.state === 'superseded' && !['normal', 'missing_punch', 'makeup'].includes(source.type)
     || source.state === 'cancelled' && ![...replacements, 'overtime'].includes(source.type)) problems.push('INVALID_RECORD_STATE');
   if (source.type === 'overtime' && hours !== null && new Prisma.Decimal(hours).gt(0) && !overtimeKind) {
     problems.push('OVERTIME_KIND_REQUIRED');
+  }
+  if (overtimeCompensation !== undefined && (source.type !== 'overtime' || !['pay', 'time_off'].includes(overtimeCompensation))) {
+    problems.push('INVALID_RECORD_TYPE');
   }
   // Explicit allowlist: external adapter payloads must never leak private metadata into snapshots.
   return {
@@ -231,6 +239,12 @@ function sanitize(source: PayrollAttendanceRecord): Candidate {
       hours: hours ?? source.hours,
       unit: source.unit,
       ...(source.type === 'overtime' && overtimeKind ? { overtimeKind } : {}),
+      ...(source.type === 'overtime' && overtimeCompensation ? { overtimeCompensation } : {}),
+      ...(source.type === 'missing_punch' && source.missingPunchTreatment === 'no_deduction' ? { missingPunchTreatment: 'no_deduction' as const } : {}),
+      ...(source.type === 'missing_punch' && source.missingPunchEvidence && typeof source.missingPunchEvidence.policyId === 'string' &&
+        typeof source.missingPunchEvidence.cutoffAt === 'string' ? { missingPunchEvidence: {
+          policyId: source.missingPunchEvidence.policyId, cutoffAt: source.missingPunchEvidence.cutoffAt,
+        } } : {}),
       kind:
         source.type === 'overtime'
           ? 'overtime'
@@ -267,6 +281,7 @@ function resolveIntervals(days: WorkingDay[], eligibleMissing: Set<PayrollNormal
         record.hours,
         record.unit,
         record.overtimeKind,
+        record.overtimeCompensation,
       ]);
       const group = groups.get(signature) ?? [];
       group.push(row);
@@ -348,6 +363,12 @@ function resolveIntervals(days: WorkingDay[], eligibleMissing: Set<PayrollNormal
     for (const missing of day.records.filter(
       (record) => record.type === 'missing_punch' && record.state === 'effective',
     )) {
+      if (eligibleMissing.has(missing) && missing.missingPunchTreatment === 'no_deduction' &&
+        missing.missingPunchEvidence && Number.isFinite(Date.parse(missing.missingPunchEvidence.cutoffAt)) && missing.hours === '0') {
+        missing.resolution = 'covered';
+        missing.effectiveHours = '0';
+        continue;
+      }
       // Coverage follows explicit intervals, not a fabricated daily-hours conversion or sum of overlapping hours.
       if (!eligibleMissing.has(missing)) {
         day.codes.add('MISSING_PUNCH');

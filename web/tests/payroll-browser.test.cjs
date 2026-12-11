@@ -22,6 +22,24 @@ function batch(status = 'calculated', purpose = 'validation', more = {}) {
     { id: 'missing', employeeId: 'person', attributionMonth: '2026-11', itemCode: 'performance', status: 'needs_configuration', entitlement: null, paidBefore: null, amount: null, evidence: {} },
   ].map(line => ({ ...line, reservation: null, settlements: [] })) }], ...more };
 }
+function approvedGrossBatch(purpose = 'validation', more = {}) {
+  const approved = batch('approved', purpose, more);
+  const version = approved.versions[0];
+  const approvedAt = '2026-12-09T00:00:00Z';
+  const path = ['actor', 'fictional-approver'];
+  const base = version.lines[0];
+  Object.assign(version, {
+    approvedAt, approvalPath: path, approvalStep: path.length,
+    decisions: path.map((actorId, step) => ({ id: `decision-${step}`, versionId: version.id, step, actorId,
+      action: 'approve', note: '', createdAt: approvedAt })),
+    lines: [
+      { ...base, evidence: { ...base.evidence, employeeName: people[0].name, employeeNo: people[0].employeeNo } },
+      ...['absence', 'overtime', 'performance', 'adjustment'].map(itemCode => ({ ...base, id: `line-${itemCode}`,
+        itemCode, status: 'not_applicable', evidence: { applicability: 'not_applicable' } })),
+    ],
+  });
+  return approved;
+}
 async function pageFor(t, options = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1440, height: 900 } });
   t.after(() => context.close());
@@ -35,7 +53,7 @@ async function pageFor(t, options = {}) {
     const custom = await options.handle?.({ request, path: p, body, url });
     if (custom) { await route.fulfill({ status: custom.status ?? 200, contentType: custom.contentType ?? 'application/json', body: custom.body ?? JSON.stringify({ code: 0, data: custom.data }) }); return; }
     let data = [];
-    if (p === '/auth/me') data = { id: 'actor', name: '虚构复核人', sysRole: 'employee', canViewAll: false, isAssessorOnly: false, deptId: null, payrollAccess: access };
+    if (p === '/auth/me') data = { id: 'actor', name: '虚构复核人', sysRole: 'employee', canViewAll: false, isAssessorOnly: false, deptId: null, payrollAccess: access, loginMode: options.loginMode };
     if (p === '/payroll/access') data = access;
     if (p === '/payroll/employees') data = people;
     if (p === '/payroll/operators') data = [{ id: 'actor', name: '虚构复核人', capabilities: caps }];
@@ -94,14 +112,14 @@ test('actual action failure retains form and expected version, settlement retry 
   assert.ok(!calls.some(call => call.path.endsWith('/net-payment')));
 });
 test('trial export absent; stale source blocks approval but permits assigned return', async t => {
-  const trial = await pageFor(t, { batch: batch('approved', 'trial') });
+  const trial = await pageFor(t, { batch: approvedGrossBatch('trial'), loginMode: 'formal' });
   await trial.page.goto(`${origin}payroll/results/batch?month=2026-11`);
   await expect(trial.page.getByText('试算', { exact: true }).first()).toBeVisible();
-  await expect(trial.page.getByRole('button', { name: '下载加密工资表' })).toHaveCount(0);
+  await expect(trial.page.getByRole('button', { name: '下载加密工资表', exact: true })).toHaveCount(0);
   const stale = await pageFor(t, { batch: batch('pending', 'validation', { needsUpdate: true }) });
   await stale.page.goto(`${origin}payroll/approvals/batch?month=2026-11`);
   await expect(stale.page.getByText('来源已更新，当前审批暂停。经办撤回或当前办理人退回后，重新核算并提交新版。', { exact: true })).toBeVisible();
-  await expect(stale.page.getByRole('button', { name: '通过当前环节' })).toHaveCount(0);
+  await expect(stale.page.getByRole('button', { name: '复核通过', exact: true })).toHaveCount(0);
   await expect(stale.page.getByRole('button', { name: '退回经办' })).toBeVisible();
 });
 test('monthly workday parameters start unconfirmed and copying a rule preserves approved automatic sources and evidence', async t => {
@@ -183,8 +201,9 @@ test('actual results distinguish not applicable, ready zero and missing; screens
   }
 });
 test('approved download uses batch write token but calculation version in filename; password clears', async t => {
-  const approved = batch('approved'); approved.version = 12; approved.versions[0].version = 3;
-  const { page, calls } = await pageFor(t, { batch: approved, handle: async ({ path: p }) => p.endsWith('/export') ? { contentType: 'application/octet-stream', body: 'fictional-encrypted-file' } : undefined });
+  const approved = approvedGrossBatch(); approved.version = 12; approved.versions[0].version = 3;
+  const { page, calls } = await pageFor(t, { batch: approved, loginMode: 'formal',
+    handle: async ({ path: p }) => p.endsWith('/export') ? { contentType: 'application/octet-stream', body: 'fictional-encrypted-file' } : undefined });
   await page.goto(`${origin}payroll/results/batch?month=2026-11`);
   await page.getByRole('button', { name: '下载加密工资表' }).click();
   await page.locator('.action-form input[type=password]').fill('fictional-file-password');
@@ -196,11 +215,23 @@ test('approved download uses batch write token but calculation version in filena
   await expect(page.getByText('已下载当前批准版本，尚未确认入薪')).toBeVisible();
   await expect(page.locator('.action-form input[type=password]')).toHaveCount(0);
 });
+test('test login and formal results without an approved net snapshot cannot download final wages', async t => {
+  for (const options of [
+    { batch: approvedGrossBatch(), loginMode: 'test' },
+    { batch: approvedGrossBatch('formal'), loginMode: 'formal' },
+  ]) {
+    const { page, calls } = await pageFor(t, options);
+    await page.goto(`${origin}payroll/results/batch?month=2026-11`);
+    await expect(page.getByText('已批准', { exact: true }).first()).toBeVisible();
+    await expect(page.getByRole('button', { name: '下载加密工资表', exact: true })).toHaveCount(0);
+    assert.ok(!calls.some(call => call.path.endsWith('/export')));
+  }
+});
 test('reviewer-only detail does not request edit-only operator or HR employee lists', async t => {
   const pending = batch('pending'); pending.versions[0].lines[0].evidence.employeeName = people[0].name;
   const { page, calls } = await pageFor(t, { batch: pending, capabilities: ['payroll_review'] });
   await page.goto(`${origin}payroll/approvals/batch?month=2026-11`);
-  await expect(page.getByRole('button', { name: '通过当前环节' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '复核通过', exact: true })).toBeVisible();
   assert.ok(!calls.some(call => /operators|employees/.test(call.path)));
 });
 test('pending return then recalculate/resubmit uses successive optimistic tokens and preserves older calculation', async t => {
@@ -240,7 +271,7 @@ test('submit conflict offers the protected original batch without resubmitting o
 });
 
 test('an approved cross-month hold explains the financial pause without requesting an impossible withdrawal', async t => {
-  const { page } = await pageFor(t, { batch: batch('approved', 'validation', { needsUpdate: true }) });
+  const { page } = await pageFor(t, { batch: approvedGrossBatch('validation', { needsUpdate: true }), loginMode: 'formal' });
   await page.goto(`${origin}payroll/results/batch?month=2026-11`);
   await expect(page.getByText('核算来源已变化或存在归属冲突，下载和新增入薪已暂停。请核对原月及已入薪差异，原批准记录保留。', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '下载加密工资表', exact: true })).toHaveCount(0);
@@ -252,7 +283,7 @@ test('the held partial-payment page can cancel the remainder without changing th
   const held = batch('approved', 'validation', { needsUpdate: true });
   held.versions[0].lines = [{ ...held.versions[0].lines[0], amount: '200.00', reservation: { lineId: 'line' },
     settlements: [{ id: 'paid', amount: '150.00', reference: 'fictional-original-payment' }] }];
-  const { page, calls } = await pageFor(t, { batch: held, handle: async ({ path: p }) => p.endsWith('/cancel-remainder')
+  const { page, calls } = await pageFor(t, { batch: held, loginMode: 'formal', handle: async ({ path: p }) => p.endsWith('/cancel-remainder')
     ? { data: { ...held, versions: [{ ...held.versions[0], lines: [{ ...held.versions[0].lines[0], reservation: null }] }] } } : undefined });
   await page.goto(`${origin}payroll/results/batch?month=2026-11`);
   await page.getByRole('button', { name: '取消剩余支付安排', exact: true }).click();
