@@ -212,7 +212,7 @@ test('明确的个人缴费异常按原权限直达员工和发薪日', async ({
   for (const key of ['subjectId', 'month', 'employeeId', 'payDate']) expect(query.get(key)).toBe(fixture[key]);
   await expect(page.getByRole('heading', { name: '社保、公积金与个税', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '新增扣缴资料', exact: true })).toBeEnabled();
-  await expect(page.getByText('fictional-preview-tax-v1', { exact: false }).first()).toBeVisible();
+  await expect(page.getByText('fictional-preview-tax-v1', { exact: false }).filter({ visible: true }).first()).toBeVisible();
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('person-material-entry.png'), fullPage: true, animations: 'disabled' });
 });
