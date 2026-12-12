@@ -52,3 +52,18 @@ export function workspaceItems(rows: WorkspaceCompany[], stage: WorkspaceStage, 
 export function workspaceLink(step: Pick<PayrollMonthlyStep, 'to'>, subjectId: string, month: string) {
   return step.to ? { path: step.to.path, query: { ...step.to.query, subjectId, month } } : null;
 }
+
+export function workspaceTaskGroups(rows: WorkspaceCompany[], stage: WorkspaceStage, includeComplete: boolean) {
+  const items = workspaceItems(rows, stage, true);
+  const failures = rows.filter(row => row.state === 'error');
+  return workspaceStages.find(item => item.key === stage)!.keys.flatMap(key => {
+    const matching = items.filter(item => item.key === key);
+    if (!matching.length || !includeComplete && !failures.length && matching.every(item => item.status === 'complete')) return [];
+    const unavailable = failures.map(company => ({
+      key, id: `${company.subject.id}:${key}`, subjectId: company.subject.id, companyName: company.subject.name,
+      label: matching[0]!.label, status: 'unavailable' as const, detail: company.error || '公司状态尚未读到，请重试核实',
+      count: null, handler: '', countText: '', to: null,
+    }));
+    return [{ key, label: matching[0]!.label, items: [...matching, ...unavailable] }];
+  });
+}

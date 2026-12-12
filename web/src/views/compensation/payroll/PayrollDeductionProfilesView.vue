@@ -10,17 +10,28 @@ import PayrollScope from './PayrollScope.vue';
 import PayrollDeductionSettingsForm from './PayrollDeductionSettingsForm.vue';
 import PayrollDeductionBatchEditor from './PayrollDeductionBatchEditor.vue';
 import { usePayrollScope } from './usePayrollScope';
-import { emptyDeductionSettings, deductionDraftErrors, deductionErrorStep, copyDeductionForPayDate, canCarryDeductionOpening, applyApprovedDeductionRules, deductionSaveUncertain, type DeductionStep } from './payroll-deduction-form';
+import { emptyDeductionSettings, deductionDraftErrors, deductionErrorStep, copyDeductionForPayDate, canCarryDeductionOpening, applyApprovedDeductionRules, deductionSaveUncertain, validDeductionDate, type DeductionStep } from './payroll-deduction-form';
 import { payrollApi, payrollError } from '@/api/payroll.api';
 import type { PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollEmployee } from '@/types/payroll.types';
 
-const {subjects,subjectId,month,error,loading,refreshAccess} = usePayrollScope(['payroll_edit'], { persistQuery: true });
-const router = useRouter(), rows = ref<PayrollDeductionProfile[]>([]), employees = ref<PayrollEmployee[]>([]);
 const route = useRoute();
+const personalLink = computed(() => route.query.employeeId !== undefined || route.query.payDate !== undefined);
+const linkError = computed(() => {
+  if (!personalLink.value) return '';
+  const id = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+  if (typeof route.query.subjectId !== 'string' || !id.test(route.query.subjectId)) return '个人资料链接的公司参数无效，请返回月度工资重新选择';
+  if (typeof route.query.month !== 'string' || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(route.query.month)) return '个人资料链接的月份参数无效，请返回月度工资重新选择';
+  if (typeof route.query.employeeId !== 'string' || !id.test(route.query.employeeId)) return '个人资料链接的员工参数无效，请返回月度工资重新选择';
+  if (typeof route.query.payDate !== 'string' || !validDeductionDate(route.query.payDate)) return '个人资料链接的发薪日期无效，请返回月度工资重新选择';
+  return '';
+});
+const {subjects,subjectId,month,error,loading,refreshAccess} = usePayrollScope(['payroll_edit'], { persistQuery: true, strictRequestedSubject: personalLink });
+const router = useRouter(), rows = ref<PayrollDeductionProfile[]>([]), employees = ref<PayrollEmployee[]>([]);
+const personalScopeVerified = ref(false);
 const loadedFor = ref(''), actualPayDate = ref(typeof route.query.payDate === 'string' ? route.query.payDate : ''), versionRange = ref(actualPayDate.value ? 'applicable' : 'all');
 const employeeFilter = ref(typeof route.query.employeeId === 'string' ? route.query.employeeId : '');
 const contextKey = () => JSON.stringify([subjectId.value, month.value]);
-const ready = computed(() => !!subjectId.value && loadedFor.value === contextKey() && !loading.value && !error.value);
+const ready = computed(() => !!subjectId.value && loadedFor.value === contextKey() && !loading.value && !error.value && (!personalLink.value || personalScopeVerified.value && !linkError.value));
 const visibleRows = computed(() => rows.value.filter(row => (!employeeFilter.value || row.employeeId === employeeFilter.value)
   && (versionRange.value === 'all' || !actualPayDate.value || row.payDate.slice(0, 10) === actualPayDate.value || ['draft', 'pending', 'returned'].includes(row.status))));
 const filterEmployees = computed(() => {
@@ -39,13 +50,18 @@ const mayCarry = computed(() => !!copySource.value && canCarryDeductionOpening(c
 const steps: Array<{ value: DeductionStep; label: string }> = [{ value: 'identity', label: '人员与发薪日' }, { value: 'contributions', label: '个人缴费' }, { value: 'tax', label: '个税与累计' }];
 const stepOptions = computed(() => steps.map(item => { const count = Object.keys(fields.value).filter(key => deductionErrorStep(key) === item.value).length; return { value: item.value, label: count ? `${item.label} · ${count}` : item.label }; }));
 const blank = (): PayrollDeductionProfileInput => ({subjectId:subjectId.value,employeeId:'',payDate:'',settings:emptyDeductionSettings()});
-const form = ref(blank()); let baseline = '', sequence = 0, editorContext = '';
-onScopeDispose(() => { ++sequence; });
+const form = ref(blank()); let baseline = '', sequence = 0, personalSequence = 0, editorContext = '';
+onScopeDispose(() => { ++sequence; ++personalSequence; });
 const status = (value: string) => ({draft:'草稿',pending:'待主管审核',returned:'已退回',active:'已发布'}[value] ?? value);
 async function load() {
   const request = ++sequence, subject = subjectId.value, period = month.value, context = contextKey();
   const current = () => request === sequence && context === contextKey();
   rows.value = []; employees.value = []; loadedFor.value = '';
+  if (personalLink.value) {
+    const reason = linkError.value || (personalScopeVerified.value && (subject !== route.query.subjectId || period !== route.query.month) ? '个人资料链接的公司或月份已改变，请返回月度工资重新选择' : '');
+    if (reason) { subjectId.value = ''; error.value = reason; return; }
+    if (!personalScopeVerified.value || error.value) return;
+  }
   if (!subject || !period) { loading.value = false; return; }
   loading.value = true; error.value = '';
   try {
@@ -56,7 +72,25 @@ async function load() {
   } catch (cause) { const message = await payrollError(cause); if(current()) error.value = message; }
   finally {if(current()) loading.value = false;}
 }
-async function refresh() {const before=subjectId.value;await refreshAccess();if(before===subjectId.value)await load();}
+async function refresh() {
+  if (!personalLink.value) { const before=subjectId.value;await refreshAccess();if(before===subjectId.value)await load();return; }
+  const request = ++personalSequence;
+  personalScopeVerified.value = false; sequence++; rows.value=[]; employees.value=[]; loadedFor.value='';
+  open.value=false; bulkOpen.value=false; copySource.value=undefined; form.value=blank(); editorContext='';actualPayDate.value='';employeeFilter.value='';
+  if (linkError.value) { subjectId.value=''; error.value=linkError.value; loading.value=false; return; }
+  await refreshAccess();
+  if (request !== personalSequence || !personalLink.value) {
+    if (personalLink.value && linkError.value) { subjectId.value=''; error.value=linkError.value; loading.value=false; }
+    return;
+  }
+  if (error.value || !subjectId.value || subjectId.value !== route.query.subjectId) return;
+  personalScopeVerified.value=true;
+  actualPayDate.value=String(route.query.payDate);employeeFilter.value=String(route.query.employeeId);versionRange.value='applicable';
+  await load();
+}
+watch([() => route.query.subjectId, () => route.query.month, () => route.query.employeeId, () => route.query.payDate], () => {
+  if (personalLink.value) void refresh();
+}, { flush: 'sync' });
 watch([subjectId,month],()=>{
   open.value=false;bulkOpen.value=false;copySource.value=undefined;form.value=blank();editorContext='';actualPayDate.value='';employeeFilter.value='';
   void load();

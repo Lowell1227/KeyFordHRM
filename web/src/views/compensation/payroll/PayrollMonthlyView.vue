@@ -7,7 +7,7 @@ import BusinessDetailDrawer from '@/components/common/business-list/BusinessDeta
 import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
 import PayrollWorkspaceResults from './PayrollWorkspaceResults.vue';
 import { usePayrollWorkspace } from './usePayrollWorkspace';
-import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } from './payroll-workspace';
+import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus, workspaceTaskGroups } from './payroll-workspace';
 import { monthlyStatusLabels } from './payroll-monthly-presentation';
 
 const route = useRoute(), router = useRouter();
@@ -25,7 +25,7 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
   label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(rows.value, item.key),
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
-const tasks = computed(() => workspaceItems(rows.value, stage.value, includeComplete.value));
+const taskGroups = computed(() => workspaceTaskGroups(rows.value, stage.value, includeComplete.value));
 const preparePrimary = computed(() => {
   if (stage.value !== 'prepare') return undefined;
   const pending = workspaceItems(rows.value, 'prepare', false).filter(item => item.to && ['pending', 'blocked'].includes(item.status));
@@ -101,18 +101,21 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
           <PayrollWorkspaceResults v-if="resultsVisited" v-show="stage !== 'prepare'" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="resultsMode" @open="openPerson" />
 
           <section v-if="stage !== 'calculate'" class="workspace-task-section" data-testid="workspace-tasks" :aria-label="taskHeading">
-            <header class="workspace-task-heading"><h3>{{ taskHeading }}</h3><el-checkbox v-model="includeComplete">包含已完成</el-checkbox></header>
+            <header class="workspace-task-heading"><h3>{{ taskHeading }}</h3><el-checkbox v-model="includeComplete">显示已完成的事项</el-checkbox></header>
             <p v-if="loading && !rows.length" class="workspace-empty" role="status">正在核对本月资料与办理状态…</p>
             <template v-else-if="!error">
-              <div v-if="tasks.length" class="workspace-tasks">
-                <article v-for="item in tasks" :key="item.id" class="workspace-task" :data-step="item.key">
-                  <div class="workspace-task-title"><strong>{{ item.label }}</strong><el-tag :type="stepTone(item.status)" size="small">{{ monthlyStatusLabels[item.status] }}</el-tag><span>{{ item.companyName }}</span></div>
+              <div v-if="taskGroups.length" class="workspace-tasks">
+                <section v-for="group in taskGroups" :key="group.key" class="workspace-task-group" :aria-label="group.label" :data-testid="`workspace-task-group-${group.key}`">
+                  <h4>{{ group.label }}</h4>
+                  <article v-for="item in group.items" :key="item.id" class="workspace-task" :data-step="item.key">
+                  <div class="workspace-task-title"><strong>{{ item.companyName }}</strong><el-tag :type="stepTone(item.status)" size="small">{{ monthlyStatusLabels[item.status] }}</el-tag></div>
                   <p>{{ item.detail }}</p>
                   <div class="workspace-task-meta"><span v-if="item.handler">{{ item.status === 'waiting' ? '等待' : '办理人' }}：{{ item.handler }}</span><span v-if="item.countText">{{ item.countText }}</span></div>
                   <el-button v-if="item.to" link type="primary" :disabled="detailOpen" @click="openTask(item)">{{ item.to.label }}</el-button>
-                </article>
+                  </article>
+                </section>
               </div>
-              <p v-else class="workspace-empty">{{ failures.length ? '部分公司状态未读到，请先重试核实。' : stage === 'prepare' && activeStage.status.type === 'success' ? '本月可见资料已核对完成，可以打开工资总表；勾选“包含已完成”可回看准备记录。' : '当前授权范围内没有本阶段待办，可回看已完成事项或工资总表。' }}</p>
+              <p v-else class="workspace-empty">{{ failures.length ? '部分公司状态未读到，请先重试核实。' : stage === 'prepare' && activeStage.status.type === 'success' ? '本月可见资料已核对完成，可以打开工资总表；勾选“显示已完成的事项”可回看准备记录。' : '当前授权范围内没有本阶段待办，可回看已完成事项或工资总表。' }}</p>
             </template>
           </section>
 
@@ -147,6 +150,7 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
 .process-number.complete { color: var(--el-color-success-dark-2); border-color: var(--el-color-success-light-5); background: var(--el-color-success-light-9); }
 .process-copy { display: grid; gap: 4px; }.process-copy strong { font-size: 14px; font-weight: 600; }.process-copy small { font-size: 12px; color: var(--el-text-color-regular); }
 .workspace-content { padding: 18px; min-width: 0; }.workspace-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
+.workspace-task-group h4 { margin: 12px 0 0; font-size: 14px; font-weight: 600; }
 .workspace-calculation-actions { padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color-lighter); }.workspace-calculation-actions summary { cursor: pointer; font-size: 13px; line-height: 22px; }.workspace-calculation-links { display: flex; flex-wrap: wrap; gap: 10px 20px; padding-top: 12px; }.workspace-calculation-links > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }.workspace-calculation-actions :deep(.el-button) { margin-left: 0; }
 .workspace-stage-actions { display: grid; justify-items: end; gap: 7px; flex-shrink: 0; }.workspace-stage-actions small { max-width: 220px; font-size: 12px; color: var(--el-text-color-regular); overflow-wrap: anywhere; }
 h2 { font-size: 16px; margin: 0; line-height: 24px; }h3 { font-size: 14px; margin: 0; line-height: 22px; }

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ArrowDown, Briefcase, Coin, HomeFilled, Search, Tools, UserFilled } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth.store';
 import { buildNavigation, navigationTarget } from '@/router/navigation';
+import { monthlyReturnTarget } from '@/router/payroll-return-context';
 import { routes } from '@/router/routes';
 import { canMonitorGoals } from '@/api/goal-plans.api';
 import { useGoalChangeEntry } from '@/composables/useGoalChangeEntry';
@@ -94,7 +95,7 @@ function toggleGroup(group: NavigationGroup) {
 }
 
 function navigate(path: string) {
-  router.push(navigationTarget(path, route));
+  router.push(navigationTarget(path, route, monthlyReturnTarget({ userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: auth.user?.payrollAccess })));
 }
 
 function isMenuActive(path: string): boolean {

@@ -129,7 +129,7 @@ test('monthly initial access refresh issues only one request and follows any nat
   assert.equal(f.state.rows.value.length, 1);
   assert.equal(f.state.rows.value[0].summary.month, '2025-04');
   assert.equal(f.route.query.month, '2025-04');
-  f.state.openTask(f.state.tasks.value[0]);
+  f.state.openTask(f.state.taskGroups.value[0].items[0]);
   assert.deepEqual(f.pushes[0], { path: '/payroll/standards', query: { tab: 'rules', subjectId: 'payer-a', month: '2025-04' } });
 });
 

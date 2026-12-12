@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import fs from 'node:fs';
 
 async function login(page: Page, employeeNo = 'HR001') {
   const identity = (await (await page.request.get('/api/v1/__payroll-gaps/identity')).json()).data;
@@ -16,9 +17,9 @@ async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
-test('同月工资工作区默认四家公司并清楚显示五个办理阶段', async ({ page }, testInfo) => {
+test('工资总表默认四家公司并清楚显示五个办理阶段', async ({ page }, testInfo) => {
   await login(page);
-  await page.goto('/payroll/monthly?month=2026-10');
+  await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
   const workspace = page.getByTestId('payroll-workspace');
   await expect(workspace).toBeVisible();
   await expect(page).toHaveURL(/stage=calculate/);
@@ -30,6 +31,9 @@ test('同月工资工作区默认四家公司并清楚显示五个办理阶段',
   for (const name of ['准备资料', '工资总表', '核对结果', '复核审批', '归档与发放'])
     await expect(stages.getByRole('button', { name: new RegExp(name) })).toBeVisible();
   await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
+  // The dedicated missing-profile fixture makes one company pending, so its handling links initially expand.
+  const companyRecords = page.getByRole('region', { name: '各公司核算办理' }).locator('details');
+  if (await companyRecords.getAttribute('open') !== null) await companyRecords.locator('summary').click();
   await expect(page.getByRole('textbox', { name: '搜索工资人员' })).toBeInViewport({ ratio: 1 });
   await expect(workspace).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
@@ -169,4 +173,70 @@ test('审批人只看到已授权的菜单，不出现工资资料或付款入�
   await expect(sidebar.getByRole('button', { name: '基础资料', exact: true })).toHaveCount(0);
   await expect(sidebar.getByRole('button', { name: '工资记录', exact: true })).toHaveCount(0);
   await noOverflow(page);
+});
+
+test('同类待办集中四家公司，跨资料考勤办理后恢复全部公司和原筛选', async ({ page }, testInfo) => {
+  await login(page);
+  await page.goto('/payroll/monthly?month=2026-11&stage=prepare&payrollKeyword=demo&payrollPage=2&payrollIssues=1');
+  const roster = page.getByTestId('workspace-task-group-roster');
+  await expect(roster.locator('article')).toHaveCount(4);
+  const company = roster.locator('article').filter({ hasText: '虚构·发薪公司乙' });
+  await company.getByRole('button').click();
+  await expect(page).toHaveURL(/\/payroll\/standards\?/);
+  const selectedCompany = new URL(page.url()).searchParams.get('subjectId');
+  await page.getByRole('complementary', { name: '系统导航' }).getByRole('button', { name: '考勤核对', exact: true }).click();
+  await expect(page).toHaveURL(/\/payroll\/attendance\?/);
+  expect(new URL(page.url()).searchParams.get('subjectId')).toBe(selectedCompany);
+  await page.getByRole('button', { name: '返回月度工资', exact: true }).click();
+  await expect(page).toHaveURL(/\/payroll\/monthly\?/);
+  await expect(roster.locator('article')).toHaveCount(4);
+  const query = new URL(page.url()).searchParams;
+  expect(query.get('month')).toBe('2026-11'); expect(query.get('subjectId')).toBeNull();
+  expect(query.get('stage')).toBe('prepare'); expect(query.get('payrollKeyword')).toBe('demo');
+  expect(query.get('payrollPage')).toBe('2'); expect(query.get('payrollIssues')).toBe('1');
+  await noOverflow(page);
+  await page.screenshot({ path: testInfo.outputPath('grouped-monthly-return.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('明确的个人缴费异常按原权限直达员工和发薪日', async ({ page }, testInfo) => {
+  const fixturePath = process.env.PAYROLL_ISSUE_FIXTURE_PATH;
+  test.skip(!fixturePath, '需本任务独立虚构库的个人异常样本');
+  const fixture = JSON.parse(fs.readFileSync(fixturePath!, 'utf8'));
+  await login(page);
+  await page.goto(`/payroll/monthly?month=${fixture.month}`);
+  await expect(page.getByRole('region', { name: '准备资料', exact: true })).toBeVisible();
+  await page.goto(`/payroll/monthly/batches/${fixture.batchId}/people/${fixture.employeeId}?month=${fixture.month}&stage=check`);
+  await page.getByTestId('workspace-employee-detail').getByRole('button', { name: '补充资料', exact: true }).click();
+  await expect(page).toHaveURL(/\/payroll\/deductions\?/);
+  const query = new URL(page.url()).searchParams;
+  for (const key of ['subjectId', 'month', 'employeeId', 'payDate']) expect(query.get(key)).toBe(fixture[key]);
+  await expect(page.getByRole('heading', { name: '社保、公积金与个税', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '新增扣缴资料', exact: true })).toBeEnabled();
+  await expect(page.getByText('fictional-preview-tax-v1', { exact: false }).first()).toBeVisible();
+  await noOverflow(page);
+  await page.screenshot({ path: testInfo.outputPath('person-material-entry.png'), fullPage: true, animations: 'disabled' });
+});
+
+test('个人资料链接在原公司失权时停止，不转入另一家公司', async ({ page }) => {
+  const fixturePath = process.env.PAYROLL_ISSUE_FIXTURE_PATH;
+  test.skip(!fixturePath, '需本任务独立虚构库的个人异常样本');
+  const fixture = JSON.parse(fs.readFileSync(fixturePath!, 'utf8'));
+  await login(page);
+  const reads: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (/\/payroll\/(deduction-profiles|employees)$/.test(url.pathname)) reads.push(url.pathname);
+  });
+  await page.route('**/api/v1/payroll/access', async route => {
+    const response = await route.fetch(); const body = await response.json();
+    body.data.subjects = body.data.subjects.map((subject: { id: string; capabilities: string[] }) => subject.id === fixture.subjectId
+      ? { ...subject, capabilities: subject.capabilities.filter(capability => capability !== 'payroll_edit') } : subject);
+    await route.fulfill({ response, json: body });
+  });
+  const query = new URLSearchParams({ subjectId: fixture.subjectId, month: fixture.month, employeeId: fixture.employeeId, payDate: fixture.payDate });
+  await page.goto('/payroll/deductions?' + query);
+  await expect(page.getByRole('alert').filter({ hasText: '薪酬主体授权' })).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('subjectId')).toBe(fixture.subjectId);
+  expect(reads).toEqual([]);
+  await expect(page.getByRole('button', { name: '新增扣缴资料', exact: true })).toBeDisabled();
 });

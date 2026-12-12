@@ -1,9 +1,19 @@
 <script setup lang="ts">
-import { Refresh } from '@element-plus/icons-vue';
+import { computed } from 'vue';
+import { useRouter } from 'vue-router';
+import { ArrowLeft, Refresh } from '@element-plus/icons-vue';
+import { useAuthStore } from '@/stores/auth.store';
+import { canReturnToMonthly, monthlyReturnTarget } from '@/router/payroll-return-context';
 import type { PayrollSubject } from '@/types/payroll.types';
 defineProps<{ subjects: PayrollSubject[]; disabled?: boolean; hideMonth?: boolean }>();
 const subject = defineModel<string>('subject', { required: true });
 const month = defineModel<string>('month', { required: true });
+const auth = useAuthStore(), router = useRouter();
+const returnSession = computed(() => ({ userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: auth.user?.payrollAccess }));
+const returnTarget = computed(() => monthlyReturnTarget(returnSession.value) ?? {
+  path: '/payroll/monthly', query: /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(month.value) ? { month: month.value } : {},
+});
+const canReturn = computed(() => canReturnToMonthly(returnSession.value));
 defineEmits<{ refresh: [] }>();
 </script>
 <template>
@@ -14,6 +24,7 @@ defineEmits<{ refresh: [] }>();
     <el-date-picker v-if="!hideMonth" v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" aria-label="工资归属月" :clearable="false" :disabled="disabled" />
     <el-tooltip content="刷新授权和数据"><el-button :icon="Refresh" aria-label="刷新" :disabled="disabled" @click="$emit('refresh')" /></el-tooltip>
     <slot />
+    <el-button v-if="canReturn" :icon="ArrowLeft" :disabled="disabled" @click="router.push(returnTarget)">返回月度工资</el-button>
   </div>
 </template>
 <style scoped>

@@ -103,6 +103,37 @@ export function workspaceBatchTarget(batch: Pick<PayrollBatch, 'id' | 'subjectId
   return section ? { path: `/payroll/${section}/${batch.id}`, query: { subjectId: batch.subjectId, month: batch.month } } : null;
 }
 
+const correctableDeductionIssues = new Set([
+  '缺少发薪日对应的已审核扣缴资料',
+  '缺少该发薪日已通过主管审核的扣缴资料',
+  '已审核资料缺少累计基准或不适用于该发薪日，请补充审核',
+  '已审核扣缴资料不完整或不适用于该发薪日，请重新维护',
+  '请先补齐并审核台账起始日及既往扣除资料[ledger]',
+  '扣缴资料缺失或格式无效，请先补齐[ledger]',
+]);
+function isCorrectableDeductionIssue(issue: string): boolean {
+  if (correctableDeductionIssues.has(issue)) return true;
+  const path = /^扣缴资料缺失或无效，请核对\[(.+)\]$/.exec(issue)?.[1];
+  if (!path) return false;
+  // These are editable profile fields. Payment identity, actual facts and unknown reasons stay in the original review flow.
+  return path === 'rounding'
+    || /^(socialInsurance|housingFund)(\.(status|ruleVersion|evidenceRef|contributionDate|effectiveFrom|effectiveTo|effectiveFrom\/effectiveTo|items(\[\d+\])?(\.(code|base|rate))?))?$/.test(path)
+    || /^tax(\.(method|ruleVersion|evidenceRef|effectiveFrom|effectiveTo|effectiveFrom\/effectiveTo|brackets(\[\d+\])?(\.(upTo|rate|quickDeduction))?))?$/.test(path)
+    || /^tax\.(opening|current)(\.(exemptIncome|standardDeduction|specialDeduction|additionalDeduction|otherDeduction|taxRelief))?$/.test(path)
+    || /^tax\.opening\.(income|taxPaid|confirmed|sourceVersion|evidenceRef)$/.test(path);
+}
+export function workspaceDeductionTarget(row: PayrollWorkspaceResultRow, subject: PayrollSubject) {
+  if (row.subjectId !== subject.id || !subject.capabilities.includes('payroll_edit') || !row.employeeId
+    || row.netRow?.employeeId !== row.employeeId || row.netRow.result.status !== 'needs_configuration'
+    || !row.netRow.result.issues.length || !row.netRow.result.issues.every(isCorrectableDeductionIssue)) return null;
+  const payDate = row.payDate;
+  if (!payDate || !/^[2-9]\d{3}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(payDate)
+    || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(row.batchMonth)) return null;
+  const timestamp = Date.parse(`${payDate}T00:00:00.000Z`);
+  if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== payDate) return null;
+  return { path: '/payroll/deductions', query: { subjectId: row.subjectId, month: row.batchMonth, employeeId: row.employeeId, payDate } };
+}
+
 export async function runWorkspacePool<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(4, items.length) }, async () => {

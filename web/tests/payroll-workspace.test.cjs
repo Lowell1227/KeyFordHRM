@@ -20,6 +20,24 @@ const subject = id => ({ id, name: `虚构公司${id}`, capabilities: ['payroll_
 const summary = (subjectId, month, steps = [{ key: 'roster', label: '名单核对', status: 'complete', detail: '已核对', count: 0, handler: null, to: null }]) => ({ subjectId, month, purpose: 'formal', domain: 'formal', steps, blockedReasons: [], nextAction: null });
 const row = (id, steps) => ({ subject: subject(id), state: 'ready', summary: summary(id, '2026-10', steps) });
 
+test('same-task groups show authorized company states together and retain failed reads as unknown', () => {
+  const { workspaceTaskGroups } = load('payroll-workspace');
+  const step = (key, status) => ({ key, status, label: key, detail: '虚构核对说明', count: 1, handler: '经办', to: null });
+  const companies = [row('a', [step('roster', 'pending'), step('attendance', 'complete')]), row('b', [step('roster', 'complete'), step('attendance', 'blocked')]), { subject: subject('c'), state: 'error', error: '读取失败' }];
+  const groups = workspaceTaskGroups(companies, 'prepare', false);
+  assert.deepEqual(groups.map(group => group.key), ['roster', 'attendance']);
+  assert.deepEqual(groups[0].items.map(item => [item.subjectId, item.status]), [['a', 'pending'], ['b', 'complete'], ['c', 'unavailable']]);
+  assert.equal(groups[0].items[2].to, null);
+  assert.match(groups[0].items[2].detail, /失败/);
+});
+
+test('completed-only tasks are optional and a role never receives missing task actions', () => {
+  const { workspaceTaskGroups } = load('payroll-workspace');
+  const companies = [row('a', [{ key: 'attendance', label: '考勤核对', status: 'complete', detail: '已封账', count: 0, handler: null, to: null }])];
+  assert.deepEqual(workspaceTaskGroups(companies, 'prepare', false), []);
+  assert.deepEqual(workspaceTaskGroups(companies, 'prepare', true).map(group => group.key), ['attendance']);
+});
+
 test('stage summaries distinguish completed work, missing evidence, other people and failed reads', () => {
   const { workspaceStageStatus } = load('payroll-workspace');
   assert.equal(workspaceStageStatus([], 'prepare').label, '暂无办理范围');

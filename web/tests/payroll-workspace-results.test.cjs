@@ -173,6 +173,81 @@ test('existing handling target follows capability instead of sending edit-only u
   assert.equal(workspaceBatchTarget(batch(), ['attendance_edit']), null);
 });
 
+test('personal deductions entry uses stable employee ownership and the calculation pay date', () => {
+  const { workspaceDeductionTarget, workspaceResultRows } = load('payroll-workspace-results.ts');
+  const b = batch(); b.versions[0].netSnapshot.rows[0].result.status = 'needs_configuration';
+  b.versions[0].netSnapshot.rows[0].result.issues = ['扣缴资料缺失或无效，请核对[housingFund.items]'];
+  const [row] = workspaceResultRows(company(), [b]);
+  assert.deepEqual(workspaceDeductionTarget(row, company()), { path: '/payroll/deductions', query: {
+    subjectId: 'a', month: '2026-10', employeeId: 'person', payDate: '2026-11-10',
+  } });
+  for (const capability of ['payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle']) {
+    assert.equal(workspaceDeductionTarget(row, company('a', [capability])), null, capability);
+  }
+  assert.equal(workspaceDeductionTarget(row, company('b')), null);
+  assert.equal(workspaceDeductionTarget({ ...row, netRow: { ...row.netRow, employeeId: 'another-person' } }, company()), null);
+  for (const payDate of [null, '', '2026-02-30', '2026-2-01', '2026-11-10T00:00:00Z']) {
+    assert.equal(workspaceDeductionTarget({ ...row, payDate }, company()), null, String(payDate));
+  }
+});
+
+test('personal deductions entry accepts only explicit configuration reasons produced by payroll sources', () => {
+  const { workspaceDeductionTarget, workspaceResultRows } = load('payroll-workspace-results.ts');
+  for (const issue of [
+    '缺少发薪日对应的已审核扣缴资料',
+    '缺少该发薪日已通过主管审核的扣缴资料',
+    '已审核资料缺少累计基准或不适用于该发薪日，请补充审核',
+    '已审核扣缴资料不完整或不适用于该发薪日，请重新维护',
+    '请先补齐并审核台账起始日及既往扣除资料[ledger]',
+    '扣缴资料缺失或格式无效，请先补齐[ledger]',
+    '扣缴资料缺失或无效，请核对[housingFund.items]',
+    '扣缴资料缺失或无效，请核对[socialInsurance.items[0].rate]',
+    '扣缴资料缺失或无效，请核对[tax.opening.confirmed]',
+    '扣缴资料缺失或无效，请核对[tax.brackets[0].rate]',
+  ]) {
+    const b = batch(); const result = b.versions[0].netSnapshot.rows[0].result;
+    result.status = 'needs_configuration'; result.issues = [issue];
+    assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [b])[0], company()).path, '/payroll/deductions', issue);
+  }
+});
+
+test('actual payroll source, payment, refund, negative-net and unknown issues stay in original handling', () => {
+  const { workspaceDeductionTarget, workspaceResultRows } = load('payroll-workspace-results.ts');
+  for (const issue of [
+    '扣缴资料与主管审核快照不一致',
+    '实际扣缴记录的主体或批准来源不一致',
+    '实际扣缴记录与批准金额不一致',
+    '本月扣除目标低于已扣金额，请另行复核更正[tax.current.standardDeduction]',
+    '本月缴费目标低于已扣金额，退款须另行复核[housingFund]',
+    '实发金额为负，请复核扣缴或另行处理更正[net]',
+    '扣缴资料缺失或无效，请核对[gross]',
+    '扣缴资料缺失或无效，请核对[tax.opening.subjectId]',
+    '扣缴资料缺失或无效，请核对[tax.unknownField]',
+    '扣缴资料缺失或无效，请核对[facts[0].incomeTax]',
+    '未识别的个人异常',
+  ]) {
+    const b = batch(); const result = b.versions[0].netSnapshot.rows[0].result;
+    result.status = 'needs_configuration'; result.issues = [issue];
+    assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [b])[0], company()), null, issue);
+    result.issues.push('缺少发薪日对应的已审核扣缴资料');
+    assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [b])[0], company()), null, `mixed: ${issue}`);
+  }
+  const b = batch(); b.versions[0].netSnapshot.rows[0].result.issues = ['缺少发薪日对应的已审核扣缴资料'];
+  assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [b])[0], company()), null, 'a ready result is not a configuration failure');
+  b.versions[0].netSnapshot.rows[0].result.status = 'needs_review';
+  assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [b])[0], company()), null, 'a review result must retain its review path');
+});
+
+test('a tax-ready person with only line or batch issues gets no personal deductions entry', () => {
+  const { workspaceDeductionTarget, workspaceResultRows } = load('payroll-workspace-results.ts');
+  const b = batch(); b.versions[0].issues = ['本批扣缴来源待核对', 'person：个人工资标准待补'];
+  const [row] = workspaceResultRows(company(), [b]);
+  assert.equal(row.hasIssues, true); assert.ok(row.batchIssues.length);
+  assert.equal(workspaceDeductionTarget(row, company()), null);
+  const grossOnly = batch(); grossOnly.versions[0].netSnapshot = null;
+  assert.equal(workspaceDeductionTarget(workspaceResultRows(company(), [grossOnly])[0], company()), null);
+});
+
 test('request pool limits independent calls to four', async () => {
   const { runWorkspacePool } = load('payroll-workspace-results.ts');
   let active = 0, maximum = 0;
@@ -230,6 +305,30 @@ test('detail displays only selected person and their source evidence', async t =
   assert.equal(f.state.person.value.employeeId, 'person'); assert.equal(f.state.person.value.employeeName, '虚构员工甲');
   assert.ok(f.state.person.value.lines.every(line => line.employeeId === 'person'));
   assert.equal(f.events.length, 0); assert.equal(f.state.handlingTarget.value.path, '/payroll/batches/batch');
+});
+
+test('detail opens personal deduction data for the selected company, employee and calculation pay date', async t => {
+  const b = batch(); b.versions[0].netSnapshot.rows[0].result.status = 'needs_configuration';
+  b.versions[0].netSnapshot.rows[0].result.issues = ['缺少发薪日对应的已审核扣缴资料'];
+  const f = fixture(t, 'detail', { read: async () => b }); await flush();
+  assert.equal(f.state.deductionTarget.value.path, '/payroll/deductions');
+  f.state.openDeductions();
+  assert.deepEqual(f.navigations, [{ path: '/payroll/deductions', query: { subjectId: 'a', month: '2026-10', employeeId: 'person', payDate: '2026-11-10' } }]);
+  f.auth.user.payrollAccess = { enabled: true, subjects: [company('a', ['payroll_review'])] };
+  assert.equal(f.state.deductionTarget.value, null); f.state.openDeductions();
+  assert.equal(f.navigations.length, 1);
+  await flush(); assert.equal(f.state.deductionTarget.value, null);
+});
+
+test('authorization refresh and a late person response cannot retain a personal deductions link', async t => {
+  const old = deferred(); const b = batch(); b.versions[0].netSnapshot.rows[0].result.status = 'needs_configuration';
+  b.versions[0].netSnapshot.rows[0].result.issues = ['请先补齐并审核台账起始日及既往扣除资料[ledger]'];
+  const f = fixture(t, 'detail', { read: async () => old.promise }); await flush();
+  f.auth.payrollAccessSequence++;
+  assert.equal(f.state.deductionTarget.value, null);
+  old.resolve(b); await flush();
+  assert.equal(f.state.person.value, undefined); assert.equal(f.state.deductionTarget.value, null);
+  f.state.openDeductions(); assert.equal(f.navigations.length, 0);
 });
 
 test('explicit month mismatch fails closed without emitting parent context or retaining money', async t => {

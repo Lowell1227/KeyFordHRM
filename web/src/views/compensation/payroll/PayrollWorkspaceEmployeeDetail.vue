@@ -6,7 +6,7 @@ import { payrollApi, payrollError } from '@/api/payroll.api';
 import type { PayrollBatch } from '@/types/payroll.types';
 import PayrollCalculationEvidence from './PayrollCalculationEvidence.vue';
 import { itemLabels } from './payroll-state';
-import { canReadWorkspaceResults, workspaceBatchTarget, workspaceMoney, workspaceMoneyFields, workspaceResultRows, type PayrollWorkspaceResultRow } from './payroll-workspace-results';
+import { canReadWorkspaceResults, workspaceBatchTarget, workspaceDeductionTarget, workspaceMoney, workspaceMoneyFields, workspaceResultRows, type PayrollWorkspaceResultRow } from './payroll-workspace-results';
 
 const emit = defineEmits<{ context: [value: { subjectId: string; month: string }] }>();
 const auth = useAuthStore(), route = useRoute(), router = useRouter();
@@ -19,6 +19,10 @@ const subjects = computed(() => access.value?.enabled ? access.value.subjects.fi
 const handlingTarget = computed(() => {
   const subject = subjects.value.find(row => row.id === batch.value?.subjectId);
   return batch.value && subject ? workspaceBatchTarget(batch.value, subject.capabilities) : null;
+});
+const deductionTarget = computed(() => {
+  const subject = subjects.value.find(row => row.id === person.value?.subjectId);
+  return !loading.value && person.value && subject ? workspaceDeductionTarget(person.value, subject) : null;
 });
 function clear() { sequence++; person.value = undefined; batch.value = undefined; error.value = ''; loading.value = false; }
 const scope = [() => route.params.batchId, () => route.params.employeeId, () => route.query.month, () => route.query.subjectId,
@@ -58,6 +62,7 @@ async function load() {
 }
 watch(scope, () => { void load(); }, { immediate: true });
 function openHandling() { if (handlingTarget.value && !loading.value) void router.push(handlingTarget.value); }
+function openDeductions() { if (deductionTarget.value && !loading.value) void router.push(deductionTarget.value); }
 </script>
 
 <template>
@@ -70,7 +75,7 @@ function openHandling() { if (handlingTarget.value && !loading.value) void route
       <p v-if="person.purpose === 'reconciliation'" class="person-note" role="status">历史全额对账值，不是本次待付余额；不办理再次付款或正式工资条。</p>
       <p v-if="person.attributionMonths.length > 1" class="person-note">本批涉及归属月：{{ person.attributionMonths.join('、') }}。本批实发核算不能直接当作单月完整工资。</p>
       <section aria-label="该员工核算金额"><h3>本批核算金额</h3><dl class="person-amounts"><div v-for="field in workspaceMoneyFields" :key="field.key"><dt>{{ field.label }}（元）</dt><dd :data-testid="`workspace-person-${field.key}`">{{ person.amounts[field.key] ?? '待核算 / 待核对' }}</dd></div></dl></section>
-      <section v-if="person.issues.length" class="person-issues" aria-label="该员工待核问题"><h3>待核问题</h3><ul><li v-for="issue in person.issues" :key="issue">{{ issue }}</li></ul></section>
+      <section v-if="person.issues.length" class="person-issues" aria-label="该员工待核问题"><h3>待核问题</h3><ul><li v-for="issue in person.issues" :key="issue">{{ issue }}</li></ul><el-button v-if="deductionTarget" link type="primary" @click="openDeductions">补充资料</el-button></section>
       <section v-if="person.batchIssues.length" class="person-issues" aria-label="本批办理提示"><h3>本批办理提示</h3><ul><li v-for="issue in person.batchIssues" :key="issue">{{ issue }}</li></ul></section>
       <section class="person-sources" aria-label="工资项目及来源"><h3>工资项目及来源</h3><details v-for="line in person.lines" :key="line.id"><summary>{{ itemLabels[line.itemCode] || line.itemCode }} · {{ line.attributionMonth }}</summary><dl class="line-amounts"><div><dt>核定全额</dt><dd>{{ workspaceMoney(line.entitlement) ?? '待核对' }}</dd></div><div><dt>历史已确认入薪</dt><dd>{{ workspaceMoney(line.paidBefore) ?? '待核对' }}</dd></div><div><dt>{{ person.purpose === 'reconciliation' ? '历史差额（非待付）' : '本批核算差额' }}</dt><dd>{{ workspaceMoney(line.amount) ?? '待核对' }}</dd></div></dl><PayrollCalculationEvidence :evidence="line.evidence" /></details><p v-if="!person.lines.length" class="person-note">当前版本没有可展示的税前项目明细。</p></section>
       <section v-if="person.netRow" aria-label="扣缴计算依据"><h3>扣缴计算依据</h3><PayrollCalculationEvidence :evidence="person.netRow.result.evidence" /></section>

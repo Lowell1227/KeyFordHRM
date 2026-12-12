@@ -1,13 +1,25 @@
 import { createRouter, createWebHistory } from 'vue-router';
 import { ElMessage } from 'element-plus';
+import { watch } from 'vue';
 import { PayrollAccessSupersededError, useAuthStore } from '@/stores/auth.store';
 import { previewStorageKey } from '@/api/archive-assistant.api';
 import { routes } from './routes';
 import { canAccessRoute } from './navigation';
+import { clearMonthlyReturn, trackMonthlyReturn } from './payroll-return-context';
 
 const router = createRouter({
   history: createWebHistory(),
   routes,
+});
+
+let watchingPayrollIdentity = false;
+trackMonthlyReturn(router, () => {
+  const auth = useAuthStore();
+  if (!watchingPayrollIdentity) {
+    watchingPayrollIdentity = true;
+    watch([() => auth.token, () => auth.user?.id], () => clearMonthlyReturn(), { flush: 'sync' });
+  }
+  return { userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: auth.user?.payrollAccess };
 });
 
 router.beforeEach(async (to) => {
