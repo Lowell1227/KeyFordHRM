@@ -6,6 +6,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { PayrollAccessService } from './payroll-access.service';
 import { PayrollActor, PayrollCapability } from './payroll-access';
 import { PayrollCapture, PayrollSourceReader, PAYROLL_ITEM_CODES } from './payroll-contracts';
+import { isApprovalOnlySource, validPayrollApprovalPath } from './payroll-approval-mode';
 import { assertPayrollVersion, lockPayrollAuthorization, lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
 import { assertPayrollNetFresh, assertPayrollNetLines, assertPayrollNetShape, netSnapshotHash, payrollReconciliationGross } from './payroll-net';
 import { parsePayrollReadinessRecord, payrollReadinessRequestHash, PayrollReadinessDecisionDto, PayrollReadinessDetail,
@@ -183,6 +184,7 @@ export class PayrollReadinessService {
       if (batch.subjectId !== header.subjectId) throw changed();
       const identity = { id: input.requestId, batchId: input.batchId, batchVersion: input.expectedVersion,
         firstMonth: input.firstMonth, reference: input.reference, submittedById: actor.id,
+        ...(isApprovalOnlySource(batch.versions[0]?.sources) ? { approvalMode: 'approval_only' as const } : {}),
         expectedComparisonRevision: input.expectedComparisonRevision, comparisonHash: input.comparisonHash };
       const existing = await tx.systemConfig.findUnique({ where: { key: REQUEST + input.requestId } });
       if (existing) {
@@ -214,7 +216,7 @@ export class PayrollReadinessService {
       await this.access.assert(tx, actor, batch.subjectId, 'payroll_edit');
       await this.path(tx, batch.subjectId, version, actor.id);
       const { expectedComparisonRevision: _revision, comparisonHash: _comparisonHash, ...storedIdentity } = identity;
-      const record: PayrollReadinessRecord = { schema: 2, ...storedIdentity, comparison, subjectId: batch.subjectId,
+      const record: PayrollReadinessRecord = { schema: identity.approvalMode === 'approval_only' ? 3 : 2, ...storedIdentity, comparison, subjectId: batch.subjectId,
         versionId: version.id, calculationVersion: version.version, version: 1, month: batch.month,
         sourceHash: version.sourceHash, netHash: netSnapshotHash(version.netSnapshot), status: 'pending',
         approvalStep: 0, approvalPath: [...version.approvalPath], reviewerCount: version.reviewerCount,
@@ -334,7 +336,8 @@ export class PayrollReadinessService {
       const source = capture?.sources as { subjectId?: string; month?: string; domain?: string } | null;
       if (!capture || !/^[a-f0-9]{64}$/.test(capture.sourceHash) || !Array.isArray(capture.issues) || capture.issues.length || capture.gross === null
         || source?.subjectId !== batch.subjectId || source.month !== month || source.domain !== 'formal'
-        || capture.reviewerCount !== version.reviewerCount || netSnapshotHash(capture.approvalPath) !== netSnapshotHash(version.approvalPath)) throw changed();
+        || capture.reviewerCount !== version.reviewerCount || netSnapshotHash(capture.approvalPath) !== netSnapshotHash(version.approvalPath)
+        || isApprovalOnlySource(capture.sources) !== isApprovalOnlySource(version.sources)) throw changed();
       captures.push({ month, capture });
     }
     if (payrollHash(captures.map(({ month, capture }) => ({ month, sourceHash: capture.sourceHash }))) !== version.sourceHash
@@ -354,15 +357,15 @@ export class PayrollReadinessService {
   }
 
   private async path(tx: Prisma.TransactionClient, subjectId: string, version: Version, submitter: string) {
-    if (version.reviewerCount < 1 || version.reviewerCount >= version.approvalPath.length || version.approvalPath.length > 20
-      || new Set(version.approvalPath).size !== version.approvalPath.length || version.approvalPath.includes(submitter)) throw changed();
+    if (!validPayrollApprovalPath(version, submitter) || version.approvalPath.length > 20) throw changed();
     for (const [step, id] of version.approvalPath.entries()) await this.access.assert(tx, { id }, subjectId,
       step < version.reviewerCount ? 'payroll_review' : 'payroll_approve');
   }
   private frozen(record: PayrollReadinessRecord, version: Version) {
     if (version.id !== record.versionId || version.batchId !== record.batchId || version.version !== record.calculationVersion
       || version.sourceHash !== record.sourceHash || netSnapshotHash(version.netSnapshot) !== record.netHash
-      || version.reviewerCount !== record.reviewerCount || netSnapshotHash(version.approvalPath) !== netSnapshotHash(record.approvalPath)) throw changed();
+      || version.reviewerCount !== record.reviewerCount || netSnapshotHash(version.approvalPath) !== netSnapshotHash(record.approvalPath)
+      || isApprovalOnlySource(version.sources) !== (record.schema === 3 && record.approvalMode === 'approval_only')) throw changed();
   }
   private async detailFor(tx: Prisma.TransactionClient, record: PayrollReadinessRecord, actor: PayrollActor): Promise<PayrollReadinessDetail> {
     const scope = await this.scope(tx, record.subjectId, actor);

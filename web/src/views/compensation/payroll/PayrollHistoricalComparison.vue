@@ -93,7 +93,7 @@ async function save() {
       <details v-for="row in frozen.rows" :key="row.employeeId" class="comparison-person" :open="frozen.rows.length === 1">
         <summary><strong>{{ row.employeeName }} <small>{{ row.employeeNo }}</small></strong><span>系统实发 {{ row.calculated.net }}</span><span>财务实付 {{ amount(row.actualNet) }}</span><el-tag :type="row.status === 'matched' ? 'success' : 'warning'">{{ names[row.status] }}</el-tag></summary>
         <p>核算发放日期：{{ snapshot?.payDate ?? '待核对' }}</p>
-        <p v-if="row.dateDifference || historicalDateDifference(snapshot?.payDate, row.payments)" class="comparison-warning">实际发放日期与核算发放日期不同。跨税期需财务核对扣缴依据，不自动认可税期；差异说明与凭证随本次签收独立复核、审批。</p>
+        <p v-if="row.dateDifference || historicalDateDifference(snapshot?.payDate, row.payments)" class="comparison-warning">实际发放日期与核算发放日期不同。跨税期需财务核对扣缴依据，不自动认可税期；差异说明与凭证随本次签收交独立审批人核对。</p>
         <dl class="comparison-facts"><div><dt>实付差额（财务－系统）</dt><dd>{{ amount(row.difference.net) }}</dd></div><div v-for="item in deductions" :key="item.key"><dt>{{ item.label }} · 系统 / 实扣 / 差额</dt><dd>{{ row.calculated[item.key] }} / {{ amount(row[item.key]) }} / {{ amount(row.difference[item.key]) }}</dd></div></dl>
         <ul class="comparison-payments"><li v-for="(payment, index) in row.payments ?? []" :key="index">{{ payment.paidOn }} · {{ payment.amount }} · {{ payment.reference }}</li><li v-if="row.payments === null">实际发放事实待提供</li></ul>
         <p>扣缴凭证：{{ row.deductionReference || '待提供' }}</p><p v-if="row.differenceReason || row.differenceReference">差异说明：{{ row.differenceReason }} · 依据：{{ row.differenceReference }}</p>
@@ -124,7 +124,7 @@ async function save() {
       </details>
       <el-form-item label="本次保存依据" :error="fields.reason"><el-input v-model="reason" type="textarea" :rows="2" maxlength="500" :disabled="!canEdit || saving" /></el-form-item>
       <el-button v-if="data?.canEdit" type="primary" :loading="saving" :disabled="!canEdit || loading" @click="save">保存历史实付对账</el-button>
-      <p v-if="summary && !summary.ready" class="comparison-warning">补齐实际发放、个人扣缴及凭证；金额或日期有差异需填写说明和依据，再提交独立复核与审批。</p>
+      <p v-if="summary && !summary.ready" class="comparison-warning">补齐实际发放、个人扣缴及凭证；金额或日期有差异需填写说明和依据，再按已配置流程提交独立审批。</p>
     </template>
   </section>
 </template>

@@ -36,6 +36,14 @@ describe('locked payroll export', () => {
     return { batch, version, tx, access, crypto, service: new PayrollExportService(prisma as any, access as any, crypto as any) };
   }
   const actor = { id: 'exporter', sysRole: 'employee', loginMode: 'formal', authVersion: 1 } as any;
+  it('exports an explicitly frozen direct approval and rejects the same path without the explicit mode', async () => {
+    const s = netFixture();
+    Object.assign(s.version, { sources: { approvalMode: 'approval_only' }, submittedById: 'preparer',
+      approvalPath: ['approver'], reviewerCount: 0, approvalStep: 1, decisions: [{ step: 0, actorId: 'approver', action: 'approve' }] });
+    await expect(s.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-only' }, actor)).resolves.toBeDefined();
+    Object.assign(s.version, { sources: {} });
+    await expect(s.service.download('batch', { expectedVersion: 4, filePassword: 'fictional-only' }, actor)).rejects.toThrow(ConflictException);
+  });
   it('rejects test sessions before constructing or encrypting a final payroll export', async () => {
     const setup = netFixture(); setup.batch.purpose = 'formal';
     setup.version.netSnapshot.domain = 'formal'; sealNet(setup.version.netSnapshot);

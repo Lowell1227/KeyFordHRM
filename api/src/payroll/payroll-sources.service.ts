@@ -61,7 +61,12 @@ export class PayrollSourcesService implements PayrollSourceReader {
     const configs = policies.filter(row => effectivePolicyIds.has(row.id)).map(row => row.config as unknown as PayrollPolicyConfig);
     const paths = configs.map(config => ({ reviewers: Array.isArray(config?.reviewers) ? config.reviewers : [], approvers: Array.isArray(config?.approvers) ? config.approvers : [] }));
     const first = paths[0];
-    if (!first || !first.reviewers.length || !first.approvers.length || paths.some(path => JSON.stringify(path) !== JSON.stringify(first))) issues.push('复核与审批路径未配置或存在冲突');
+    const approvalOnly = configs.length > 0 && configs.every(config => config.approvalMode === 'approval_only');
+    if (!first || !first.approvers.length || (approvalOnly ? first.reviewers.length !== 0 : !first.reviewers.length)
+      || configs.some(config => !Array.isArray(config.reviewers) || !Array.isArray(config.approvers)
+        || config.approvalMode !== undefined && !['approval_only', 'review_then_approval'].includes(config.approvalMode))
+      || configs.some(config => config.approvalMode === 'approval_only') !== approvalOnly
+      || paths.some(path => JSON.stringify(path) !== JSON.stringify(first))) issues.push('工资审批路径未配置或存在冲突');
     const approvalPath = first ? [...first.reviewers, ...first.approvers] : [];
     if (new Set(approvalPath).size !== approvalPath.length) issues.push('复核与审批身份存在重复，需核对回避规则');
     const cache = new Map<string, PayrollPerformanceSource>();
@@ -241,7 +246,7 @@ export class PayrollSourcesService implements PayrollSourceReader {
       if (personal.length) issues.push(`${employeeId}：${[...new Set(personal)].join('；')}`);
     }
     if (issues.length) for (const line of lines) if (line.status === 'ready' || line.status === 'not_applicable') { line.status = 'blocked_batch'; line.amount = null; }
-    const sources = payrollJson({ subjectId, month, domain, attendance, ...(attendanceConflicts.length ? { attendanceConflicts } : {}), policies, standards,
+    const sources = payrollJson({ subjectId, month, domain, ...(approvalOnly ? { approvalMode: 'approval_only' } : {}), attendance, ...(attendanceConflicts.length ? { attendanceConflicts } : {}), policies, standards,
       ...(releases.length ? { parameterReleases: releases } : {}),
       employments: employments.filter(row => domain === 'formal' || row.contractSubjectId === subjectId).map(row => ({ ...row,
         user: { id: row.user.id, name: row.user.name } })), scopeIssues: [...new Set(issues)], openings,

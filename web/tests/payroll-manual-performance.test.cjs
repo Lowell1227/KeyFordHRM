@@ -99,7 +99,7 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     if (id === './payroll-manual-performance-form') return load();
     if (id === './payroll-state') return { isDecimal: value => /^\d+(\.\d+)?$/.test(value) };
     if (id === '@/api/payroll.api') return { payrollError: async error => error.message, payrollApi: {
-      standards: async () => standards, rules: async () => [], operators: async () => [], cycles: async () => [],
+      standards: async () => standards, rules: async () => [], operators: async () => [{ id: '44444444-4444-4444-8444-444444444444', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
       employees: async (subject, month) => { reads.push([subject, month]); return employeesForMonth(month); },
       createRule: async value => { writes.push(value); }, createStandard: async value => { writes.push(value); },
     } };
@@ -138,6 +138,7 @@ test('the standards page adds manual monthly wages, retains unsaved-close protec
 test('the page saves manual wages without cycle/base requirements and excludes unconfirmed blanks', async t => {
   const { state, writes } = mountStandards(t); await flush();
   state.edit('rule'); state.rule.value.effectiveFrom = '2037-01-01';
+  state.rule.value.config.approvers = ['44444444-4444-4444-8444-444444444444'];
   state.rule.value.config.workCalendars['2037-01'] = { sourceVersion: 'fictional', evidenceRef: 'approved calendar', days: [{ workDate: '2037-01-15', units: '1' }] };
   state.mappings.value = [{ month: '2037-01', sourceKind: 'manual', manualAmounts: { employee: '0', pending: '' }, evidenceRef: 'HR approved monthly amount', cycleIds: [], coefficients: {} }];
   await flush(); await state.save();
@@ -160,6 +161,7 @@ test('saving manual amounts flags employees whose published fixed wages already 
 test('a rule sends missing-punch no-deduction only with explicit reviewed policy evidence', async t => {
   const { state, writes } = mountStandards(t); await flush();
   state.edit('rule');
+  state.rule.value.config.approvers = ['44444444-4444-4444-8444-444444444444'];
   state.rule.value.effectiveFrom = '2037-01-01';
   state.rule.value.config.fixedSalaryBasis = null;
   assert.equal(state.rule.value.config.missingPunch, undefined);

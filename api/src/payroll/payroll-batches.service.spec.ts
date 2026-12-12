@@ -13,6 +13,7 @@ import * as netHelpers from './payroll-net';
 import { payrollHash } from './payroll-transaction';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { fictionalDeductionsInput } from './payroll-deductions-preview.fixture';
+import { isApprovalOnlySource } from './payroll-approval-mode';
 
 const subject = randomUUID(), otherSubject = randomUUID(), employee = randomUUID();
 const editor = { id: randomUUID() }, reviewer = { id: randomUUID() }, approver = { id: randomUUID() };
@@ -56,7 +57,8 @@ function database() {
     return args.select ? selectFields(data, args.select) : data;
   };
   const tx: any = {
-    $queryRaw: jest.fn().mockResolvedValue([]),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('AS "approvalOnly"')
+      ? state.versions.map(version => ({ id: version.id, approvalOnly: isApprovalOnlySource(version.sources) })) : []),
     user: { findMany: jest.fn(async ({ where, select }) => where.id.in.map((id: string) => selectFields({ id, name: `Fictional ${id}`, employeeNo: 'PRIVATE', phone: 'PRIVATE' }, select))) },
     payrollGrant: { findMany: jest.fn(async ({ where }) => state.grants.filter(g => g.userId === where.userId &&
       g.subjectId === where.subjectId && g.revokedAt === where.revokedAt)) },
@@ -158,6 +160,24 @@ describe('PayrollBatchesService isolated obligations and workflow', () => {
   async function approved() { const b = await submitted();
     await service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: 'Fictional review' }, reviewer);
     await service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: 'Fictional approval' }, approver); return b; }
+  it('direct approval submits to its independent final approver and retains final settlement gates', async () => {
+    capture.approvalPath = [approver.id]; capture.reviewerCount = 0;
+    capture.sources = { approvalMode: 'approval_only' };
+    const b = await submitted();
+    expect(db.state.versions[0]).toMatchObject({ reviewerCount: 0, approvalStep: 0, status: 'pending' });
+    await expect(service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: '' }, reviewer)).rejects.toThrow(ForbiddenException);
+    await expect(service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: '' }, editor)).rejects.toThrow(ForbiddenException);
+    await service.decide(b.id, { expectedVersion: b.version, decision: 'approve', note: 'Fictional direct approval' }, approver);
+    expect(db.state.versions[0]).toMatchObject({ status: 'approved', approvalStep: 1 });
+    expect(db.state.decisions).toHaveLength(1); expect(db.state.decisions[0].actorId).toBe(approver.id);
+    await service.settle(b.id, payment(b), finance);
+    expect(db.state.settlements).toHaveLength(1);
+  });
+  it('does not treat a legacy missing reviewer as an approved direct-approval policy', async () => {
+    capture.approvalPath = [approver.id]; capture.reviewerCount = 0;
+    const b = await calculated();
+    await expect(service.submit(b.id, { expectedVersion: b.version }, editor)).rejects.toThrow(ConflictException);
+  });
   it('projects only actor IDs and names from already visible batch paths, decisions and events', async () => {
     const b = await submitted();
     db.state.events.push({ subjectId: subject, batchId: b.id, version: 999, actorId: outsider.id, action: 'returned' });

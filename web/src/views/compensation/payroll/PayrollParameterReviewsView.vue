@@ -85,7 +85,7 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
     </template>
     <template #feedback>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <el-alert v-else-if="subjectId && !loading && !entries.length" title="暂无工资资料审核申请" type="info" :closable="false" description="工资标准、规则和扣缴资料提交后，由经办人的直属主管审核；工资批次另走指定复核、审批。" />
+      <el-alert v-else-if="subjectId && !loading && !entries.length" title="暂无工资资料审核申请" type="info" :closable="false" description="工资标准、规则和扣缴资料提交后，由经办人的直属主管审核；工资批次另走已配置的审批流程。" />
     </template>
     <template #desktop-list>
       <el-table :data="rows" height="100%" empty-text="暂无参数审核记录">
@@ -109,7 +109,7 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
         <template v-if="selected">
           <h3>{{ title(selected) }}</h3>
           <dl class="parameter-grid"><div><dt>状态</dt><dd>{{ labels[selected.status] }}</dd></div><div><dt>生效日期</dt><dd>{{ selected.snapshot.effectiveFrom }}</dd></div><div><dt>结束日期</dt><dd>{{ selected.snapshot.effectiveTo ?? '长期' }}</dd></div><div><dt>替代版本</dt><dd>{{ selected.previousParameterId ? '替代前一已发布版本' : '首次发布' }}</dd></div></dl>
-          <p class="review-path">{{ selected.submittedBy.name }} 提交 → 直属主管 {{ selected.reviewer.name }} 审核资料；工资批次另走已配置的复核、审批。</p>
+          <p class="review-path">{{ selected.submittedBy.name }} 提交 → 直属主管 {{ selected.reviewer.name }} 审核资料；工资批次另走已配置的审批流程。</p>
           <PayrollParameterComparison :release="selected" />
           <p v-if="selected.kind === 'standard' && selected.snapshot.performanceMode === 'included_fixed'" class="review-path">绩效已含在月薪，随固定工资折算计发。</p>
           <p v-else-if="selected.kind === 'standard' && selected.snapshot.performanceBase == null" class="review-path">个人绩效基数：未配置（人工金额不使用）</p>

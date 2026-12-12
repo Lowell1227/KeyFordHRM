@@ -6,6 +6,7 @@ import { calculateNetWithLedger, NetLedgerFact } from './payroll-net-calculator'
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { payrollDate, payrollHash } from './payroll-transaction';
 import { PAYROLL_ITEM_CODES } from './payroll-contracts';
+import { hydratePayrollApprovalModes, validPayrollApprovalPath } from './payroll-approval-mode';
 
 const D = Prisma.Decimal.clone({ precision: 40 });
 const moneyFields = ['gross', 'socialInsurance', 'housingFund', 'incomeTax', 'net'] as const;
@@ -84,14 +85,15 @@ async function readNetRow(tx: Prisma.TransactionClient, input: { subjectId: stri
       { snapshot: { path: ['ledger', 'socialMonth'], equals: settings.socialInsurance.contributionDate.slice(0, 7) } },
       { snapshot: { path: ['ledger', 'housingMonth'], equals: settings.housingFund.contributionDate.slice(0, 7) } }],
   }, orderBy: [{ payDate: 'asc' }, { id: 'asc' }],
-    include: { version: { select: { netSnapshot: true, status: true, voidedAt: true, approvedAt: true, submittedById: true,
+    include: { version: { select: { id: true, netSnapshot: true, status: true, voidedAt: true, approvedAt: true, submittedById: true,
       approvalStep: true, approvalPath: true, reviewerCount: true, decisions: { orderBy: { step: 'asc' } },
       batch: { select: { subjectId: true, purpose: true } } } } } });
   const facts: NetLedgerFact[] = [];
+  await hydratePayrollApprovalModes(tx, payments.map(payment => payment.version));
   for (const payment of payments) {
     const stored = payment.snapshot as unknown as PayrollNetRow;
     const v = payment.version;
-    if (v.status !== 'approved' || v.voidedAt || !v.approvedAt || !v.submittedById || v.reviewerCount < 1 || v.reviewerCount >= v.approvalPath.length ||
+    if (v.status !== 'approved' || v.voidedAt || !v.approvedAt || !v.submittedById || !validPayrollApprovalPath(v, v.submittedById) ||
       v.approvalStep !== v.approvalPath.length || new Set(v.approvalPath).size !== v.approvalPath.length || v.approvalPath.includes(v.submittedById) ||
       v.decisions.length !== v.approvalPath.length || v.decisions.some((decision, i) => decision.step !== i || decision.action !== 'approve' || decision.actorId !== v.approvalPath[i]) ||
       v.batch.subjectId !== input.subjectId ||

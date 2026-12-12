@@ -66,7 +66,7 @@ async function standards(t, options = {}) {
     '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
     '@/api/payroll.api': { payrollApi: {
       standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (_, month) => options.employees?.(month) ?? [],
-      operators: async () => [], cycles: async () => [], employeeScopeCandidates: async () => people,
+      operators: async () => [{ id: 'p', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [], employeeScopeCandidates: async () => people,
       createRule: async value => { writes.push(JSON.parse(JSON.stringify(value))); return { id: 'draft', version: 1, ...value }; },
     }, payrollError: async error => error.message },
   }).default;
@@ -75,8 +75,34 @@ async function standards(t, options = {}) {
   vm.edit('rule'); vm.rule.value.effectiveFrom = '2037-01-01'; await flush();
   vm.rule.value.config.employeeScope = { employeeIds: ['a'], evidenceRef: 'Fictional approved payer scope' };
   vm.rule.value.config.workCalendars['2037-01'] = { sourceVersion: 'fixture-v1', evidenceRef: 'Fictional calendar', days: [{ workDate: '2037-01-05', units: '1' }] };
+  if (!options.blankApprovers) vm.rule.value.config.approvers = ['p'];
   return { vm, writes, navigations, scope };
 }
+
+test('new wage rules explicitly use direct approval and require a final approver', async t => {
+  const { vm, writes } = await standards(t, { blankApprovers: true });
+  assert.equal(vm.rule.value.config.approvalMode, 'approval_only');
+  assert.deepEqual(vm.rule.value.config.reviewers, []);
+  await vm.save(); assert.equal(writes.length, 0); assert.match(vm.fields.approvers ?? '', /审批人/);
+  vm.rule.value.config.approvers = ['p'];
+  await vm.save(); assert.equal(writes.length, 1, JSON.stringify(vm.fields));
+  assert.equal(writes[0].config.approvalMode, 'approval_only');
+  assert.deepEqual(writes[0].config.reviewers, []);
+});
+
+test('copying an old review rule retains its original path until the draft explicitly switches', async t => {
+  const { vm } = await standards(t);
+  const old = JSON.parse(JSON.stringify(vm.rule.value));
+  delete old.config.approvalMode; old.config.reviewers = ['r'];
+  const original = JSON.stringify(old);
+  vm.edit('rule', old); await flush();
+  assert.equal(vm.directApproval.value, false);
+  assert.deepEqual(vm.rule.value.config.reviewers, ['r']);
+  vm.useDirectApproval();
+  assert.equal(vm.directApproval.value, true); assert.equal(vm.rule.value.config.approvalMode, 'approval_only');
+  assert.deepEqual(vm.rule.value.config.reviewers, []);
+  assert.equal(JSON.stringify(old), original, 'the original approved rule must remain unchanged');
+});
 
 test('rule numeric validation attaches each error to its actual field, retaining unconfirmed blanks', async t => {
   const { vm, writes } = await standards(t);
@@ -317,6 +343,32 @@ test('batch-contained actors name review-only operators without fetching the peo
   const vm = setup({ access: { enabled: true, subjects: [{ id: 'subject', capabilities: ['payroll_review'] }] } }); await flush();
   assert.equal(vm.operatorName('p'), 'Fictional approver'); assert.equal(vm.actionLabels.value.approve, '复核通过');
   vm.batch.value.versions[0].approvalStep = 1; assert.equal(vm.actionLabels.value.approve, '审批通过');
+});
+
+test('direct-approval submissions and calculated status require explicit frozen source intent', async t => {
+  const b = { id: 'batch', subjectId: 'subject', month: '2037-01', purpose: 'validation', status: 'calculated', version: 1,
+    versions: [{ version: 1, approvalPath: ['p'], approvalStep: 0, reviewerCount: 0, lines: [], issues: [],
+      sources: { months: [{ month: '2037-01', sources: { approvalMode: 'approval_only' } }] } }] };
+  const { setup } = scopedView(t, 'PayrollBatchDetail.vue', { batch: async () => b }, {
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'editor' } }) },
+  });
+  const vm = setup({ access: { enabled: true, subjects: [{ id: 'subject', capabilities: ['payroll_edit'] }] } }); await flush();
+  const { batchStatus } = load('payroll-state.ts');
+  assert.equal(vm.actionLabels.value.submit, '提交审批'); assert.equal(batchStatus(vm.batch.value), '待提交审批');
+  vm.batch.value.versions[0].sources.months.push({ month: '2036-12', sources: {} });
+  assert.notEqual(vm.actionLabels.value.submit, '提交审批'); assert.equal(batchStatus(vm.batch.value), '待提交');
+  vm.batch.value.versions[0].reviewerCount = 1; vm.batch.value.versions[0].approvalPath = ['r', 'p'];
+  assert.equal(vm.actionLabels.value.submit, '提交复核'); assert.equal(batchStatus(vm.batch.value), '待提交复核');
+});
+
+test('rule comparison explains explicit direct approval without calling its empty review path missing', () => {
+  const { parameterChanges } = load('payroll-workflow-presentation.ts');
+  const rows = parameterChanges({ kind: 'rule', previousParameterId: 'old',
+    previousSnapshot: { config: { reviewers: ['r'], approvers: ['p'] } },
+    snapshot: { config: { approvalMode: 'approval_only', reviewers: [], approvers: ['p'] } },
+  }, id => ({ r: 'Fictional reviewer', p: 'Fictional approver' }[id]));
+  assert.ok(rows.some(row => row.label === '工资审批方式' && row.before === '先复核后审批' && row.after === '直接审批'));
+  assert.ok(rows.some(row => row.label === '工资复核路径（按顺序）' && row.after === '无需复核'));
 });
 
 test('missing config and timeline resolve employees only from authorized evidence, never raw IDs', async t => {

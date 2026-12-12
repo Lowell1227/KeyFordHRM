@@ -13,7 +13,7 @@ export const workspaceStages: Array<{ key: WorkspaceStage; label: string; keys: 
   { key: 'prepare', label: '准备资料', keys: ['roster', 'standards', 'parameters', 'attendance', 'deductions'] },
   { key: 'calculate', label: '工资总表', keys: ['calculation'] },
   { key: 'check', label: '核对结果', keys: ['reconciliation'] },
-  { key: 'approve', label: '复核审批', keys: ['approval'] },
+  { key: 'approve', label: '工资审批', keys: ['approval'] },
   { key: 'finish', label: '归档与发放', keys: ['results', 'reconciliation'] },
 ];
 export function isWorkspaceStage(value: unknown): value is WorkspaceStage {

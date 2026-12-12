@@ -199,6 +199,7 @@ test('default scope does not follow query changes or move an open maintenance dr
   const f = fixture(t, 'standards'); await flush();
   f.parent.edit('rule'); f.parent.rule.value.effectiveFrom = '2037-01-01';
   f.parent.rule.value.config.fixedSalaryBasis = null;
+  f.parent.rule.value.config.approvers = ['44444444-4444-4444-8444-444444444444'];
   const before = JSON.stringify(f.parent.rule.value);
   assert.equal(f.parent.subjects.value.some(subject => subject.id === B), true, 'both payers are authorized; this is draft isolation, not a permission rejection');
   assert.equal(await f.navigate({ subjectId: B, month: '2037-02' }), true);

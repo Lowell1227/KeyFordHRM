@@ -8,6 +8,7 @@ export const PAYROLL_ITEM_CODES = ['fixed', 'absence', 'overtime', 'performance'
 export type PayrollItemCode = typeof PAYROLL_ITEM_CODES[number];
 export type PayrollEmployeeScope = { employeeIds: string[]; evidenceRef: string; affiliationCompanyIds?: string[]; excludedEmployeeIds?: string[] };
 export interface PayrollPolicyConfig {
+  approvalMode?: 'approval_only' | 'review_then_approval';
   employeeScope?: PayrollEmployeeScope;
   attendanceMappings?: Record<string, { type: 'paid_leave' | 'unpaid_leave' | 'sick_leave' | 'business_trip' | 'outing' | 'makeup' | 'overtime'; overtimeKind?: PayrollOvertimeKind }>;
   missingPunch?: { mode: 'no_deduction'; evidenceRef: string };

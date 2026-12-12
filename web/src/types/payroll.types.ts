@@ -62,6 +62,7 @@ export interface PayrollRuleConfig {
   normalHourly: string | null;
   paidHourly: { unpaid_leave?: string; sick_leave?: string; absence?: string; late?: string; early?: string };
   overtime: { hourlyBase: string | null; weekday: string | null; restday: string | null; holiday: string | null };
+  approvalMode?: 'approval_only' | 'review_then_approval';
   reviewers: string[]; approvers: string[]; cutoverMonth: string | null;
   performance: Record<string, PayrollPerformanceMapping>;
 }

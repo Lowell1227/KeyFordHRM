@@ -14,6 +14,7 @@ import { assertPayrollNetFresh, assertPayrollNetLines, assertPayrollNetShape, ca
 import { randomUUID } from 'node:crypto';
 import { assertPayrollApprovedPerformance } from './payroll-approved-performance';
 import { requireFictionalPayrollEmployees } from './payroll-fictional-employees';
+import { hydratePayrollApprovalModes, isApprovalOnlySource, validPayrollApprovalPath } from './payroll-approval-mode';
 
 const versionInclude = {
   lines: { include: { settlements: true, reservation: true } },
@@ -30,7 +31,7 @@ const batchScopeSelect = {
   versions: { orderBy: { version: 'desc' as const }, take: 1, select: versionScopeSelect },
 } satisfies Prisma.PayrollBatchSelect;
 type Version = Prisma.PayrollVersionGetPayload<{ include: typeof versionInclude }>;
-type VersionScope = Prisma.PayrollVersionGetPayload<{ select: typeof versionScopeSelect }>;
+type VersionScope = Prisma.PayrollVersionGetPayload<{ select: typeof versionScopeSelect }> & { approvalOnly?: boolean; sources?: unknown };
 type VisibleVersion = Version & { needsUpdate?: boolean };
 type Batch = PayrollBatch & { versions: Version[] };
 type ExpectedVersion = { expectedVersion: number };
@@ -53,6 +54,7 @@ export class PayrollBatchesService {
       if (month !== undefined) payrollMonth(month);
       const where = { subjectId, ...(month !== undefined ? { month } : {}) };
       const candidates = await tx.payrollBatch.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: batchScopeSelect });
+      if (scope.final) await hydratePayrollApprovalModes(tx, candidates.filter(batch => batch.status === 'approved' && batch.purpose !== 'reconciliation').flatMap(batch => batch.versions));
       const allowed = candidates.filter(batch => scope.full || batch.purpose !== 'reconciliation' && batch.versions[0] &&
         (this.assigned(batch.versions[0], actor, scope) || scope.final && this.isEffective(batch, batch.versions[0])));
       if (!allowed.length) return [];
@@ -78,6 +80,7 @@ export class PayrollBatchesService {
       const domain = await this.access.assertDomain(tx, header.purpose as PayrollPurpose);
       if (header.purpose === 'reconciliation' && !scope.full) throw new ForbiddenException('真实资料对账仅限本主体工资查看或经办人员');
       const metadata = await this.scopeBatch(tx, id, scope.full || scope.review || scope.approve ? 50 : 1);
+      if (scope.final && metadata.status === 'approved' && metadata.purpose !== 'reconciliation') await hydratePayrollApprovalModes(tx, metadata.versions);
       const latest = metadata.versions[0], assigned = !!latest && this.assigned(latest, actor, scope);
       if (!scope.full && !assigned && !(scope.final && latest && this.isEffective(metadata, latest))) throw new ForbiddenException('无权查看该工资版本');
       const visible = scope.full ? metadata.versions : assigned ? metadata.versions.filter(v => this.assigned(v, actor, scope)) : [latest];
@@ -494,6 +497,7 @@ export class PayrollBatchesService {
       if (previewGuard) await previewGuard(tx, header);
       if (capability === 'payroll_settle') {
         const metadata = await this.scopeBatch(tx, id);
+        if (metadata.status === 'approved' && metadata.purpose !== 'reconciliation') await hydratePayrollApprovalModes(tx, metadata.versions);
         if (!metadata.versions[0] || !this.isEffective(metadata, metadata.versions[0])) throw new ConflictException('仅当前有效且全部审批完成的版本可以办理入薪或作废');
       }
       const batch = await this.load(tx, id);
@@ -529,14 +533,14 @@ export class PayrollBatchesService {
   private effective(batch: Batch): Version {
     const version = this.latest(batch);
     if (!this.isEffective(batch, version)) {
-      throw new ConflictException('仅当前有效且全部复核审批完成的版本可以办理入薪或作废');
+      throw new ConflictException('仅当前有效且全部审批完成的版本可以办理入薪或作废');
     }
     return version;
   }
 
   private isEffective(batch: Pick<PayrollBatch, 'purpose' | 'status'>, version: VersionScope): boolean {
     return ['validation', 'formal'].includes(batch.purpose) && batch.status === 'approved' && version.status === 'approved' && !!version.approvedAt && !version.voidedAt &&
-      version.approvalStep === version.approvalPath.length && version.reviewerCount >= 1 && version.reviewerCount < version.approvalPath.length &&
+      version.approvalStep === version.approvalPath.length && validPayrollApprovalPath(version, version.submittedById) &&
       version.decisions.length === version.approvalPath.length && version.decisions.every((decision, step) =>
         decision.step === step && decision.action === 'approve' && decision.actorId === version.approvalPath[step]);
   }
@@ -599,8 +603,9 @@ export class PayrollBatchesService {
         }
       }
       const first = captures[0]?.capture;
-      if (first && (first.reviewerCount !== capture.reviewerCount || JSON.stringify(first.approvalPath) !== JSON.stringify(capture.approvalPath))) {
-        throw new ConflictException('各归属月复核审批路径不一致，请分批核算');
+      if (first && (first.reviewerCount !== capture.reviewerCount || JSON.stringify(first.approvalPath) !== JSON.stringify(capture.approvalPath)
+        || isApprovalOnlySource(first.sources) !== isApprovalOnlySource(capture.sources))) {
+        throw new ConflictException('各归属月工资审批路径不一致，请分批核算');
       }
       captures.push({ month, capture });
     }
@@ -670,9 +675,8 @@ export class PayrollBatchesService {
   }
 
   private async assertPath(tx: Prisma.TransactionClient, batch: PayrollBatch, version: Version, submitter: string) {
-    if (version.reviewerCount < 1 || version.reviewerCount >= version.approvalPath.length ||
-      new Set(version.approvalPath).size !== version.approvalPath.length || version.approvalPath.includes(submitter)) {
-      throw new ConflictException('必须配置独立复核人及审批人，不得重复或自行复核审批');
+    if (!validPayrollApprovalPath(version, submitter)) {
+      throw new ConflictException('必须明确配置独立工资审批路径，不得重复或自行审批');
     }
     for (const [step, id] of version.approvalPath.entries()) await this.access.assert(tx, { id }, batch.subjectId,
       step < version.reviewerCount ? 'payroll_review' : 'payroll_approve');

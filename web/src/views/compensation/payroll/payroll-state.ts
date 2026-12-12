@@ -88,11 +88,25 @@ export function batchActions(batch: PayrollBatch, capabilities: string[], actorI
     && net && version.approvalStep >= version.approvalPath.length && hasUnpaidNet) actions.push('cancel-net-remainder');
   return actions;
 }
-export const statusLabels: Record<PayrollStatus, string> = { draft: '草稿', calculated: '待提交复核', blocked: '待核对 / 待配置', pending: '复核 / 审批中', approved: '已批准', returned: '已退回', withdrawn: '已撤回', voided: '已作废', closed: '已结清' };
+export function isDirectPayrollApproval(version: { reviewerCount: number; approvalPath: string[]; sources?: unknown } | null | undefined): boolean {
+  const directSource = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const source = value as { approvalMode?: unknown; months?: unknown };
+    if (source.approvalMode !== undefined && source.approvalMode !== 'approval_only') return false;
+    if (Array.isArray(source.months)) return source.months.length > 0 && source.months.every(month =>
+      month && typeof month === 'object' && directSource((month as { sources?: unknown }).sources));
+    return source.approvalMode === 'approval_only';
+  };
+  return !!version && version.reviewerCount === 0 && Array.isArray(version.approvalPath) && version.approvalPath.length > 0
+    && version.approvalPath.every(id => typeof id === 'string' && !!id) && new Set(version.approvalPath).size === version.approvalPath.length
+    && directSource(version.sources);
+}
+export const statusLabels: Record<PayrollStatus, string> = { draft: '草稿', calculated: '待提交', blocked: '待核对 / 待配置', pending: '审批办理中', approved: '已批准', returned: '已退回', withdrawn: '已撤回', voided: '已作废', closed: '已结清' };
 export function batchStatus(batch: PayrollBatch): string {
   if (batch.purpose === 'reconciliation') return batch.status === 'draft' ? '对账草稿'
     : batch.status === 'calculated' ? currentVersion(batch)?.issues.length ? '对账待核对' : '对账已计算' : '对账只读';
   const version = currentVersion(batch);
+  if (batch.status === 'calculated') return isDirectPayrollApproval(version) ? '待提交审批' : version && version.reviewerCount > 0 ? '待提交复核' : '待提交';
   return batch.status === 'pending' && version ? version.approvalStep < version.reviewerCount ? '待复核' : '待审批' : statusLabels[batch.status];
 }
 export const purposeLabels = { trial: '试算', validation: '测试环境', formal: '正式', reconciliation: '真实资料对账' };

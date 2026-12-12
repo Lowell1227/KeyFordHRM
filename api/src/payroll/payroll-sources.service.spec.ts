@@ -56,6 +56,16 @@ describe('payroll source capture', () => {
     value.data.policies[0].config.performance = { [month]: { sourceKind: 'manual', manualAmounts: { [employeeId]: '1234.56' }, evidenceRef: 'Fictional HR confirmation', cycleIds: [], coefficients: {} } } as any;
     return value;
   }
+  it('freezes explicit approval-only mode without requiring a reviewer', async () => {
+    const f = fixture(); Object.assign(f.data.policies[0].config, { approvalMode: 'approval_only', reviewers: [] });
+    const captured = await f.capture();
+    expect(captured.issues).toEqual([]); expect(captured.approvalPath).toEqual(['approver']); expect(captured.reviewerCount).toBe(0);
+    expect(captured.sources).toMatchObject({ approvalMode: 'approval_only' });
+  });
+  it('keeps missing reviewers blocked when a policy has not explicitly cancelled that stage', async () => {
+    const f = fixture(); f.data.policies[0].config.reviewers = [];
+    expect((await f.capture()).issues.join(' ')).toMatch(/路径/);
+  });
   function formalFixture<T extends ReturnType<typeof fixture>>(value: T): T {
     const policy = value.data.policies[0];
     Object.assign(policy, { subjectId, domain: 'formal', status: 'active', version: 1 });

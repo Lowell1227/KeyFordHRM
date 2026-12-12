@@ -11,6 +11,7 @@ import { assertPayrollFrozenAttendance } from './payroll-data.service';
 import { createHash } from 'node:crypto';
 import { assertPayrollNetFresh, assertPayrollNetLines, PayrollNetSnapshot } from './payroll-net';
 import { assertPayrollApprovedPerformance } from './payroll-approved-performance';
+import { validPayrollApprovalPath } from './payroll-approval-mode';
 
 const Decimal = Prisma.Decimal.clone({ precision: 40 });
 const NET_AMOUNTS = ['gross', 'socialInsurance', 'housingFund', 'incomeTax', 'net'] as const;
@@ -114,7 +115,7 @@ export class PayrollExportService {
     const version = await tx.payrollVersion.findFirst({ where: { batchId: id }, orderBy: { version: 'desc' },
       include: { lines: { orderBy: [{ employeeId: 'asc' }, { attributionMonth: 'asc' }, { itemCode: 'asc' }] }, decisions: { orderBy: { step: 'asc' } } } });
     if (batch.status !== 'approved' || !version || version.status !== 'approved' || version.voidedAt || !version.approvedAt
-      || !version.approvalPath.length || version.reviewerCount < 1 || version.reviewerCount >= version.approvalPath.length
+      || !validPayrollApprovalPath(version, version.submittedById)
       || new Set(version.approvalPath).size !== version.approvalPath.length || version.approvalStep !== version.approvalPath.length || version.decisions.length !== version.approvalPath.length
       || version.decisions.some((decision, index) => decision.step !== index || decision.action !== 'approve' || decision.actorId !== version.approvalPath[index])
       || !Array.isArray(version.issues) || version.issues.length || !version.lines.length || version.lines.some(line => !['ready', 'not_applicable'].includes(line.status) || line.amount === null)

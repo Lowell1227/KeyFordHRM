@@ -28,7 +28,7 @@ test('工资总表默认四家公司并清楚显示五个办理阶段', async ({
   await expect(page.getByTestId('monthly-purpose')).toHaveText('隔离验证');
   await expect(workspace.locator('label').filter({ has: page.getByRole('combobox', { name: '发薪公司' }) })).toContainText('全部授权公司');
   const stages = page.getByRole('navigation', { name: '工资办理步骤' });
-  for (const name of ['准备资料', '工资总表', '核对结果', '复核审批', '归档与发放'])
+  for (const name of ['准备资料', '工资总表', '核对结果', '工资审批', '归档与发放'])
     await expect(stages.getByRole('button', { name: new RegExp(name) })).toBeVisible();
   await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
   // The dedicated missing-profile fixture makes one company pending, so its handling links initially expand.

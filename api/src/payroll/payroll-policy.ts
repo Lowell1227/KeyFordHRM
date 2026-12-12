@@ -26,7 +26,11 @@ function reference(value: unknown): string | null {
   return value.trim();
 }
 export function normalizePayrollPolicy(input: unknown): PayrollPolicyWithScope {
-  const raw = object(input, ['employeeScope', 'attendanceMappings', 'missingPunch', 'fixedSalaryBasis', 'workCalendars', 'rounding', 'monthlyUnits', 'normalHourly', 'paidHourly', 'overtime', 'reviewers', 'approvers', 'cutoverMonth', 'performance']);
+  const raw = object(input, ['approvalMode', 'employeeScope', 'attendanceMappings', 'missingPunch', 'fixedSalaryBasis', 'workCalendars', 'rounding', 'monthlyUnits', 'normalHourly', 'paidHourly', 'overtime', 'reviewers', 'approvers', 'cutoverMonth', 'performance']);
+  if (raw.approvalMode !== undefined && !['approval_only', 'review_then_approval'].includes(raw.approvalMode as string))
+    throw new BadRequestException('请选择有效的工资审批方式');
+  if (raw.approvalMode === 'approval_only' && (!Array.isArray(raw.reviewers) || raw.reviewers.length))
+    throw new BadRequestException('直接审批方式不得包含复核环节');
   let missingPunch: PayrollPolicyConfig['missingPunch'];
   if (raw.missingPunch !== undefined) {
     const value = object(raw.missingPunch, ['mode', 'evidenceRef']);
@@ -91,5 +95,6 @@ export function normalizePayrollPolicy(input: unknown): PayrollPolicyWithScope {
     ...(calendarEntries.length ? { workCalendars } : {}), rounding: raw.rounding == null ? null : 'item_half_up', monthlyUnits,
     normalHourly: decimal(raw.normalHourly), paidHourly,
     overtime: { hourlyBase: decimal(ot.hourlyBase), weekday: decimal(ot.weekday), restday: decimal(ot.restday), holiday: decimal(ot.holiday) },
+    ...(raw.approvalMode !== undefined ? { approvalMode: raw.approvalMode as PayrollPolicyConfig['approvalMode'] } : {}),
     reviewers: identities(raw.reviewers), approvers: identities(raw.approvers), cutoverMonth: raw.cutoverMonth as string ?? null, performance };
 }

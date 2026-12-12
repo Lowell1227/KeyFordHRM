@@ -6,6 +6,7 @@ export interface PayrollReadinessRequest {
   sourceHash: string; netHash: string; reference: string;
   status: 'pending' | 'returned' | 'withdrawn' | 'approved' | 'revoked';
   approvalStep: number; approvalPath: string[]; reviewerCount: number;
+  approvalMode?: 'approval_only';
   submittedById: string; submittedAt: string; approvedAt: string | null;
   closedAt: string | null; closedById: string | null; closeNote: string | null;
   decisions: Array<{ step: number; actorId: string; decision: 'approve' | 'return'; note: string; decidedAt: string }>;

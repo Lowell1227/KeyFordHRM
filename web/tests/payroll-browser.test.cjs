@@ -3,16 +3,23 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const os = require('node:os');
+const fs = require('node:fs');
 const { chromium } = require('playwright');
-let server, browser, origin;
+let server, browser, origin, cacheDir;
 const web = path.resolve(__dirname, '..');
 before(async () => {
   const [{ createServer }, vue] = await Promise.all([import('vite'), import('@vitejs/plugin-vue')]);
-  server = await createServer({ configFile: false, root: web, plugins: [vue.default()], resolve: { alias: { '@': path.join(web, 'src') } }, define: { 'import.meta.env.VITE_PREVIEW_MODE': JSON.stringify('true') }, logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
+  // Concurrent interface suites use different Vite options; their optimizer caches must not overwrite one another.
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrm-payroll-browser-vite-'));
+  server = await createServer({ configFile: false, cacheDir, root: web, plugins: [vue.default()], resolve: { alias: { '@': path.join(web, 'src') } }, define: { 'import.meta.env.VITE_PREVIEW_MODE': JSON.stringify('true') }, logLevel: 'error', server: { host: '127.0.0.1', port: 0 } });
   await server.listen(); origin = server.resolvedUrls.local[0];
   browser = await chromium.launch({ headless: true });
 });
-after(async () => { await browser?.close(); await server?.close(); });
+after(async () => {
+  await browser?.close(); await server?.close();
+  const allowed = path.resolve(os.tmpdir()) + path.sep + 'hrm-payroll-browser-vite-';
+  if (cacheDir && path.resolve(cacheDir).startsWith(allowed)) fs.rmSync(cacheDir, { recursive: true, force: true });
+});
 const caps = ['attendance_edit','attendance_seal','payroll_view','payroll_edit','payroll_review','payroll_approve','payroll_export','payroll_settle'];
 const people = [{ id: 'person', name: '虚构员工甲（长文本验收）', employeeNo: 'FICTIONAL-01' }];
 function batch(status = 'calculated', purpose = 'validation', more = {}) {

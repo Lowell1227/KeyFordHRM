@@ -13,6 +13,7 @@ import { PAYROLL_ITEM_CODES } from './payroll-contracts';
 import * as payrollNet from './payroll-net';
 import { MyPayslipsController, PayrollPayslipsController } from './payroll-payslips.controller';
 import { PayrollPayslipsService } from './payroll-payslips.service';
+import { isApprovalOnlySource } from './payroll-approval-mode';
 
 const subjectId = 'e8c97c42-f64b-464c-8659-c7a9fc901298';
 const versionId = 'c242ad1c-58e0-4214-805c-bf739a7907c7';
@@ -53,7 +54,9 @@ function fixture() {
   const tx = {
     user: { findUnique: jest.fn(async () => ({ authVersion: 1, accountType: 'employee', accountAccessState: 'enabled',
       status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false })) },
-    $queryRaw: jest.fn().mockImplementation((sql: TemplateStringsArray) => Promise.resolve(sql[0].includes('jsonb_array_elements') ? [{ ...net }] : [])),
+    $queryRaw: jest.fn().mockImplementation((sql: TemplateStringsArray) => Promise.resolve(sql[0].includes('AS "approvalOnly"')
+      ? [{ id: version.id, approvalOnly: isApprovalOnlySource((version as any).sources) }]
+      : sql[0].includes('jsonb_array_elements') ? [{ ...net }] : [])),
     payrollGrant: { findMany: jest.fn(async ({ where }) => where.subjectId !== subjectId ? [] : [
       { userId: preparer.id, subjectId, revokedAt: null, capabilities: ['payroll_edit'] },
       { userId: viewer.id, subjectId, revokedAt: null, capabilities: ['payroll_view'] },
@@ -92,6 +95,16 @@ function fixture() {
 }
 
 describe('payslip publication', () => {
+  it('publishes a direct-approval version only with its explicit frozen mode and independent final decision', async () => {
+    const f = fixture();
+    Object.assign(f.version, { sources: { approvalMode: 'approval_only' }, approvalPath: ['approver'], reviewerCount: 0,
+      approvalStep: 1, decisions: [{ step: 0, actorId: 'approver', action: 'approve' }] });
+    await expect(f.service.publish(batchId, versionId, preparer)).resolves.toBeDefined();
+    const bad = fixture();
+    Object.assign(bad.version, { approvalPath: ['approver'], reviewerCount: 0, approvalStep: 1,
+      decisions: [{ step: 0, actorId: 'approver', action: 'approve' }] });
+    await expect(bad.service.publish(batchId, versionId, preparer)).rejects.toThrow(ConflictException);
+  });
   it('gives a separately granted view-only manager receipt metadata, never wage content or publish access', async () => {
     const { service, tx } = fixture();
     expect(await service.metadata(batchId, viewer)).toEqual({ canPublish: false, versionId, publicationStatus: 'unpublished', publishedAt: null, receipts: [] });

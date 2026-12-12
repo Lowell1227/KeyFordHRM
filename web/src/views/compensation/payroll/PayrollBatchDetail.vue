@@ -10,7 +10,7 @@ import { useAuthStore } from '@/stores/auth.store';
 import { payrollApi, payrollConflictBatchId, payrollError } from '@/api/payroll.api';
 import type { PayrollAccess, PayrollBatch, PayrollEmployee, PayrollNetPaymentInput, PayrollOperator } from '@/types/payroll.types';
 import type { PayslipPublication } from '@/types/payslip.types';
-import { batchActions, currentVersion, subjectCapabilities, statusLabels, purposeLabels, batchStatus, needsUpdate, itemLabels, isDecimal, payrollPayDateError, payrollDownloadName, cancelledNetEmployeeIds, type BatchAction } from './payroll-state';
+import { batchActions, currentVersion, subjectCapabilities, statusLabels, purposeLabels, batchStatus, needsUpdate, itemLabels, isDecimal, payrollPayDateError, payrollDownloadName, cancelledNetEmployeeIds, isDirectPayrollApproval, type BatchAction } from './payroll-state';
 import PayrollDeductionsPreview from './PayrollDeductionsPreview.vue';
 import PayrollNetResults from './PayrollNetResults.vue';
 import PayrollCalculationEvidence from './PayrollCalculationEvidence.vue';
@@ -45,6 +45,8 @@ const sourceSettings = new Map<string, PayrollSourceSetting>([
   ['考勤尚未完成核对封账', 'payroll-attendance-close'],
   ['正式发薪人员范围待配置或当月没有已审有效任职人员', 'payroll-rules'],
   ['复核与审批路径未配置或存在冲突', 'payroll-rules'],
+  ['工资审批路径未配置或存在冲突', 'payroll-rules'],
+  ['必须明确配置独立工资审批路径，不得重复或自行审批', 'payroll-rules'],
   ['复核与审批身份存在重复，需核对回避规则', 'payroll-rules'],
   ['工资标准或规则缺失/生效区间冲突', 'payroll-standards'],
   ['固定工资须配置已确认的工作日折算依据', 'payroll-rules'],
@@ -116,7 +118,7 @@ const employeeName = (id: string) => {
 const operatorName = (id: string) => batch.value?.actors?.find(person => person.id === id)?.name ?? operators.value.find(person => person.id === id)?.name ?? (id === auth.user?.id ? auth.user.name : payrollTracePerson(id));
 const lineStatus = (status: string) => (({ not_applicable: '不适用', ready: '已核算', needs_configuration: '待配置', needs_review: '待核对', blocked_batch: '本批待核对' } as Record<string, string>)[status] ?? status);
 function amountText(value: unknown) { const line = value as { status: string; amount: string | null }; return line.status === 'not_applicable' ? '不适用' : line.amount ?? '待核对 / 待配置'; }
-const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
+const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: isDirectPayrollApproval(version.value) ? '提交审批' : '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
 
 async function loadPublication() {
   const request = ++publicationSequence;
@@ -380,7 +382,7 @@ async function run() {
       <div class="payroll-lines-mobile"><section v-for="line in version?.lines ?? []" :key="line.id" class="mobile-line"><strong>{{ employeeName(line.employeeId) }}</strong><span>{{ line.attributionMonth }} · {{ itemLabels[line.itemCode] || line.itemCode }}</span><span>{{ lineStatus(line.status) }} · {{ reconciliation ? '历史差额（非待付）' : '本批待结余额' }} {{ amountText(line) }}</span><span>全额应发 {{ line.entitlement ?? '待配置' }} · 历史已入薪 {{ line.paidBefore ?? '待确认' }}</span><div v-for="record in line.settlements ?? []" :key="record.id">已确认入薪 {{ record.amount }} · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><details><summary>计算与调整依据</summary><PayrollCalculationEvidence :evidence="line.evidence" /></details></section></div>
       </details>
       <section><h3>实际办理记录</h3><PayrollBusinessRecords :records="batch.events ?? []" :person="operatorName" :versions="batch.versions" /></section>
-      <el-collapse class="trace-details"><el-collapse-item title="高级追溯 · 来源快照" name="sources"><div>校验标识：{{ version?.sourceHash }}</div><pre>{{ JSON.stringify(version?.sources, null, 2) }}</pre></el-collapse-item><el-collapse-item title="本版复核与审批记录" name="decisions"><ol><li v-for="(id, index) in version?.approvalPath ?? []" :key="index">{{ index < (version?.reviewerCount ?? 0) ? '复核' : '审批' }}：{{ operatorName(id) }}</li></ol><PayrollBusinessRecords :records="version?.decisions ?? []" :person="operatorName" /></el-collapse-item><el-collapse-item title="下载记录（不代表付款）" name="exports"><PayrollBusinessRecords :records="exportRecords" :person="operatorName" /></el-collapse-item><el-collapse-item title="高级追溯 · 原始办理记录" name="events"><pre>{{ JSON.stringify(batch.events ?? [], null, 2) }}</pre></el-collapse-item></el-collapse>
+      <el-collapse class="trace-details"><el-collapse-item title="高级追溯 · 来源快照" name="sources"><div>校验标识：{{ version?.sourceHash }}</div><pre>{{ JSON.stringify(version?.sources, null, 2) }}</pre></el-collapse-item><el-collapse-item :title="isDirectPayrollApproval(version) ? '本版审批记录' : '本版复核与审批记录'" name="decisions"><ol><li v-for="(id, index) in version?.approvalPath ?? []" :key="index">{{ index < (version?.reviewerCount ?? 0) ? '复核' : '审批' }}：{{ operatorName(id) }}</li></ol><PayrollBusinessRecords :records="version?.decisions ?? []" :person="operatorName" /></el-collapse-item><el-collapse-item title="下载记录（不代表付款）" name="exports"><PayrollBusinessRecords :records="exportRecords" :person="operatorName" /></el-collapse-item><el-collapse-item title="高级追溯 · 原始办理记录" name="events"><pre>{{ JSON.stringify(batch.events ?? [], null, 2) }}</pre></el-collapse-item></el-collapse>
       <PayrollDeductionsPreview v-if="showDeductionsPreview" :batch="batch" :disabled="actionBusy || loading || !!action || paymentPending" @busy="deductionsBusy = $event" />
       <el-radio-group v-if="actions.includes('calculate') && !action && batch.purpose !== 'formal'" v-model="calculationMode" aria-label="核算方式" :disabled="busy || loading"><el-radio-button value="gross">仅税前{{ reconciliation ? '（预核对）' : '' }}</el-radio-button><el-radio-button value="net">含扣缴实发</el-radio-button></el-radio-group>
       <section v-if="action" class="action-form" :data-testid="action === 'net-payment' ? 'payroll-net-payment-form' : action === 'cancel-net-remainder' ? 'payroll-net-cancel-form' : action === 'calculate' ? 'payroll-net-calculation-form' : undefined">
@@ -388,7 +390,7 @@ async function run() {
         <el-form label-position="top">
           <template v-if="action === 'calculate'">
             <el-form-item :label="reconciliation ? '历史实际发薪日' : '核算发薪日'" :error="fields.payDate"><el-date-picker v-model="payDate" type="date" value-format="YYYY-MM-DD" aria-label="核算发薪日" :disabled="busy" /></el-form-item>
-            <p class="form-note">{{ reconciliation ? '以核实的历史实际发薪日及扣缴来源核对全额税后实发，不以常规计划发薪日代替历史事实。对账结果不进入工资审批或付款。' : '扣缴资料须已审核并设置累计台账；本次结果将随工资一同复核审批。' }}</p>
+            <p class="form-note">{{ reconciliation ? '以核实的历史实际发薪日及扣缴来源核对全额税后实发，不以常规计划发薪日代替历史事实。对账结果不进入工资审批或付款。' : '扣缴资料须已审核并设置累计台账；本次结果将随工资按已配置流程一同审批。' }}</p>
           </template>
           <el-form-item v-if="['approve','return','withdraw','void'].includes(action)" label="办理意见与依据" :error="fields.note"><el-input v-model="note" type="textarea" :rows="3" maxlength="500" :disabled="busy" /></el-form-item>
           <el-form-item v-if="action === 'void'" :error="fields.confirmedUnpaid"><el-checkbox v-model="confirmedUnpaid" :disabled="busy">已核实此版本尚未付款</el-checkbox></el-form-item>

@@ -9,6 +9,8 @@ import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { fictionalDeductionsInput } from './payroll-deductions-preview.fixture';
 import { PayrollBatchesService } from './payroll-batches.service';
 import { compareHistoricalRows, comparisonKey } from './payroll-reconciliation';
+import { isApprovalOnlySource } from './payroll-approval-mode';
+import { parsePayrollReadinessRecord, payrollReadinessRequestHash } from './dto/payroll-readiness.dto';
 
 jest.mock('./payroll-net', () => ({ ...jest.requireActual('./payroll-net'), assertPayrollNetFresh: jest.fn() }));
 
@@ -68,7 +70,8 @@ function fixture() {
     return { ...body, hash: netSnapshotHash(body) };
   };
   const tx: any = {
-    $queryRaw: jest.fn(async () => [{ locked: 1 }]),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => sql[0].includes('AS "approvalOnly"')
+      ? [{ id: version.id, approvalOnly: isApprovalOnlySource(version.sources) }] : [{ locked: 1 }]),
     payrollGrant: { findMany: jest.fn(async ({ where }: any) => active.has(where.userId) && grants.has(where.userId)
       && (!where.subjectId || where.subjectId === ids.subject)
       ? [{ userId: where.userId, subjectId: ids.subject, capabilities: grants.get(where.userId), revokedAt: null }] : []) },
@@ -139,6 +142,30 @@ async function historicalFixture(paid: string) {
 }
 
 describe('first-month payroll readiness requests', () => {
+  it('signs an explicit direct-approval first month once by the final independent approver', async () => {
+    const f = fixture();
+    Object.assign(f.capture.sources, { approvalMode: 'approval_only' });
+    f.capture.sourceHash = payrollHash(f.capture.sources); f.capture.reviewerCount = 0; f.capture.approvalPath = [ids.approver];
+    f.version.sources = { months: [{ month: f.batch.month, sources: clone(f.capture.sources) }] };
+    f.version.sourceHash = payrollHash([{ month: f.batch.month, sourceHash: f.capture.sourceHash }]);
+    f.version.reviewerCount = 0; f.version.approvalPath = [ids.approver];
+    const submitted = await f.submit();
+    expect(f.configs.get(requestKey())).toMatchObject({ schema: 3, approvalMode: 'approval_only', reviewerCount: 0 });
+    expect((await f.submit()).request.id).toBe(submitted.request.id);
+    await expect(f.service.decide(ids.request, { expectedVersion: 1, decision: 'approve', note: '' }, actor(ids.reviewer))).rejects.toThrow(ForbiddenException);
+    const approved = await f.service.decide(ids.request, { expectedVersion: 1, decision: 'approve', note: '' }, actor(ids.approver));
+    expect(approved.request.status).toBe('approved'); expect(approved.request.decisions).toHaveLength(1);
+    await expect(f.access.assertFormalPayrollReady(f.tx, ids.subject, '2026-11')).resolves.toBeUndefined();
+    const stored = f.configs.get(requestKey());
+    for (const change of [{ schema: 2, approvalMode: undefined }, { approvalMode: 'review_then_approval' }, { reviewerCount: 1 }]) {
+      const tampered = { ...clone(stored), ...change };
+      if (tampered.approvalMode === undefined) delete tampered.approvalMode;
+      tampered.requestHash = payrollReadinessRequestHash(tampered);
+      expect(() => parsePayrollReadinessRecord(tampered, ids.request)).toThrow(ConflictException);
+    }
+    f.version.sources = { months: [{ month: f.batch.month, sources: {} }] };
+    await expect(f.access.assertFormalPayrollReady(f.tx, ids.subject, '2026-11')).rejects.toThrow(ConflictException);
+  });
   it.each(['1000.00', '400.00'])('submits, refreshes and signs full historical net after %s was paid without changing wage facts or opening payment gates', async paid => {
     const f = await historicalFixture(paid), before = JSON.stringify({ batch: f.batch, capture: f.capture });
     expect(f.version.netSnapshot.totals).toEqual({ gross: '1000.00', socialInsurance: '100.00', housingFund: '100.00', incomeTax: '80.00', net: '720.00' });

@@ -11,6 +11,7 @@ import { payrollParameterReviewerWhere } from './payroll-parameter-access';
 import { isISO8601, isUUID, validateSync } from 'class-validator';
 import { plainToInstance } from 'class-transformer';
 import { parsePayrollReadinessRecord } from './dto/payroll-readiness.dto';
+import { hydratePayrollApprovalModes, validPayrollApprovalPath } from './payroll-approval-mode';
 import { assertComparisonBinding, comparisonSummary, PayrollComparisonRowDto } from './payroll-reconciliation';
 
 const FORMAL_PENDING = '正式发薪待首月签收';
@@ -88,7 +89,7 @@ export class PayrollAccessService {
       || request.reference !== value.reference || request.approvedAt !== value.approvedAt
       || request.approvalPath.at(-1) !== value.approvedById) return null;
     const comparison = request.comparison;
-    if (request.schema !== 2 || !comparison || !comparisonSummary(comparison, comparison.rows.length).ready
+    if (![2, 3].includes(request.schema) || !comparison || !comparisonSummary(comparison, comparison.rows.length).ready
       || comparison.rows.some(row => !row || validateSync(plainToInstance(PayrollComparisonRowDto, row)).length)) return null;
     if (lock) {
       try {
@@ -110,8 +111,13 @@ export class PayrollAccessService {
       || batch.status !== 'calculated' || batch.version !== request.batchVersion || batch.versions[0]?.id !== request.versionId) return null;
     const version = await tx.payrollVersion.findUnique({ where: { id: request.versionId }, select: {
       id: true, batchId: true, version: true, status: true, voidedAt: true, sourceHash: true, netSnapshot: true,
+      approvalPath: true, reviewerCount: true,
     } });
     if (!version || version.batchId !== request.batchId || version.status !== 'calculated' || version.voidedAt) return null;
+    if (request.schema === 3) {
+      await hydratePayrollApprovalModes(tx, [version]);
+      if (!validPayrollApprovalPath(version, request.submittedById) || JSON.stringify(version.approvalPath) !== JSON.stringify(request.approvalPath)) return null;
+    }
     try {
       assertComparisonBinding(comparison, batch, version);
     } catch (error) {

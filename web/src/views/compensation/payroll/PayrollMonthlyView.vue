@@ -39,7 +39,7 @@ const guidance = computed(() => ({
   prepare: '先核对本月人员和资料。点开待办处理，已核对的内容可以随时回看。',
   calculate: '在同一张表核对本月人员和金额。点击一人查看计算依据，需要计算或重算时进入对应的工资计算记录。',
   check: historical.value ? '逐人核对财务已核定的历史实付和扣缴，解释差异后办理独立首月签收。' : '先看待核对人员和来源变化，再查看计算依据。核算、批准与实际付款分别记录。',
-  approve: '查看各公司的提交、复核和审批进度，按当前授权进入原流程办理。',
+  approve: '查看各公司的提交与审批进度，按当前授权进入原流程办理。',
   finish: historical.value ? '本月仅作历史对账。完成独立首月签收后归档。' : '查看有效批准结果，按授权下载、发布工资条或登记实发。实际付款以财务办理为准。',
 }[stage.value]));
 const nextStage = computed(() => stages.value[stages.value.findIndex(item => item.key === stage.value) + 1]);

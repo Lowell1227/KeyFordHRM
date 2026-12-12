@@ -3,6 +3,12 @@ import { normalizePayrollPolicy } from './payroll-policy';
 import { payrollCalendarDays } from './payroll-work-calendar';
 
 describe('payroll policy config', () => {
+  it('requires an explicit direct mode and an empty reviewer list without adding a mode to legacy input', () => {
+    expect(normalizePayrollPolicy({})).not.toHaveProperty('approvalMode');
+    expect(normalizePayrollPolicy({ approvalMode: 'approval_only', reviewers: [] })).toMatchObject({ approvalMode: 'approval_only', reviewers: [] });
+    for (const value of [{ approvalMode: 'unknown' }, { approvalMode: 'approval_only' }, { approvalMode: 'approval_only', reviewers: ['00000000-0000-4000-8000-000000000001'] }])
+      expect(() => normalizePayrollPolicy(value)).toThrow(BadRequestException);
+  });
   it('retains only explicit reviewed DingTalk attendance type mappings', () => {
     expect(normalizePayrollPolicy({ attendanceMappings: { '1:年假:年假': { type: 'paid_leave' }, '3:加班:工作日': { type: 'overtime', overtimeKind: 'weekday' } } })).toMatchObject({
       attendanceMappings: { '1:年假:年假': { type: 'paid_leave' }, '3:加班:工作日': { type: 'overtime', overtimeKind: 'weekday' } },

@@ -35,6 +35,8 @@ const formError = ref('');
 const fields = reactive<Record<string, string>>({});
 const standard = ref<PayrollStandardInput>(emptyStandard());
 const rule = ref<PayrollRuleInput>(emptyRule());
+const directApproval = computed(() => rule.value.config.approvalMode === 'approval_only');
+function useDirectApproval() { rule.value.config.approvalMode = 'approval_only'; rule.value.config.reviewers = []; }
 const history = ref<PayrollStandard | PayrollRule>();
 const savedDraft = ref<{ kind: 'standard' | 'rule'; row: PayrollStandard | PayrollRule }>();
 const activeRule = computed(() => rules.value.find(row => row.status === 'active' && parameterAppliesInMonth(row, month.value)));
@@ -51,7 +53,7 @@ let baseline = '', sequence = 0, scopeSequence = 0;
 const scopeLoadedFor = ref('');
 function scopeRequestKey() { return JSON.stringify([subjectId.value, month.value, rule.value.effectiveFrom, rule.value.effectiveTo]); }
 onScopeDispose(() => { ++scopeSequence; });
-const reviewerOptions = computed(() => operators.value.filter(person => person.capabilities.includes('payroll_review')));
+const legacyReviewerNames = computed(() => rule.value.config.reviewers.map(id => operators.value.find(person => person.id === id)?.name ?? '历史复核人信息待核实').join(' → ') || '待配置');
 const approverOptions = computed(() => operators.value.filter(person => person.capabilities.includes('payroll_approve')));
 const employeeName = (id: string) => {
   const person = employees.value.find(person => person.id === id) ?? standards.value.find(row => row.employeeId === id)?.employee;
@@ -64,7 +66,7 @@ const filterEmployees = computed(() => {
   return [...people.values()];
 });
 function emptyStandard(): PayrollStandardInput { return { subjectId: '', employeeId: '', effectiveFrom: '', fixedMonthly: null, performanceBase: null, performanceMode: null, evidence: '' }; }
-function emptyRule(): PayrollRuleInput { return { subjectId: '', effectiveFrom: '', config: { fixedSalaryBasis: 'monthly_workdays', workCalendars: {}, monthlyUnits: {}, rounding: null, normalHourly: null, paidHourly: {}, overtime: { hourlyBase: null, weekday: null, restday: null, holiday: null }, reviewers: [], approvers: [], cutoverMonth: null, performance: {} } }; }
+function emptyRule(): PayrollRuleInput { return { subjectId: '', effectiveFrom: '', config: { fixedSalaryBasis: 'monthly_workdays', workCalendars: {}, monthlyUnits: {}, rounding: null, normalHourly: null, paidHourly: {}, overtime: { hourlyBase: null, weekday: null, restday: null, holiday: null }, approvalMode: 'approval_only', reviewers: [], approvers: [], cutoverMonth: null, performance: {} } }; }
 function serialized() { return JSON.stringify({ standard: standard.value, rule: rule.value, mappings: mappings.value, attendanceMappings: attendanceMappings.value }); }
 async function mayClose() {
   if (busy.value) return false;
@@ -227,6 +229,7 @@ async function save() {
     }
   } else {
     const config = rule.value.config;
+    if (directApproval.value && (!config.approvers.length || config.approvers.some(id => !id))) fields.approvers = '请选择最终审批人';
     if (config.missingPunch) {
       const evidence = config.missingPunch.evidenceRef.trim();
       if (!evidence || evidence.length > 200) fields['missingPunch.evidenceRef'] = '请填写缺卡不扣款的制度依据，最多 200 字';
@@ -327,7 +330,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
         <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy || open" @click="tab = 'rules'; edit('rule')">新建工资规则</el-button>
       </el-alert>
       <el-alert v-else-if="!isLocalPreview && subjectId && !loading && rules.length && !activeRule" title="本月发薪名单与规则尚未发布" type="info" :closable="false">
-        <p>先提交名单及规则，由经办人的直属主管审核；发布后再录个人工资标准。工资批次的复核、审批另行办理。</p>
+        <p>先提交名单及规则，由经办人的直属主管审核；发布后再录个人工资标准。工资批次另按已配置的审批流程办理。</p>
         <el-button link type="primary" @click="tab = 'rules'">查看规则草稿</el-button><el-button link type="primary" @click="nextPage('/payroll/parameter-reviews')">查看主管审核进度</el-button>
       </el-alert>
       <div v-if="activeRule && !loading" class="month-next" role="status"><span>{{ month }} 名单与规则已发布 · 下一步：{{ standards.some(row => row.status === 'active') ? '核对个人标准、扣缴资料及考勤' : '录入个人工资标准' }}</span><el-button v-if="has('payroll_edit')" link type="primary" :disabled="open || busy" @click="tab = 'standards'; edit('standard')">录入工资标准</el-button><el-button link type="primary" @click="nextPage('/payroll/deductions')">社保、公积金与个税</el-button><el-button v-if="has('attendance_edit') || has('attendance_seal')" link type="primary" @click="nextPage('/payroll/attendance')">考勤核对</el-button><el-button link type="primary" @click="nextPage('/payroll/batches')">工资计算记录</el-button></div>
@@ -401,7 +404,8 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             </el-form-item>
             <PayrollAttendanceMappingsEditor v-model="attendanceMappings" :errors="attendanceMappingErrors" />
             <h3>加班</h3><div class="form-grid"><el-form-item v-for="(label, key) in ({ hourlyBase: '小时基数', weekday: '工作日倍率', restday: '休息日倍率', holiday: '节假日倍率' } as const)" :key="key" :label="label" :error="fields[`overtime.${key}`]"><el-input v-model="rule.config.overtime[key]" inputmode="decimal" placeholder="未确认" /></el-form-item></div>
-            <h3>工资批次复核与审批</h3><div class="form-grid"><el-form-item label="复核人（按选择顺序）"><el-select v-model="rule.config.reviewers" multiple filterable><el-option v-for="person in reviewerOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item><el-form-item label="审批人（按选择顺序）"><el-select v-model="rule.config.approvers" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item></div>
+            <h3>工资审批</h3><div class="form-grid"><el-form-item label="审批方式"><span v-if="directApproval">直接审批</span><div v-else><span>原规则：先复核后审批</span><el-button link type="primary" @click="useDirectApproval">改为直接审批</el-button></div></el-form-item><el-form-item v-if="!directApproval" label="原复核人（按选择顺序）"><span>{{ legacyReviewerNames }}</span></el-form-item><el-form-item label="最终审批人" :error="fields.approvers"><el-select v-model="rule.config.approvers" aria-label="最终审批人" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item></div>
+            <p class="form-note">直接审批时，经办人提交后进入最终审批。多名审批人按选择顺序办理，审批人不能是经办本人。资料主管审核另行办理，原已审版本和在途记录保留原流程。</p>
             <h3>个人绩效归属</h3>
             <section v-for="(mapping, index) in mappings" :key="index" class="mapping-row">
               <div class="form-grid"><el-form-item label="归属月" :error="fields[`performance.${index}.month`]"><el-date-picker v-model="mapping.month" type="month" value-format="YYYY-MM" @update:model-value="clearMappingErrors(index)" /></el-form-item><el-form-item label="来源类型"><el-select v-model="mapping.sourceKind" clearable @update:model-value="clearMappingErrors(index)"><el-option label="HR填写金额" value="manual" /><el-option label="正式公示结果" value="official" /><el-option label="虚构验收来源" value="fictional" /></el-select></el-form-item></div>

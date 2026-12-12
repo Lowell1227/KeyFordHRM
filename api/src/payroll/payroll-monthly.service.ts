@@ -204,7 +204,7 @@ export class PayrollMonthlyService {
         ? await this.readinessService.comparisonSummary(batch.id, scope.actor) : null;
       const comparisonBlockedReason = comparison && !comparison.ready && 'blockedReason' in comparison && typeof comparison.blockedReason === 'string'
         ? comparison.blockedReason : null;
-      const accepted = request?.status === 'approved' && request.schema === 2 && readiness?.ready === true && !comparisonBlockedReason;
+      const accepted = request?.status === 'approved' && [2, 3].includes(request.schema) && readiness?.ready === true && !comparisonBlockedReason;
       const unknownAcceptance = request?.status === 'approved' && readiness === null;
       const mine = request?.status === 'pending' && request.approvalPath[request.approvalStep] === scope.actor.id
         && (request.approvalStep < request.reviewerCount ? has('payroll_review') : has('payroll_approve'));
@@ -213,7 +213,7 @@ export class PayrollMonthlyService {
       const handler = handlerId ? await this.prisma.user.findFirst({ where: { id: handlerId, ...payrollParameterEligibleUser }, select: { name: true } }) : null;
       add({ key: 'reconciliation', label: '历史实付对账与签收', status: comparisonBlockedReason ? 'blocked' : accepted ? 'complete' : unknownAcceptance ? 'unavailable' : request?.status === 'pending' ? mine ? 'pending' : 'waiting' : comparison && !comparison.ready ? 'blocked' : 'pending',
         count: comparisonBlockedReason || unknownAcceptance ? null : accepted ? 0 : request?.status === 'pending' ? 1 : comparison ? comparison.missing + comparison.unexplained : null,
-        detail: comparisonBlockedReason ?? (mine ? '当前签收节点待我办理' : request?.status === 'pending' ? '已提交，等待指定复核或最终签收'
+        detail: comparisonBlockedReason ?? (mine ? '当前签收节点待我办理' : request?.status === 'pending' ? '已提交，等待指定人员签收'
           : accepted ? '本次逐人对账已完成独立签收' : unknownAcceptance ? '已保留批准记录，当前正式就绪状态待有权人员核实' : request?.status === 'approved' ? '历史签收不再作为当前正式就绪凭据，请核对后重新办理'
           : comparison && !comparison.ready ? `${comparison.missing}人缺少实付或扣缴事实，${comparison.unexplained}人差异待说明`
           : comparison?.ready ? '逐人对账证据已补齐，待经办人提交独立签收' : '逐人补齐历史实付、实际扣缴及差异依据后提交独立签收'),
@@ -228,7 +228,7 @@ export class PayrollMonthlyService {
     });
     if (pendingBatch) {
       mineSteps.add('approval');
-      add({ key: 'approval', label: '工资复核与审批', status: 'pending', count: 1, detail: '当前工资节点待我办理', handler: scope.actor.name,
+      add({ key: 'approval', label: '工资审批', status: 'pending', count: 1, detail: '当前工资节点待我办理', handler: scope.actor.name,
         to: link(`/payroll/approvals/${pendingBatch.id}`, '办理工资审批') });
     }
     else if (full && purpose === 'formal') {
@@ -236,8 +236,8 @@ export class PayrollMonthlyService {
       const approved = version?.status === 'approved' && ['approved', 'closed'].includes(batch?.status ?? '');
       const handlerId = pending ? version.approvalPath[version.approvalStep] : null;
       const handler = handlerId ? await this.prisma.user.findFirst({ where: { id: handlerId, ...payrollParameterEligibleUser }, select: { name: true } }) : null;
-      add({ key: 'approval', label: '工资复核与审批', status: approved ? 'complete' : pending ? 'waiting' : 'pending', count: pending ? 1 : approved ? 0 : null,
-        detail: approved ? '当前工资版本已完成独立复核及审批' : pending ? '等待当前指定的工资办理人' : '核算完成后由经办人明确提交',
+      add({ key: 'approval', label: '工资审批', status: approved ? 'complete' : pending ? 'waiting' : 'pending', count: pending ? 1 : approved ? 0 : null,
+        detail: approved ? '当前工资版本已完成工资审批' : pending ? '等待当前指定的工资办理人' : '核算完成后由经办人明确提交',
         handler: handler?.name ?? (approved ? null : '工资经办人'), to: batch ? link(`/payroll/batches/${batch.id}`, '查看工资流程') : null });
     }
     const finalCapability = has('payroll_export') || has('payroll_settle');

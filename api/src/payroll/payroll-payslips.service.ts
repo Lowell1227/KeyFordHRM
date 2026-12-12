@@ -9,6 +9,7 @@ import { assertPayrollFrozenAttendance } from './payroll-data.service';
 import { requireFictionalPayrollEmployees } from './payroll-fictional-employees';
 import { assertPayrollNetFresh, assertPayrollNetLines, assertPayrollNetShape } from './payroll-net';
 import { lockPayrollAuthorization, lockPayrollSubject } from './payroll-transaction';
+import { hydratePayrollApprovalModes, validPayrollApprovalPath } from './payroll-approval-mode';
 
 const receiptSelect = { employeeId: true, viewedAt: true } satisfies Prisma.PayrollPayslipSelect;
 const publicationSelect = {
@@ -24,7 +25,7 @@ const batchSelect = {
   id: true, subjectId: true, purpose: true, status: true, month: true, payMonth: true, additionalMonths: true,
 } satisfies Prisma.PayrollBatchSelect;
 type Batch = Prisma.PayrollBatchGetPayload<{ select: typeof batchSelect }>;
-type ApprovedVersion = Prisma.PayrollVersionGetPayload<{ select: typeof approvalSelect }>;
+type ApprovedVersion = Prisma.PayrollVersionGetPayload<{ select: typeof approvalSelect }> & { approvalOnly?: boolean };
 type Publication = Prisma.PayrollPayslipPublicationGetPayload<{ select: typeof publicationSelect }>;
 type PaymentStatus = 'paid' | 'pending' | 'cancelled';
 type Slip = Prisma.PayrollPayslipGetPayload<{ select: ReturnType<typeof employeeSelect> }>;
@@ -50,7 +51,7 @@ function effectiveApproval(batch: Batch, version: ApprovedVersion) {
   const path = version.approvalPath;
   return batch.status === 'approved' && version.status === 'approved' && !!version.approvedAt && !version.voidedAt
     && !!version.submittedById && !path.includes(version.submittedById) && new Set(path).size === path.length
-    && version.reviewerCount >= 1 && version.reviewerCount < path.length && version.approvalStep === path.length
+    && validPayrollApprovalPath(version, version.submittedById) && version.approvalStep === path.length
     && version.decisions.length === path.length && version.decisions.every((decision, step) =>
       decision.step === step && decision.actorId === path[step] && decision.action === 'approve');
 }
@@ -124,6 +125,7 @@ export class PayrollPayslipsService {
       });
       if (!version && selectedVersionId) throw new NotFoundException('该工资版本不存在');
       if (!version) return managementResult(null, null);
+      await hydratePayrollApprovalModes(tx, [version]);
       const publication = version.payslipPublication;
       if (publication || !canEdit || !effectiveApproval(batch, version) || !version.payDate || isoDate(version.payDate).slice(0, 7) !== batch.payMonth) {
         return managementResult(version, publication);
@@ -159,8 +161,9 @@ export class PayrollPayslipsService {
       const version = await tx.payrollVersion.findFirst({ where: { batchId: id }, orderBy: { version: 'desc' }, select: {
         ...approvalSelect, payslipPublication: { select: publicationSelect },
       } });
+      if (version?.id === expectedVersionId) await hydratePayrollApprovalModes(tx, [version]);
       if (!version || version.id !== expectedVersionId || !effectiveApproval(batch, version)) {
-        throw new ConflictException('仅可发布当前有效且全部复核审批通过的工资条，请刷新后核对');
+        throw new ConflictException('仅可发布当前有效且全部审批通过的工资条，请刷新后核对');
       }
       if (version.payslipPublication) return managementResult(version, version.payslipPublication);
       await this.assertPublicationPeriod(tx, batch, domain);

@@ -106,7 +106,9 @@ export function parameterChanges(release: Pick<PayrollParameterRelease, 'kind' |
     }
     for (const [key, label] of Object.entries(overtimeLabels)) add(`加班 · ${label}`, object(a.overtime)[key], object(b.overtime)[key]);
     const path = (value: unknown) => list(value).map(id => person(String(id))).join(' → ') || '待配置';
-    add('工资复核路径（按顺序）', path(a.reviewers), path(b.reviewers));
+    const mode = (config: Record<string, unknown>) => config.approvalMode === 'approval_only' ? '直接审批' : '先复核后审批';
+    add('工资审批方式', mode(a), mode(b));
+    add('工资复核路径（按顺序）', a.approvalMode === 'approval_only' ? '无需复核' : path(a.reviewers), b.approvalMode === 'approval_only' ? '无需复核' : path(b.reviewers));
     add('工资审批路径（按顺序）', path(a.approvers), path(b.approvers));
     for (const month of keys(object(a.monthlyUnits), object(b.monthlyUnits))) add(`${month} 计薪单位`, object(a.monthlyUnits)[month], object(b.monthlyUnits)[month]);
     for (const month of keys(object(a.workCalendars), object(b.workCalendars))) {
@@ -180,7 +182,7 @@ export function payrollEvidenceRows(value: unknown): PayrollDisplayRow[] {
   return rows;
 }
 
-const eventLabels: Record<string, string> = { created: '创建核算批次', calculated: '完成工资核算', submitted: '提交工资复核', reviewed: '工资复核通过', approved: '工资审批通过', returned: '退回经办', withdrawn: '撤回重算', voided: '作废未付款版本', settled: '确认税前入薪', net_paid: '确认实发与扣缴', remainder_cancelled: '撤销未付安排', approve: '当前环节通过', return: '退回经办', exported: '下载批准工资表（不代表付款）' };
+const eventLabels: Record<string, string> = { created: '创建核算批次', calculated: '完成工资核算', submitted: '提交工资审批流程', reviewed: '工资复核通过', approved: '工资审批通过', returned: '退回经办', withdrawn: '撤回重算', voided: '作废未付款版本', settled: '确认税前入薪', net_paid: '确认实发与扣缴', remainder_cancelled: '撤销未付安排', approve: '当前环节通过', return: '退回经办', exported: '下载批准工资表（不代表付款）' };
 type TimelineContext = { versions?: PayrollVersion[]; lines?: Pick<PayrollLine, 'id' | 'employeeId' | 'attributionMonth' | 'itemCode' | 'evidence'>[]; netRows?: Pick<PayrollNetRow, 'employeeId' | 'employeeName' | 'employeeNo'>[] };
 export function payrollTimeline(records: unknown[], person: (id: string) => string = payrollTracePerson, context: TimelineContext = {}) {
   return records.map(value => {
