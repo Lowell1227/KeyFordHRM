@@ -8,8 +8,8 @@ const vue = require('vue');
 const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc');
 const base = path.resolve(__dirname, '../src');
 function loadTs(relative, dependencies = {}) {
-  const file = path.join(base, relative), m = new Module(file, module);
-  m.require = id => id in dependencies ? dependencies[id] : require(id);
+  const file = path.resolve(base, relative), m = new Module(file, module);
+  m.require = id => id in dependencies ? dependencies[id] : id.startsWith('.') ? loadTs(path.resolve(path.dirname(file), `${id}.ts`), dependencies) : require(id);
   m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
   return m.exports;
 }

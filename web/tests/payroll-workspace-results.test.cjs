@@ -9,6 +9,7 @@ const { parse, compileScript } = require('@vue/compiler-sfc');
 const folder = path.resolve(__dirname, '../src/views/compensation/payroll');
 const flush = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); };
 const deferred = () => { let resolve; let reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail; }); return { promise, resolve, reject }; };
+const ID_A = '11111111-1111-4111-8111-111111111111', ID_B = '22222222-2222-4222-8222-222222222222';
 function load(name, deps = {}, cache = new Map()) {
   const filename = path.resolve(folder, name);
   assert.ok(fs.existsSync(filename), `workspace results feature must provide ${name}`);
@@ -26,12 +27,12 @@ function load(name, deps = {}, cache = new Map()) {
   m._compile(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   return m.exports;
 }
-const company = (id = 'a', capabilities = ['payroll_edit']) => ({ id, name: `虚构公司${id}`, capabilities });
+const company = (id = ID_A, capabilities = ['payroll_edit']) => ({ id, name: `虚构公司${id}`, capabilities });
 function batch(more = {}, rowMore = {}) {
   const person = { employeeId: 'person', employeeName: '虚构员工甲', employeeNo: 'FICTIONAL-01', result: {
     status: 'ready', issues: [], gross: '100.00', socialInsurance: '0.00', housingFund: '0.00', incomeTax: '1.00', net: '99.00', evidence: { input: { fictional: true } },
   }, ...rowMore };
-  return { id: 'batch', subjectId: 'a', month: '2026-10', payMonth: '2026-11', purpose: 'validation', status: 'calculated', version: 9,
+  return { id: 'batch', subjectId: ID_A, month: '2026-10', payMonth: '2026-11', purpose: 'validation', status: 'calculated', version: 9,
     versions: [{ id: 'version', version: 2, status: 'calculated', gross: '100', sourceHash: 'fictional', sources: {}, issues: [],
       approvalPath: [], reviewerCount: 1, approvalStep: 0, submittedById: 'fictional-editor', decisions: [], exports: [], payDate: '2026-11-10',
       netPayments: [], netSnapshot: { schema: 1, payDate: '2026-11-10', sourceHash: 'fictional', rows: [person], totals: null },
@@ -39,7 +40,7 @@ function batch(more = {}, rowMore = {}) {
     }], ...more };
 }
 function fixture(t, type = 'table', options = {}) {
-  const subjects = options.subjects ?? [company(), company('b')];
+  const subjects = options.subjects ?? [company(), company(ID_B)];
   const auth = vue.reactive({ token: 'fictional-token', payrollAccessSequence: 0, user: { id: 'fictional-editor', payrollAccess: { enabled: true, subjects: structuredClone(subjects) } } });
   const route = vue.reactive({ path: '/payroll/monthly', params: { batchId: 'batch', employeeId: 'person' }, query: { month: '2026-10', ...options.query } });
   const calls = [], events = [], navigations = [];
@@ -63,9 +64,9 @@ function fixture(t, type = 'table', options = {}) {
 
 test('wage results exclude attendance and materials-only roles without inferring job permissions', () => {
   const { canReadWorkspaceResults } = load('payroll-workspace-results.ts');
-  assert.equal(canReadWorkspaceResults(company('a', ['attendance_seal', 'payroll_parameter_review'])), false);
-  assert.equal(canReadWorkspaceResults(company('a', ['payroll_review'])), true);
-  assert.equal(canReadWorkspaceResults(company('a', ['payroll_settle'])), true);
+  assert.equal(canReadWorkspaceResults(company(ID_A, ['attendance_seal', 'payroll_parameter_review'])), false);
+  assert.equal(canReadWorkspaceResults(company(ID_A, ['payroll_review'])), true);
+  assert.equal(canReadWorkspaceResults(company(ID_A, ['payroll_settle'])), true);
 });
 
 test('projection preserves explicit zero and unknown money and uses calculation version instead of mutation revision', () => {
@@ -86,8 +87,8 @@ test('an incomplete amount cannot be called calculated even when an upstream row
 
 test('historical wages are not projected for approval-only or final-only readers', () => {
   const { workspaceResultRows } = load('payroll-workspace-results.ts');
-  assert.deepEqual(workspaceResultRows(company('a', ['payroll_review']), [batch({ purpose: 'reconciliation' })]), []);
-  assert.deepEqual(workspaceResultRows(company('a', ['payroll_settle']), [batch({ purpose: 'reconciliation' })]), []);
+  assert.deepEqual(workspaceResultRows(company(ID_A, ['payroll_review']), [batch({ purpose: 'reconciliation' })]), []);
+  assert.deepEqual(workspaceResultRows(company(ID_A, ['payroll_settle']), [batch({ purpose: 'reconciliation' })]), []);
 });
 
 test('same person in reconciliation, original and correction batches remains separate without automatic totals', () => {
@@ -179,12 +180,12 @@ test('personal deductions entry uses stable employee ownership and the calculati
   b.versions[0].netSnapshot.rows[0].result.issues = ['扣缴资料缺失或无效，请核对[housingFund.items]'];
   const [row] = workspaceResultRows(company(), [b]);
   assert.deepEqual(workspaceDeductionTarget(row, company()), { path: '/payroll/deductions', query: {
-    subjectId: 'a', month: '2026-10', employeeId: 'person', payDate: '2026-11-10',
+    subjectId: ID_A, month: '2026-10', employeeId: 'person', payDate: '2026-11-10',
   } });
   for (const capability of ['payroll_view', 'payroll_review', 'payroll_approve', 'payroll_export', 'payroll_settle']) {
-    assert.equal(workspaceDeductionTarget(row, company('a', [capability])), null, capability);
+    assert.equal(workspaceDeductionTarget(row, company(ID_A, [capability])), null, capability);
   }
-  assert.equal(workspaceDeductionTarget(row, company('b')), null);
+  assert.equal(workspaceDeductionTarget(row, company(ID_B)), null);
   assert.equal(workspaceDeductionTarget({ ...row, netRow: { ...row.netRow, employeeId: 'another-person' } }, company()), null);
   for (const payDate of [null, '', '2026-02-30', '2026-2-01', '2026-11-10T00:00:00Z']) {
     assert.equal(workspaceDeductionTarget({ ...row, payDate }, company()), null, String(payDate));
@@ -256,15 +257,15 @@ test('request pool limits independent calls to four', async () => {
 });
 
 test('table never requests wages for attendance or materials-only companies', async t => {
-  const f = fixture(t, 'table', { subjects: [company('a', ['attendance_seal']), company('b', ['payroll_parameter_review'])] });
+  const f = fixture(t, 'table', { subjects: [company(ID_A, ['attendance_seal']), company(ID_B, ['payroll_parameter_review'])] });
   await flush(); assert.deepEqual(f.calls, []); assert.equal(f.state.rows.value.length, 0);
 });
 
 test('one company failure is explicit and leaves other companies available', async t => {
-  const f = fixture(t, 'table', { list: async id => { if (id === 'b') throw new Error('该公司读取失败'); return [batch()]; } });
+  const f = fixture(t, 'table', { list: async id => { if (id === ID_B) throw new Error('该公司读取失败'); return [batch()]; } });
   await flush(); assert.equal(f.state.rows.value.length, 1);
-  assert.equal(f.state.companies.value.find(row => row.subject.id === 'b').state, 'error');
-  assert.match(f.state.companies.value.find(row => row.subject.id === 'b').error, /读取失败/);
+  assert.equal(f.state.companies.value.find(row => row.subject.id === ID_B).state, 'error');
+  assert.match(f.state.companies.value.find(row => row.subject.id === ID_B).error, /读取失败/);
 });
 
 test('changing month clears visible money and ignores late previous-month reads', async t => {
@@ -313,8 +314,8 @@ test('detail opens personal deduction data for the selected company, employee an
   const f = fixture(t, 'detail', { read: async () => b }); await flush();
   assert.equal(f.state.deductionTarget.value.path, '/payroll/deductions');
   f.state.openDeductions();
-  assert.deepEqual(f.navigations, [{ path: '/payroll/deductions', query: { subjectId: 'a', month: '2026-10', employeeId: 'person', payDate: '2026-11-10' } }]);
-  f.auth.user.payrollAccess = { enabled: true, subjects: [company('a', ['payroll_review'])] };
+  assert.deepEqual(f.navigations, [{ path: '/payroll/deductions', query: { subjectId: ID_A, month: '2026-10', employeeId: 'person', payDate: '2026-11-10' } }]);
+  f.auth.user.payrollAccess = { enabled: true, subjects: [company(ID_A, ['payroll_review'])] };
   assert.equal(f.state.deductionTarget.value, null); f.state.openDeductions();
   assert.equal(f.navigations.length, 1);
   await flush(); assert.equal(f.state.deductionTarget.value, null);
@@ -338,7 +339,7 @@ test('explicit month mismatch fails closed without emitting parent context or re
 
 test('direct URL missing month emits context only after authorized batch validation', async t => {
   const f = fixture(t, 'detail'); delete f.route.query.month; await flush();
-  assert.ok(f.events.some(([name, value]) => name === 'context' && value.subjectId === 'a' && value.month === '2026-10'));
+  assert.ok(f.events.some(([name, value]) => name === 'context' && value.subjectId === ID_A && value.month === '2026-10'));
 });
 
 test('late detail response cannot replace a different person or retain wages after 403', async t => {
@@ -349,19 +350,50 @@ test('late detail response cannot replace a different person or retain wages aft
 });
 
 test('detail refuses wage requests for summary-only roles and clears loaded wages when grants are revoked', async t => {
-  const denied = fixture(t, 'detail', { subjects: [company('a', ['attendance_edit'])] }); await flush(); assert.deepEqual(denied.calls, []);
+  const denied = fixture(t, 'detail', { subjects: [company(ID_A, ['attendance_edit'])] }); await flush(); assert.deepEqual(denied.calls, []);
   const allowed = fixture(t, 'detail'); await flush(); assert.ok(allowed.state.person.value);
   allowed.auth.user.payrollAccess = { enabled: false, subjects: [] }; await flush(); assert.equal(allowed.state.person.value, undefined);
 });
 
 test('an explicit authorized company must match the batch company and may not repair parent scope through context', async t => {
-  const f = fixture(t, 'detail', { query: { subjectId: 'b' } }); await flush();
+  const f = fixture(t, 'detail', { query: { subjectId: ID_B } }); await flush();
   assert.equal(f.state.person.value, undefined); assert.equal(f.state.batch.value, undefined);
   assert.match(f.state.error.value, /公司.*不一致/); assert.deepEqual(f.events, []);
 });
 
+test('multi-company detail accepts only an explicitly selected authorized company and blocks empty or ambiguous ranges before reading', async t => {
+  const selected = fixture(t, 'detail', { query: { subjectIds: `${ID_A},${ID_B}` } }); await flush();
+  assert.ok(selected.state.person.value);
+  for (const query of [{ subjectIds: '' }, { subjectIds: `${ID_A},${ID_A}` }, { subjectIds: [ID_A] },
+    { subjectIds: `${ID_A},99999999-9999-4999-8999-999999999999` }, { subjectIds: ID_A, subjectId: ID_A }]) {
+    const f = fixture(t, 'detail', { query }); await flush();
+    assert.deepEqual(f.calls, []); assert.equal(f.state.person.value, undefined); assert.match(f.state.error.value, /公司/);
+  }
+  const mismatch = fixture(t, 'detail', { query: { subjectIds: ID_B } }); await flush();
+  assert.equal(mismatch.state.person.value, undefined); assert.match(mismatch.state.error.value, /公司.*不一致/);
+});
+
+test('a selected company with attendance-only access does not prevent reading a different selected company with wage access', async t => {
+  const f = fixture(t, 'detail', { query: { subjectIds: `${ID_A},${ID_B}` }, subjects: [company(ID_A), company(ID_B, ['attendance_edit'])] });
+  await flush(); assert.ok(f.state.person.value); assert.equal(f.state.person.value.subjectId, ID_A);
+  const denied = fixture(t, 'detail', { query: { subjectIds: ID_B }, subjects: [company(ID_A), company(ID_B, ['attendance_edit'])] });
+  await flush(); assert.deepEqual(denied.calls, []); assert.equal(denied.state.person.value, undefined);
+});
+
+test('changing a multi-company range or revoking a selected company immediately discards person money and stale requests', async t => {
+  const f = fixture(t, 'detail', { query: { subjectIds: `${ID_A},${ID_B}` } }); await flush(); assert.ok(f.state.person.value);
+  f.route.query.subjectIds = ID_B; assert.equal(f.state.person.value, undefined); await flush();
+  assert.match(f.state.error.value, /公司.*不一致/);
+  f.route.query.subjectIds = `${ID_A},${ID_B}`; await flush(); assert.ok(f.state.person.value);
+  f.auth.user.payrollAccess.subjects = [company(ID_A)];
+  assert.equal(f.state.person.value, undefined); await flush(); assert.match(f.state.error.value, /公司/);
+  const old = deferred(), late = fixture(t, 'detail', { query: { subjectIds: `${ID_A},${ID_B}` }, read: async () => old.promise });
+  await flush(); late.route.query.subjectIds = ''; await flush(); old.resolve(batch()); await flush();
+  assert.equal(late.state.person.value, undefined); assert.deepEqual(late.events, []);
+});
+
 test('ambiguous or unauthorized company query values are rejected before reading wage amounts', async t => {
-  for (const subjectId of [null, ['a'], ['a', 'b'], '', 'unauthorized-company']) {
+  for (const subjectId of [null, [ID_A], [ID_A, ID_B], '', 'unauthorized-company']) {
     const f = fixture(t, 'detail', { query: { subjectId } }); await flush();
     assert.deepEqual(f.calls, []); assert.equal(f.state.person.value, undefined);
     assert.match(f.state.error.value, /公司|授权/);
@@ -369,15 +401,15 @@ test('ambiguous or unauthorized company query values are rejected before reading
 });
 
 test('changing the company query clears a loaded person synchronously before the next response', async t => {
-  const f = fixture(t, 'detail', { query: { subjectId: 'a' } }); await flush(); assert.ok(f.state.person.value);
-  f.route.query.subjectId = 'b';
+  const f = fixture(t, 'detail', { query: { subjectId: ID_A } }); await flush(); assert.ok(f.state.person.value);
+  f.route.query.subjectId = ID_B;
   assert.equal(f.state.person.value, undefined); assert.equal(f.state.batch.value, undefined);
   await flush(); assert.match(f.state.error.value, /公司.*不一致/);
 });
 
 test('a late company-A response cannot return money after the URL changes to company B', async t => {
-  const old = deferred(); const f = fixture(t, 'detail', { query: { subjectId: 'a' }, read: async () => old.promise });
-  await flush(); f.route.query.subjectId = 'b'; await flush(); old.resolve(batch()); await flush();
+  const old = deferred(); const f = fixture(t, 'detail', { query: { subjectId: ID_A }, read: async () => old.promise });
+  await flush(); f.route.query.subjectId = ID_B; await flush(); old.resolve(batch()); await flush();
   assert.equal(f.state.person.value, undefined); assert.equal(f.state.batch.value, undefined);
   assert.match(f.state.error.value, /公司.*不一致/); assert.deepEqual(f.events, []);
 });
@@ -393,13 +425,13 @@ for (const partialFailure of [false, true]) test(partialFailure
   ? 'partial success keeps user-selected page two through detail navigation and remount with a real router'
   : 'page two survives detail navigation, close and remount through an asynchronous real router authorization guard', { timeout: 4000 }, async t => {
   const { createRouter, createMemoryHistory, RouterView, isNavigationFailure } = require('vue-router');
-  const subjects = partialFailure ? [company(), company('b')] : [company()];
+  const subjects = partialFailure ? [company(), company(ID_B)] : [company()];
   const auth = vue.reactive({ token: 'fictional', payrollAccessSequence: 0, user: { id: 'fictional-editor', payrollAccess: { enabled: true, subjects: structuredClone(subjects) } } });
   const props = vue.reactive({ subjects, month: '2026-10', refreshKey: 0, suspended: false, mode: 'all' });
   const b = batch(); b.versions[0].netSnapshot.rows = Array.from({ length: 45 }, (_, index) => ({ ...structuredClone(b.versions[0].netSnapshot.rows[0]), employeeId: `person-${index}` })); b.versions[0].lines = [];
   const component = load('PayrollWorkspaceResults.vue', {
     '@/stores/auth.store': { useAuthStore: () => auth }, '@/api/payroll.api': { payrollApi: { batches: async id => {
-      if (partialFailure && id === 'b') throw new Error('虚构公司b读取失败');
+      if (partialFailure && id === ID_B) throw new Error('虚构公司b读取失败');
       return [b];
     } }, payrollError: async error => error.message },
     '@/components/common/MobileResultCard.vue': {}, '@/components/common/ListPagination.vue': {},
@@ -414,7 +446,7 @@ for (const partialFailure of [false, true]) test(partialFailure
   const mount = () => { app = renderer.createApp({ render: () => vue.h(RouterView) }); app.use(router); app.mount({}); };
   mount(); t.after(() => app?.unmount()); await flush();
   if (partialFailure) {
-    assert.equal(state.companies.value.find(row => row.subject.id === 'b').state, 'error');
+    assert.equal(state.companies.value.find(row => row.subject.id === ID_B).state, 'error');
     assert.equal(state.rows.value.length, 45);
     state.search.value = '虚构'; state.page.value = 2; state.persistFilters(); await flush();
     assert.equal(router.currentRoute.value.query.payrollPage, '2');

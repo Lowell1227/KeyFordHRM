@@ -4,9 +4,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
+const vue = require('vue');
+const { parse, compileScript } = require('@vue/compiler-sfc');
 const { createRouter, createMemoryHistory } = require('vue-router');
 function load(file) {
   const filename = path.resolve(__dirname, '../src/router', file), m = new Module(filename, module);
+  const originalRequire = m.require.bind(m);
+  m.require = id => id.startsWith('.') ? load(path.resolve(path.dirname(filename), `${id}.ts`)) : originalRequire(id);
   m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, filename);
   return m.exports;
 }
@@ -16,6 +20,76 @@ const actor = (more = {}) => ({ userId: 'fictional-hr', expiresAt: Date.now() + 
   access: { enabled: true, subjects: [{ id: subjectId, name: '虚构甲', capabilities: ['payroll_edit'] }, { id: secondId, name: '虚构乙', capabilities: ['attendance_edit'] }] }, ...more });
 function storage() { const entries = new Map(); return { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value), removeItem: key => entries.delete(key), entries }; }
 const original = { month: '2026-10', stage: 'prepare', payrollKeyword: '虚构员工', payrollPage: '2', payrollIssues: '1' };
+
+test('multi-company and explicitly empty selections survive a return without adding single-company page data', () => {
+  const { rememberMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
+  const session = actor(), store = storage();
+  for (const subjectIds of [`${subjectId},${secondId}`, '']) {
+    const query = { ...original, subjectIds };
+    rememberMonthlyReturn(session, { path: '/payroll/monthly', query: { ...query, employeeId: 'private-person', amount: 'private-amount' } }, store);
+    assert.deepEqual(monthlyReturnTarget(session, store), { path: '/payroll/monthly', query });
+    assert.doesNotMatch([...store.entries.values()].join(''), /private-person|private-amount/);
+  }
+});
+
+test('a real router restores the selected subset or empty range after a company-specific task', async () => {
+  const { trackMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
+  for (const subjectIds of [`${subjectId},${secondId}`, '']) {
+    const store = storage(), session = actor(), query = { ...original, subjectIds };
+    const router = createRouter({ history: createMemoryHistory(), routes: ['/payroll/monthly', '/payroll/standards'].map(path => ({ path, component: {} })) });
+    const stop = trackMonthlyReturn(router, () => session, store);
+    await router.push({ path: '/payroll/monthly', query });
+    await router.push({ path: '/payroll/standards', query: { subjectId: secondId, month: '2026-10' } });
+    assert.deepEqual(monthlyReturnTarget(session, store), { path: '/payroll/monthly', query });
+    stop();
+  }
+});
+
+test('the return button uses an explicitly empty range when stored selection is revoked or malformed', async t => {
+  const { rememberMonthlyReturn } = load('payroll-return-context.ts');
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
+  t.after(() => { if (originalStorage) Object.defineProperty(globalThis, 'sessionStorage', originalStorage); else delete globalThis.sessionStorage; });
+  for (const malformed of [false, true]) {
+    const store = storage(), session = actor();
+    rememberMonthlyReturn(session, { path: '/payroll/monthly', query: { ...original, subjectIds: `${subjectId},${secondId}` } }, store);
+    if (malformed) for (const key of store.entries.keys()) {
+      const saved = JSON.parse(store.getItem(key)); saved.query.subjectIds = [subjectId]; store.setItem(key, JSON.stringify(saved));
+    }
+    const auth = { user: { id: session.userId, payrollAccess: malformed ? session.access : { enabled: true, subjects: [session.access.subjects[1]] } }, expiresAt: session.expiresAt };
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: store });
+    const filename = path.resolve(__dirname, '../src/views/compensation/payroll/PayrollScope.vue'), m = new Module(filename, module);
+    m.paths = Module._nodeModulePaths(path.dirname(filename)); const originalRequire = m.require.bind(m);
+    m.require = id => id === '@/stores/auth.store' ? { useAuthStore: () => auth }
+      : id === 'vue-router' ? { useRouter: () => ({ push() {} }) }
+        : id === '@/router/payroll-return-context' ? load('payroll-return-context.ts')
+          : id === '@element-plus/icons-vue' ? {} : originalRequire(id);
+    const script = compileScript(parse(fs.readFileSync(filename, 'utf8')).descriptor, { id: filename }).content;
+    m._compile(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
+    const component = m.exports.default, setup = component.setup; let state;
+    component.setup = (props, context) => { state = setup(props, context); return state; }; component.render = () => null;
+    const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
+    const app = renderer.createApp({ setup: () => () => vue.h(component, { subjects: auth.user.payrollAccess.subjects, subject: secondId, month: '2026-10' }) });
+    app.mount({});
+    assert.equal(state.canReturn.value, true);
+    assert.deepEqual(state.returnTarget.value, { path: '/payroll/monthly', query: { month: '2026-10', subjectIds: '' } });
+    app.unmount();
+  }
+});
+
+test('ambiguous, duplicate, malformed or revoked multi-company return contexts fail closed', () => {
+  const { rememberMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
+  const session = actor();
+  for (const query of [{ ...original, subjectIds: `${subjectId},${subjectId}` }, { ...original, subjectIds: [subjectId] },
+    { ...original, subjectIds: `${subjectId},bad` }, { ...original, subjectIds: subjectId, subjectId },
+    { ...original, subjectIds: '33333333-3333-4333-8333-333333333333' }]) {
+    const store = storage();
+    rememberMonthlyReturn(session, { path: '/payroll/monthly', query }, store);
+    assert.equal(monthlyReturnTarget(session, store), null);
+  }
+  const store = storage(); rememberMonthlyReturn(session, { path: '/payroll/monthly', query: { ...original, subjectIds: `${subjectId},${secondId}` } }, store);
+  assert.equal(monthlyReturnTarget({ ...session, access: { enabled: true, subjects: [session.access.subjects[1]] } }, store), null);
+  assert.equal(store.entries.size, 0, 'revoked selected-company context is removed rather than silently broadened');
+});
 
 test('real router round trip restores all companies and original filters after company-specific pages', async () => {
   const { trackMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');

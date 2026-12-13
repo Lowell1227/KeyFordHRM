@@ -6,6 +6,7 @@ import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
 import { usePayrollScope } from './usePayrollScope';
 import { monthlyCapabilities } from './payroll-monthly-presentation';
 import { isWorkspaceStage, preferredWorkspaceStage, type WorkspaceCompany, type WorkspaceStage } from './payroll-workspace';
+import { companySelectionAllowed, companySelectionFromIds, companySelectionQuery, parseCompanySelection, type PayrollCompanySelection } from './payroll-company-selection';
 
 export function usePayrollWorkspace() {
   const auth = useAuthStore(), route = useRoute(), router = useRouter();
@@ -14,23 +15,32 @@ export function usePayrollWorkspace() {
   const access = computed(() => auth.user?.payrollAccess);
   const subjects = computed(() => access.value?.enabled
     ? access.value.subjects.filter(subject => monthlyCapabilities.some(capability => subject.capabilities.includes(capability))) : []);
-  const companyFilter = ref(typeof route.query.subjectId === 'string' ? route.query.subjectId : '');
+  const selection = ref<PayrollCompanySelection>(parseCompanySelection(route.query));
+  function setSelection(value: PayrollCompanySelection) {
+    if (JSON.stringify(value) !== JSON.stringify(selection.value)) selection.value = value;
+  }
+  const selectedCompanyIds = computed({
+    get: () => selection.value.kind === 'all' ? subjects.value.map(subject => subject.id) : selection.value.kind === 'selected' ? selection.value.ids : [],
+    set: (ids: string[]) => setSelection(companySelectionFromIds(ids)),
+  });
+  const allCompaniesSelected = computed(() => subjects.value.length > 0 && selectedCompanyIds.value.length === subjects.value.length
+    && subjects.value.every(subject => selectedCompanyIds.value.includes(subject.id)));
   const stage = ref<WorkspaceStage>(isWorkspaceStage(route.query.stage) ? route.query.stage : 'prepare');
   const rows = ref<WorkspaceCompany[]>([]), busy = ref(false), refreshing = ref(true), authorizing = ref(false), refreshKey = ref(0);
-  const queryError = computed(() => route.query.subjectId !== undefined && (typeof route.query.subjectId !== 'string' || !route.query.subjectId)
-    ? '发薪公司参数不明确，请重新选择公司'
+  const queryError = computed(() => selection.value.kind === 'invalid' ? selection.value.error
     : route.query.month !== undefined && (typeof route.query.month !== 'string' || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(route.query.month))
       ? '工资月份格式无效，请重新选择月份' : '');
-  const filterError = computed(() => access.value && companyFilter.value && !subjects.value.some(subject => subject.id === companyFilter.value)
-    ? '当前账号没有所选发薪公司的薪酬授权，请选择已授权公司' : '');
+  const filterError = computed(() => selection.value.kind === 'selected' && !selection.value.ids.length ? '请选择至少一家公司'
+    : access.value && !companySelectionAllowed(selection.value, subjects.value.map(subject => subject.id))
+      ? '当前账号没有所选发薪公司的薪酬授权，请选择已授权公司' : '');
   const error = computed(() => scope.error.value || queryError.value || filterError.value
     || (!access.value?.enabled && !scope.loading.value && !refreshing.value && !authorizing.value ? '当前账号没有可办理的薪酬授权，请重新核对' : ''));
-  const visibleSubjects = computed(() => error.value || authorizing.value ? [] : subjects.value.filter(subject => !companyFilter.value || subject.id === companyFilter.value));
+  const visibleSubjects = computed(() => error.value || authorizing.value ? [] : subjects.value.filter(subject => selectedCompanyIds.value.includes(subject.id)));
   const loading = computed(() => scope.loading.value || busy.value || refreshing.value || authorizing.value);
   const suspended = computed(() => scope.loading.value || refreshing.value || authorizing.value || !!error.value);
   let sequence = 0, disposed = false, syncingRoute = false, flight: Promise<void> | undefined;
   function clear() { sequence++; rows.value = []; busy.value = false; }
-  const range = [month, companyFilter, subjects, access, error, authorizing, () => auth.token, () => auth.user?.id] as const;
+  const range = [month, selectedCompanyIds, subjects, access, error, authorizing, () => auth.token, () => auth.user?.id] as const;
   watch(range, clear, { flush: 'sync' });
   watch(range, () => { if (!refreshing.value && !authorizing.value) void load(); });
   watch(() => auth.payrollAccessSequence, () => { authorizing.value = true; clear(); }, { flush: 'sync' });
@@ -39,18 +49,21 @@ export function usePayrollWorkspace() {
     if (value?.enabled) scope.error.value = '';
   }, { flush: 'sync' });
   onScopeDispose(() => { disposed = true; clear(); });
-  watch([() => route.query.subjectId, () => route.query.stage, () => route.query.month], ([company, step, period]) => {
+  watch([() => route.query.subjectId, () => route.query.subjectIds, () => route.query.stage, () => route.query.month], ([_company, _companies, step, period]) => {
     syncingRoute = true;
-    companyFilter.value = typeof company === 'string' ? company : '';
+    setSelection(parseCompanySelection(route.query));
     if (isWorkspaceStage(step)) stage.value = step;
     if (typeof period === 'string' && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) month.value = period;
     syncingRoute = false;
   }, { flush: 'sync' });
-  watch([companyFilter, month, stage], ([company, period, step]) => {
+  watch([selection, month, stage], ([company, period, step]) => {
     if (disposed || syncingRoute || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) return;
     const query: LocationQueryRaw = { ...route.query, month: period, stage: step };
-    if (company) query.subjectId = company; else delete query.subjectId;
-    if (query.month !== route.query.month || query.stage !== route.query.stage || query.subjectId !== route.query.subjectId)
+    const companyQuery = companySelectionQuery(company);
+    if (!companyQuery) return;
+    delete query.subjectId; delete query.subjectIds;
+    Object.assign(query, companyQuery);
+    if (query.month !== route.query.month || query.stage !== route.query.stage || query.subjectId !== route.query.subjectId || query.subjectIds !== route.query.subjectIds)
       void router.replace({ path: route.path, query });
   }, { flush: 'sync' });
   async function load() {
@@ -96,6 +109,6 @@ export function usePayrollWorkspace() {
   }
   function selectStage(value: WorkspaceStage) { if (isWorkspaceStage(value)) stage.value = value; }
   onMounted(refresh);
-  return { access, subjects, month, companyFilter, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
+  return { access, subjects, month, selectedCompanyIds, allCompaniesSelected, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
     visibleSubjects, error, refresh, selectStage };
 }

@@ -10,11 +10,11 @@ const root = path.resolve(__dirname, '../src');
 const file = name => path.join(root, 'views/compensation/payroll', name);
 const flush = async () => { await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); };
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
-const summary = (subjectId = 'payer-a', month = '2026-10', canReadRoster = true) => ({ subjectId, month, domain: 'formal', purpose: 'reconciliation',
+const summary = (subjectId = '11111111-1111-4111-8111-111111111111', month = '2026-10', canReadRoster = true) => ({ subjectId, month, domain: 'formal', purpose: 'reconciliation',
   roster: { included: canReadRoster ? 21 : null, unassigned: canReadRoster ? 1 : null, conflict: canReadRoster ? 1 : null, excluded: canReadRoster ? 0 : null, scopeCoverage: 'subject_only', canRead: canReadRoster },
   steps: [{ key: 'roster', label: '名单核对', status: 'blocked', count: 2, detail: 'Fictional missing assignments', handler: 'Fictional handler', to: { path: '/payroll/standards', query: { tab: 'rules' }, label: '核对工资规则' } }],
   nextAction: { path: '/payroll/standards', query: { tab: 'rules' }, label: '核对工资规则' }, blockedReasons: ['Fictional missing assignments'], canReadRoster });
-const roster = (subjectId = 'payer-a', month = '2026-10', page = 1, total = 21) => ({ subjectId, month, domain: 'formal', sourceHash: 'fictional-source', scopeCoverage: 'subject_only',
+const roster = (subjectId = '11111111-1111-4111-8111-111111111111', month = '2026-10', page = 1, total = 21) => ({ subjectId, month, domain: 'formal', sourceHash: 'fictional-source', scopeCoverage: 'subject_only',
   summary: { included: total, unassigned: 0, conflict: 0, excluded: 0 }, total, page, pageSize: 20, canConfigure: true,
   rows: [{ employeeId: `fictional-${page}`, name: `Fictional person ${page}`, employeeNo: null, status: 'included', reason: 'Fictional approved assignment', workDates: ['2026-10-01'], assignmentSource: 'company', action: null }] });
 
@@ -39,10 +39,10 @@ function loader(deps = {}, renderTemplate = false) {
 function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTemplate = false) {
   assert.ok(fs.existsSync(file(name)), `${name} must implement the monthly payroll surface`);
   const calls = [], pushes = [];
-  const route = vue.reactive({ path: '/payroll/monthly', query: { subjectId: 'payer-a', month: '2026-10' } });
+  const route = vue.reactive({ path: '/payroll/monthly', query: { subjectId: '11111111-1111-4111-8111-111111111111', month: '2026-10' } });
   const auth = vue.reactive({ token: 'fictional-session', payrollAccessSequence: 0,
     user: { id: 'fictional-editor', payrollAccess: { enabled: true,
-      subjects: ['payer-a', 'payer-b'].map(id => ({ id, name: 'Fictional payer', capabilities: ['payroll_edit'] })) } },
+      subjects: ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'].map(id => ({ id, name: 'Fictional payer', capabilities: ['payroll_edit'] })) } },
     async refreshPayload() { return { enabled: true, subjects: [...this.user.payrollAccess.subjects] }; },
     async refreshPayrollAccess() {
       this.payrollAccessSequence++;
@@ -75,6 +75,8 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     deps['@/components/common/business-list/BusinessListPage.vue'] = { default: { inheritAttrs: false, setup: (_props, { slots }) => () => slots.workspace?.() } };
     deps['@/components/common/business-list/BusinessDetailDrawer.vue'] = { default: empty };
     deps['./PayrollWorkspaceResults.vue'] = { default: empty };
+    deps['./PayrollCompanySelect.vue'] = { default: empty };
+    deps['./PayrollPreparationGuide.vue'] = { default: empty };
     deps['./PayrollScope.vue'] = { default: { render: () => null } };
     const child = loader(deps)(file('PayrollMonthlyRoster.vue')).default; child.render = () => null;
     deps['./PayrollMonthlyRoster.vue'] = { default: child };
@@ -92,7 +94,7 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     patchProp(element, key, _previous, value) { element.props[key] = value; },
     parentNode: child => child.parent, nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1] ?? null,
   });
-  const props = vue.reactive({ subjectId: 'payer-a', month: '2026-10', canRead: true });
+  const props = vue.reactive({ subjectId: '11111111-1111-4111-8111-111111111111', month: '2026-10', canRead: true });
   const app = renderer.createApp({ setup: () => () => vue.h(component, props) });
   app.component('el-button', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) });
   for (const name of ['el-tag', 'el-date-picker', 'el-select', 'el-option', 'el-icon', 'el-checkbox']) app.component(name,
@@ -109,48 +111,49 @@ test('monthly route is explicitly subject-capability gated, never system-admin g
   assert.equal(entry.meta.payrollOnly, true);
   assert.ok(Array.isArray(entry.meta.payrollCapabilities) && entry.meta.payrollCapabilities.length > 0);
   assert.equal(entry.meta.navigation.order, 0);
-  const { canAccessRoute } = loader()(path.join(root, 'router/navigation.ts'));
+  const selection = loader()(file('payroll-company-selection.ts'));
+  const { canAccessRoute } = loader({ '../views/compensation/payroll/payroll-company-selection': selection })(path.join(root, 'router/navigation.ts'));
   assert.equal(canAccessRoute(entry, { sysRole: 'system_admin', canViewAll: true, payrollAccess: { enabled: true, subjects: [] } }), false);
-  assert.equal(canAccessRoute(entry, { sysRole: 'employee', canViewAll: false, payrollAccess: { enabled: true, subjects: [{ id: 'payer-a', capabilities: ['payroll_parameter_review'] }] } }), true);
+  assert.equal(canAccessRoute(entry, { sysRole: 'employee', canViewAll: false, payrollAccess: { enabled: true, subjects: [{ id: '11111111-1111-4111-8111-111111111111', capabilities: ['payroll_parameter_review'] }] } }), true);
 });
 
 test('presentation keeps unknown counts unknown and preserves server link plus selected natural month', () => {
   assert.ok(fs.existsSync(file('payroll-monthly-presentation.ts')), 'monthly presentation helpers are missing');
   const p = loader()(file('payroll-monthly-presentation.ts'));
   assert.equal(p.monthlyCount(null), '待核实'); assert.equal(p.monthlyCount(undefined), '待核实'); assert.equal(p.monthlyCount(0), '0');
-  assert.deepEqual(p.monthlyTarget({ path: '/payroll/batches', query: { purpose: 'reconciliation', month: 'wrong', subjectId: 'wrong' }, label: 'Reconcile' }, 'payer-a', '2025-04'),
-    { path: '/payroll/batches', query: { purpose: 'reconciliation', subjectId: 'payer-a', month: '2025-04' } });
+  assert.deepEqual(p.monthlyTarget({ path: '/payroll/batches', query: { purpose: 'reconciliation', month: 'wrong', subjectId: 'wrong' }, label: 'Reconcile' }, '11111111-1111-4111-8111-111111111111', '2025-04'),
+    { path: '/payroll/batches', query: { purpose: 'reconciliation', subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04' } });
 });
 
 test('monthly initial access refresh issues only one request and follows any natural month', async t => {
   const f = fixture(t); await flush();
-  assert.deepEqual(f.calls, [['monthly', 'payer-a', '2026-10']]);
+  assert.deepEqual(f.calls, [['monthly', '11111111-1111-4111-8111-111111111111', '2026-10']]);
   f.state.month.value = '2025-04'; await flush();
   assert.equal(f.state.rows.value.length, 1);
   assert.equal(f.state.rows.value[0].summary.month, '2025-04');
   assert.equal(f.route.query.month, '2025-04');
   f.state.openTask(f.state.taskGroups.value[0].items[0]);
-  assert.deepEqual(f.pushes[0], { path: '/payroll/standards', query: { tab: 'rules', subjectId: 'payer-a', month: '2025-04' } });
+  assert.deepEqual(f.pushes[0], { path: '/payroll/standards', query: { tab: 'rules', subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04' } });
 });
 
 test('payer change clears old data synchronously and late success cannot cross scopes', async t => {
   const f = fixture(t); await flush(); const old = deferred(), next = deferred();
-  f.api.monthly = id => id === 'payer-a' ? old.promise : next.promise;
-  const pending = f.state.refresh(); await flush(); f.state.companyFilter.value = 'payer-b';
+  f.api.monthly = id => id === '11111111-1111-4111-8111-111111111111' ? old.promise : next.promise;
+  const pending = f.state.refresh(); await flush(); f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222'];
   assert.deepEqual(f.state.rows.value, []); await flush();
   old.resolve(summary()); await pending;
-  assert.equal(f.state.rows.value[0].subject.id, 'payer-b'); assert.equal(f.state.rows.value[0].summary, undefined);
-  next.resolve(summary('payer-b')); await flush(); assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b');
+  assert.equal(f.state.rows.value[0].subject.id, '22222222-2222-4222-8222-222222222222'); assert.equal(f.state.rows.value[0].summary, undefined);
+  next.resolve(summary('22222222-2222-4222-8222-222222222222')); await flush(); assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
 });
 
 test('another authorized company remains selectable while the current summary is slow', async t => {
   const f = fixture(t); await flush(); const old = deferred();
-  f.api.monthly = async (id, month) => id === 'payer-a' ? old.promise : summary(id, month);
-  const pending = f.state.refresh(); await flush(); f.state.companyFilter.value = 'payer-b'; await flush();
-  assert.equal(f.state.companyFilter.value, 'payer-b');
-  assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b');
-  old.resolve(summary('payer-a')); await pending;
-  assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b');
+  f.api.monthly = async (id, month) => id === '11111111-1111-4111-8111-111111111111' ? old.promise : summary(id, month);
+  const pending = f.state.refresh(); await flush(); f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222']; await flush();
+  assert.deepEqual(f.state.selectedCompanyIds.value, ['22222222-2222-4222-8222-222222222222']);
+  assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
+  old.resolve(summary('11111111-1111-4111-8111-111111111111')); await pending;
+  assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
 });
 
 test('failed monthly request is not a zero summary and retry recovers in place', async t => {
@@ -171,7 +174,7 @@ test('a real HTTP-style bad request remains an error, never an empty roster summ
 });
 
 test('restricted monthly response never requests roster and null counts are not normalized', async t => {
-  const f = fixture(t, 'PayrollMonthlyView.vue', { monthly: async () => summary('payer-a', '2026-10', false) }); await flush();
+  const f = fixture(t, 'PayrollMonthlyView.vue', { monthly: async () => summary('11111111-1111-4111-8111-111111111111', '2026-10', false) }); await flush();
   assert.equal(f.state.rows.value[0].summary.roster.included, null); assert.equal(f.calls.some(row => row[0] === 'roster'), false);
   assert.equal(f.state.rosterCompanies.value.length, 0);
 });
@@ -186,14 +189,14 @@ test('the rendered workspace reads a roster only after an explicit company choic
   button.props.onClick(); await flush();
   assert.equal(f.calls.filter(row => row[0] === 'roster').length, 1, 'the real template branch must mount the roster after the company action');
   f.auth.refreshPayload = async () => ({ enabled: true,
-    subjects: [{ id: 'payer-a', name: 'Fictional reviewer payer', capabilities: ['payroll_review'] }] });
+    subjects: [{ id: '11111111-1111-4111-8111-111111111111', name: 'Fictional reviewer payer', capabilities: ['payroll_review'] }] });
   for (const [canReadRoster, canRead] of [[false, true], [true, false], [false, false]]) {
-    f.api.monthly = async () => ({ ...summary('payer-a', '2026-10', canReadRoster),
+    f.api.monthly = async () => ({ ...summary('11111111-1111-4111-8111-111111111111', '2026-10', canReadRoster),
       roster: { ...summary().roster, canRead } });
     await f.state.refresh(); await flush();
     assert.deepEqual(f.state.subjects.value[0].capabilities, ['payroll_review']);
     assert.equal(f.state.rosterCompanies.value.length, 0);
-    f.state.rosterCompanyId.value = 'payer-a'; await flush();
+    f.state.rosterCompanyId.value = '11111111-1111-4111-8111-111111111111'; await flush();
     assert.equal(f.calls.filter(row => row[0] === 'roster').length, 1, 'either denied grant must prevent a hidden roster reader');
   }
 });
@@ -204,24 +207,24 @@ test('an external access refresh unmounts an expanded revoked roster and does no
   const text = node => node.text + node.children.map(text).join('');
   const button = all(f.host).find(node => node.type === 'button' && text(node).includes('查看名单'));
   assert.ok(button); button.props.onClick(); await flush();
-  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === 'payer-a').length, 1);
-  assert.equal(f.state.rosterCompany.value.subject.id, 'payer-a');
+  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === '11111111-1111-4111-8111-111111111111').length, 1);
+  assert.equal(f.state.rosterCompany.value.subject.id, '11111111-1111-4111-8111-111111111111');
   const access = deferred(); f.auth.refreshPayload = () => access.promise;
   const pending = f.auth.refreshPayrollAccess();
   assert.deepEqual(f.state.rows.value, []);
   assert.equal(f.state.rosterCompany.value, undefined, 'the selected roster must disappear before the refreshed payload arrives');
   await flush();
   assert.equal(all(f.host).some(node => node.type === 'button' && text(node).includes('查看名单')), false);
-  access.resolve({ enabled: true, subjects: [{ id: 'payer-b', name: 'Fictional remaining payer', capabilities: ['payroll_edit'] }] });
+  access.resolve({ enabled: true, subjects: [{ id: '22222222-2222-4222-8222-222222222222', name: 'Fictional remaining payer', capabilities: ['payroll_edit'] }] });
   await pending; await flush();
-  assert.deepEqual(f.state.subjects.value.map(row => row.id), ['payer-b']);
-  f.state.rosterCompanyId.value = 'payer-a'; await flush();
+  assert.deepEqual(f.state.subjects.value.map(row => row.id), ['22222222-2222-4222-8222-222222222222']);
+  f.state.rosterCompanyId.value = '11111111-1111-4111-8111-111111111111'; await flush();
   assert.equal(f.state.rosterCompany.value, undefined);
-  f.state.companyFilter.value = 'payer-b'; await flush();
-  assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b');
+  f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222']; await flush();
+  assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
   assert.equal(f.state.rosterCompanyId.value, '');
-  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === 'payer-a').length, 1);
-  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === 'payer-b').length, 0, 'remaining companies also require an explicit roster action');
+  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === '11111111-1111-4111-8111-111111111111').length, 1);
+  assert.equal(f.calls.filter(row => row[0] === 'roster' && row[1].subjectId === '22222222-2222-4222-8222-222222222222').length, 0, 'remaining companies also require an explicit roster action');
 });
 
 test('workspace task counts use people, documents or items without turning attendance person-days into people', () => {
@@ -232,7 +235,7 @@ test('workspace task counts use people, documents or items without turning atten
     { key: 'calculation', count: 7, unit: '项' }, { key: 'reconciliation', count: null, unit: '' },
   ];
   const { workspaceItems } = loader()(file('payroll-workspace.ts'));
-  const data = [{ subject: { id: 'payer-a', name: 'Fictional payer', capabilities: ['payroll_edit'] }, state: 'ready',
+  const data = [{ subject: { id: '11111111-1111-4111-8111-111111111111', name: 'Fictional payer', capabilities: ['payroll_edit'] }, state: 'ready',
     summary: { ...summary(), steps: steps.map(row => ({ ...row, label: row.key, status: 'pending', handler: null, to: null,
       detail: row.key === 'attendance' ? '待补覆盖10个人日，待核问题1项' : 'Fictional status' })) } }];
   const items = ['prepare', 'calculate', 'check', 'approve'].flatMap(stage => workspaceItems(data, stage, false));
@@ -277,21 +280,21 @@ test('roster failure retains filter and page, hides stale rows and allows retry'
 });
 
 test('a late error cannot clear a new payer result or its loading state', async t => {
-  const f = fixture(t); await flush(); const old = deferred(); f.api.monthly = id => id === 'payer-a' ? old.promise : Promise.resolve(summary(id));
-  const pending = f.state.refresh(); await flush(); f.state.companyFilter.value = 'payer-b'; await flush();
+  const f = fixture(t); await flush(); const old = deferred(); f.api.monthly = id => id === '11111111-1111-4111-8111-111111111111' ? old.promise : Promise.resolve(summary(id));
+  const pending = f.state.refresh(); await flush(); f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222']; await flush();
   old.reject(new Error('Fictional stale error')); await pending;
-  assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b'); assert.equal(f.state.failures.value.length, 0); assert.equal(f.state.loading.value, false);
+  assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222'); assert.equal(f.state.failures.value.length, 0); assert.equal(f.state.loading.value, false);
 });
 
 test('refresh is single-flight and a revoked explicit company requires a new authorized selection', async t => {
   const f = fixture(t); await flush(); const access = deferred();
   f.auth.refreshPayload = () => access.promise;
   const a = f.state.refresh(), b = f.state.refresh(); assert.equal(a, b); assert.deepEqual(f.state.rows.value, []);
-  access.resolve({ enabled: true, subjects: [{ id: 'payer-b', name: 'Fictional other payer', capabilities: ['payroll_edit'] }] });
-  await a; await flush(); assert.equal(f.state.companyFilter.value, 'payer-a'); assert.deepEqual(f.state.rows.value, []);
+  access.resolve({ enabled: true, subjects: [{ id: '22222222-2222-4222-8222-222222222222', name: 'Fictional other payer', capabilities: ['payroll_edit'] }] });
+  await a; await flush(); assert.deepEqual(f.state.selectedCompanyIds.value, ['11111111-1111-4111-8111-111111111111']); assert.deepEqual(f.state.rows.value, []);
   assert.match(f.state.error.value, /授权/);
-  f.state.companyFilter.value = 'payer-b'; await flush(); assert.equal(f.state.rows.value[0].summary.subjectId, 'payer-b');
-  assert.equal(f.calls.filter(row => row[0] === 'monthly' && row[1] === 'payer-b').length, 1);
+  f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222']; await flush(); assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
+  assert.equal(f.calls.filter(row => row[0] === 'monthly' && row[1] === '22222222-2222-4222-8222-222222222222').length, 1);
 });
 
 test('a refresh click during an ongoing summary read cannot start a duplicate read', async t => {
@@ -311,9 +314,9 @@ test('roster moves to the last valid server page once if the result set shrinks'
 });
 
 test('a cross-scope server response is rejected instead of displayed', async t => {
-  const f = fixture(t); await flush(); f.api.monthly = async () => summary('payer-b'); await f.state.refresh();
+  const f = fixture(t); await flush(); f.api.monthly = async () => summary('22222222-2222-4222-8222-222222222222'); await f.state.refresh();
   assert.equal(f.state.rows.value[0].summary, undefined); assert.match(f.state.rows.value[0].error, /不一致/);
-  f.api.monthly = async () => summary('payer-a', '2026-11'); await f.state.refresh();
+  f.api.monthly = async () => summary('11111111-1111-4111-8111-111111111111', '2026-11'); await f.state.refresh();
   assert.equal(f.state.rows.value[0].summary, undefined); assert.match(f.state.rows.value[0].error, /不一致/);
 });
 
@@ -321,8 +324,8 @@ test('monthly API carries only agreed query fields with local error handling', a
   const filename = path.join(root, 'api/payroll-monthly.api.ts'); assert.ok(fs.existsSync(filename), 'monthly read API is missing');
   const calls = [];
   const { payrollMonthlyApi } = loader({ './http': { default: { get: (...args) => { calls.push(args); return Promise.resolve({}); } } } })(filename);
-  await payrollMonthlyApi.monthly('payer-a', '2025-04');
-  await payrollMonthlyApi.roster({ subjectId: 'payer-a', month: '2025-04', page: 2, pageSize: 20, status: 'excluded' });
-  assert.deepEqual(calls[0], ['/payroll/monthly', { params: { subjectId: 'payer-a', month: '2025-04' }, skipErrorMessage: true }]);
-  assert.deepEqual(calls[1], ['/payroll/monthly/roster', { params: { subjectId: 'payer-a', month: '2025-04', page: 2, pageSize: 20, status: 'excluded' }, skipErrorMessage: true }]);
+  await payrollMonthlyApi.monthly('11111111-1111-4111-8111-111111111111', '2025-04');
+  await payrollMonthlyApi.roster({ subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04', page: 2, pageSize: 20, status: 'excluded' });
+  assert.deepEqual(calls[0], ['/payroll/monthly', { params: { subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04' }, skipErrorMessage: true }]);
+  assert.deepEqual(calls[1], ['/payroll/monthly/roster', { params: { subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04', page: 2, pageSize: 20, status: 'excluded' }, skipErrorMessage: true }]);
 });

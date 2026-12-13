@@ -6,6 +6,8 @@ import { payrollApi, payrollError } from '@/api/payroll.api';
 import type { PayrollBatch } from '@/types/payroll.types';
 import PayrollCalculationEvidence from './PayrollCalculationEvidence.vue';
 import { itemLabels } from './payroll-state';
+import { companySelectionAllowed, parseCompanySelection } from './payroll-company-selection';
+import { monthlyCapabilities } from './payroll-monthly-presentation';
 import { canReadWorkspaceResults, workspaceBatchTarget, workspaceDeductionTarget, workspaceMoney, workspaceMoneyFields, workspaceResultRows, type PayrollWorkspaceResultRow } from './payroll-workspace-results';
 
 const emit = defineEmits<{ context: [value: { subjectId: string; month: string }] }>();
@@ -25,7 +27,7 @@ const deductionTarget = computed(() => {
   return !loading.value && person.value && subject ? workspaceDeductionTarget(person.value, subject) : null;
 });
 function clear() { sequence++; person.value = undefined; batch.value = undefined; error.value = ''; loading.value = false; }
-const scope = [() => route.params.batchId, () => route.params.employeeId, () => route.query.month, () => route.query.subjectId,
+const scope = [() => route.params.batchId, () => route.params.employeeId, () => route.query.month, () => route.query.subjectId, () => route.query.subjectIds,
   () => auth.token, () => auth.user?.id, () => auth.user?.payrollAccess, () => JSON.stringify(auth.user?.payrollAccess)] as const;
 watch(scope, clear, { flush: 'sync' });
 watch(() => auth.payrollAccessSequence, clear, { flush: 'sync' });
@@ -35,11 +37,12 @@ async function load() {
   person.value = undefined; batch.value = undefined; error.value = '';
   if (disposed) return;
   if (!auth.token || !auth.user?.id || !subjects.value.length) { error.value = '当前账号没有工资金额查看权限'; return; }
-  const id = route.params.batchId, employeeId = route.params.employeeId, month = route.query.month, selectedSubject = route.query.subjectId;
+  const id = route.params.batchId, employeeId = route.params.employeeId, month = route.query.month, selection = parseCompanySelection(route.query);
   if (typeof id !== 'string' || typeof employeeId !== 'string' || !id || !employeeId) { error.value = '人员明细地址不完整，请返回工资总表'; return; }
   if (month !== undefined && (typeof month !== 'string' || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(month))) { error.value = '工资月份无效，请返回工资总表'; return; }
-  if (selectedSubject !== undefined && (typeof selectedSubject !== 'string' || !selectedSubject)) { error.value = '发薪公司范围无效，请返回工资总表'; return; }
-  if (selectedSubject !== undefined && !subjects.value.some(subject => subject.id === selectedSubject)) { error.value = '当前账号没有所选公司工资金额查看权限'; return; }
+  if (selection.kind === 'invalid' || selection.kind === 'selected' && !selection.ids.length) { error.value = '发薪公司范围无效，请返回工资总表'; return; }
+  const authorizedIds = access.value?.enabled ? access.value.subjects.filter(subject => monthlyCapabilities.some(capability => subject.capabilities.includes(capability))).map(subject => subject.id) : [];
+  if (!companySelectionAllowed(selection, authorizedIds) || selection.kind === 'selected' && !selection.ids.some(id => subjects.value.some(subject => subject.id === id))) { error.value = '当前账号没有所选公司工资金额查看权限'; return; }
   const current = () => !disposed && request === sequence;
   loading.value = true;
   try {
@@ -48,7 +51,7 @@ async function load() {
     if (value.id !== id) throw new Error('返回的工资记录与明细地址不一致，请重新打开');
     const subject = subjects.value.find(row => row.id === value.subjectId);
     if (!subject) throw new Error('当前账号没有该公司工资金额查看权限');
-    if (selectedSubject !== undefined && value.subjectId !== selectedSubject) throw new Error('发薪公司与当前工作区不一致，请返回对应公司核对');
+    if (selection.kind === 'selected' && !selection.ids.includes(value.subjectId)) throw new Error('发薪公司与当前工作区不一致，请返回对应公司核对');
     if (month !== undefined && value.month !== month) throw new Error('工资月份与当前工作区不一致，请返回对应月份核对');
     const selected = workspaceResultRows(subject, [value]).find(row => row.employeeId === employeeId);
     if (!selected) throw new Error('当前可见核算版本没有该员工，请返回工资总表重新选择');

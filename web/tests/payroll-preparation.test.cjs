@@ -1,0 +1,160 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+const root = path.resolve(__dirname, '../src/views/compensation/payroll');
+function load() {
+  const file = path.join(root, 'payroll-preparation.ts');
+  assert.ok(fs.existsSync(file), 'preparation guidance must be implemented');
+  const m = new Module(file, module); m.paths = Module._nodeModulePaths(root);
+  m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
+  return m.exports;
+}
+const step = (key, status = 'blocked', extra = {}) => ({ key, label: key, status, detail: '虚构资料尚需核对', count: 2, handler: '虚构经办人', to: { path: key === 'attendance' ? '/payroll/attendance' : key === 'parameters' ? '/payroll/parameter-reviews' : '/payroll/standards', query: {}, label: '打开原办理入口' }, ...extra });
+const company = (id, steps = []) => ({ subject: { id, name: `虚构公司${id}`, capabilities: ['payroll_edit'] }, state: 'ready', summary: { subjectId: id, month: '2026-10', steps } });
+
+test('guidance has four ordered preparation topics and treats supervisor review separately', () => {
+  const { preparationTopics } = load();
+  assert.deepEqual(preparationTopics.map(topic => topic.key), ['roster', 'standards', 'deductions', 'attendance']);
+  assert.match(preparationTopics[0].where, /工资规则/);
+  assert.match(preparationTopics[0].flow.join(' '), /保存.*提交主管审核.*审核发布/);
+  assert.match(preparationTopics[1].where, /工资标准/);
+  assert.match(preparationTopics[2].done, /税后.*核算/);
+});
+
+test('primary action follows preparation order across all companies, with original links intact', () => {
+  const { preparationPrimary } = load();
+  const original = step('roster', 'pending', { to: { path: '/payroll/standards', query: { releaseId: 'fictional' }, label: '核对发薪范围' } });
+  const primary = preparationPrimary([company('a', [step('standards')]), company('b', [original])]);
+  assert.equal(primary.subjectId, 'b'); assert.equal(primary.key, 'roster'); assert.equal(primary.to, original.to);
+  assert.deepEqual(primary.to.query, { releaseId: 'fictional' });
+});
+
+test('waiting, completed, missing links, and unknown stages never become a primary action', () => {
+  const { preparationPrimary } = load();
+  assert.equal(preparationPrimary([company('a', [step('roster', 'waiting'), step('standards', 'complete'), step('deductions', 'blocked', { to: null }), step('calculation', 'pending')])]), undefined);
+});
+
+test('failed, loading, and mismatched summaries cannot reuse stale handlers or actions', () => {
+  const { preparationCompanyState } = load();
+  const stale = company('a', [step('roster')]);
+  for (const state of ['error', 'loading']) {
+    const row = preparationCompanyState({ ...stale, state, error: '本次读取失败' }, 'roster');
+    assert.equal(row.item, null); assert.equal(row.handler, ''); assert.doesNotMatch(row.detail, /虚构资料/);
+  }
+  const row = preparationCompanyState({ ...stale, summary: { ...stale.summary, subjectId: 'old-company' } }, 'roster');
+  assert.equal(row.item, null); assert.equal(row.status, 'unavailable');
+});
+
+test('narrow authorization shows contact guidance without inventing links or completed work', () => {
+  const { preparationCompanyState } = load();
+  const row = preparationCompanyState(company('a', [step('attendance')]), 'standards');
+  assert.equal(row.status, 'restricted'); assert.equal(row.item, null); assert.match(row.detail, /授权|权限/);
+  const noAction = preparationCompanyState(company('a', [step('roster', 'pending', { to: null })]), 'roster');
+  assert.equal(noAction.item.to, null); assert.match(noAction.contact, /已授权/);
+});
+
+test('no pending supervisor requests does not mean all preparation or draft submission is complete', () => {
+  const { preparationCompanyState, preparationTopics } = load();
+  const row = preparationCompanyState(company('a', [step('parameters', 'complete', { count: 0, handler: null, detail: '没有资料待审' })]), 'parameters');
+  assert.equal(row.statusLabel, '当前无待审'); assert.equal(row.handler, '');
+  assert.equal(preparationTopics.some(topic => topic.key === 'parameters'), false);
+});
+
+test('deductions awaiting net calculation remain blocked with no fictitious missing-person zero', () => {
+  const { preparationCompanyState } = load();
+  const row = preparationCompanyState(company('a', [step('deductions', 'blocked', { count: 0, handler: null, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' })]), 'deductions');
+  assert.equal(row.status, 'blocked'); assert.equal(row.countText, ''); assert.match(row.detail, /税后/);
+});
+
+test('action revalidation rejects stale query, failed company, suspended state, and removal of source link', () => {
+  const { preparationPrimary, currentPreparationTask } = load();
+  const companies = [company('a', [step('roster')])], task = preparationPrimary(companies);
+  assert.equal(currentPreparationTask(companies, task, false)?.subjectId, 'a');
+  assert.equal(currentPreparationTask(companies, task, true), undefined);
+  assert.equal(currentPreparationTask([{ ...companies[0], state: 'error' }], task, false), undefined);
+  assert.equal(currentPreparationTask([company('a', [step('roster', 'pending', { to: null })])], task, false), undefined);
+  assert.equal(currentPreparationTask([company('a', [step('roster', 'pending', { to: { ...task.to, query: { releaseId: 'other' } } })])], task, false), undefined);
+});
+
+test('topic overview counts completed, pending, waiting and unknown companies separately', () => {
+  const { preparationOverview } = load();
+  const rows = [company('a', [step('roster', 'complete')]), company('b', [step('roster', 'waiting')]), company('c', [step('roster')]), { ...company('d'), state: 'error' }];
+  const overview = preparationOverview(rows, 'roster');
+  assert.equal(overview.complete, 1); assert.equal(overview.waiting, 1); assert.equal(overview.todo, 1); assert.equal(overview.unknown, 1);
+  assert.notEqual(overview.label, '已完成');
+});
+
+test('invalid link origin, unknown status and duplicate source steps never create actions', () => {
+  const { preparationCompanyState, preparationPrimary } = load();
+  assert.equal(preparationCompanyState(company('a', [step('roster', 'pending', { to: { path: 'https://outside.invalid', query: {}, label: '不可信' } })]), 'roster').item.to, null);
+  assert.equal(preparationCompanyState(company('a', [step('roster', 'new-status')]), 'roster').item, null);
+  assert.equal(preparationPrimary([company('a', [step('roster'), step('roster')])]), undefined);
+});
+
+const vue = require('vue');
+const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc');
+const flush = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); };
+function mountGuide(t, companies) {
+  const filename = path.join(root, 'PayrollPreparationGuide.vue'), descriptor = parse(fs.readFileSync(filename, 'utf8')).descriptor;
+  const script = compileScript(descriptor, { id: 'payroll-preparation-guide' });
+  const template = compileTemplate({ source: descriptor.template.content, filename, id: 'payroll-preparation-guide', compilerOptions: { bindingMetadata: script.bindings } });
+  assert.deepEqual(template.errors, []);
+  const m = new Module(filename, module); m.paths = Module._nodeModulePaths(root);
+  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : original(id);
+  m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
+  const component = m.exports.default; component.render = m.exports.render;
+  const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
+  const remove = child => { if (child.parent) { const siblings = child.parent.children; siblings.splice(siblings.indexOf(child), 1); child.parent = null; } };
+  const renderer = vue.createRenderer({
+    createElement: type => node(type), createText: text => node('#text', text), createComment: () => node('#comment'),
+    insert(child, parent, anchor) { remove(child); const index = anchor ? parent.children.indexOf(anchor) : -1; parent.children.splice(index < 0 ? parent.children.length : index, 0, child); child.parent = parent; }, remove,
+    setText(element, text) { element.text = text; }, setElementText(element, text) { element.text = text; for (const child of [...element.children]) remove(child); },
+    patchProp(element, key, _old, value) { element.props[key] = value; }, parentNode: child => child.parent, nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1] ?? null,
+  });
+  const props = vue.reactive({ companies, suspended: false, includeComplete: false }), events = [];
+  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(['open', item]), onShowCalculation: () => events.push(['calculation']) }) });
+  app.component('el-button', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) });
+  app.component('el-tag', { setup: (_props, { slots }) => () => vue.h('span', slots.default?.()) });
+  const host = node('root'); app.mount(host); t.after(() => app.unmount());
+  return { props, host, events };
+}
+const walk = node => [node, ...node.children.flatMap(walk)];
+const textOf = node => node.text + node.children.map(textOf).join('');
+const button = (host, text) => walk(host).find(node => node.type === 'button' && textOf(node).includes(text));
+
+test('the compact guide opens the first actionable step and leaves the other three folded', async t => {
+  const f = mountGuide(t, [company('a', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')])]); await flush();
+  assert.deepEqual(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).map(node => node.props.id), ['preparation-body-standards']);
+  assert.match(textOf(f.host), /接着核对第2步/);
+  assert.equal(walk(f.host).filter(node => node.props['data-testid']?.startsWith('preparation-step-')).length, 4);
+});
+
+test('source task events are rechecked after link removal and suspension', async t => {
+  const f = mountGuide(t, [company('a', [step('roster')])]); await flush();
+  const original = button(f.host, '打开原办理入口'); original.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][1].key, 'roster');
+  f.props.companies = [company('a', [step('roster', 'pending', { to: null })])]; await flush();
+  original.props.onClick(); assert.equal(f.events.length, 1);
+  f.props.companies = [company('a', [step('roster')])]; await flush(); f.props.suspended = true; await flush();
+  original.props.onClick(); assert.equal(f.events.length, 1); assert.doesNotMatch(textOf(f.host), /虚构经办人/);
+});
+
+test('calculation can be viewed while deductions still await net validation, only with a real calculation entry', async t => {
+  const f = mountGuide(t, [company('a', [step('deductions', 'blocked', { count: 0, detail: '仍须完成税后核算' }), step('calculation', 'pending', { to: { path: '/payroll/batches', query: {}, label: '建立核算批次' } })])]); await flush();
+  assert.ok(button(f.host, '查看工资总表')); button(f.host, '查看工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
+  f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '查看工资总表'), undefined);
+});
+
+test('supervisor wait names remain accurate and completed review does not claim materials are ready', async t => {
+  const f = mountGuide(t, [company('a', [step('parameters', 'waiting', { handler: '虚构直属主管', detail: '2份资料等待主管审核' })]), company('b', [step('parameters', 'complete', { count: 0, handler: null })])]); await flush();
+  assert.match(textOf(f.host), /等待：虚构直属主管/); assert.match(textOf(f.host), /当前无待审/);
+  assert.match(textOf(f.host), /不代表草稿已提交或其他资料已齐全/);
+});
+
+test('an empty scope and a read failure cannot display previous actionable company data', async t => {
+  const f = mountGuide(t, []); await flush(); assert.match(textOf(f.host), /请先选择已获授权/); assert.equal(button(f.host, '打开原办理入口'), undefined);
+  f.props.companies = [{ ...company('a', [step('roster')]), state: 'error', error: '本次连接失败' }]; await flush();
+  assert.match(textOf(f.host), /本次连接失败/); assert.doesNotMatch(textOf(f.host), /虚构经办人/); assert.equal(button(f.host, '打开原办理入口'), undefined);
+});

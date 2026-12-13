@@ -6,14 +6,16 @@ import BusinessListPage from '@/components/common/business-list/BusinessListPage
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
 import PayrollWorkspaceResults from './PayrollWorkspaceResults.vue';
+import PayrollCompanySelect from './PayrollCompanySelect.vue';
+import PayrollPreparationGuide from './PayrollPreparationGuide.vue';
+import { preparationPrimary } from './payroll-preparation';
 import { usePayrollWorkspace } from './usePayrollWorkspace';
 import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus, workspaceTaskGroups } from './payroll-workspace';
 import { monthlyStatusLabels } from './payroll-monthly-presentation';
 
 const route = useRoute(), router = useRouter();
-const { subjects, month, companyFilter, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
+const { subjects, month, selectedCompanyIds, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
 const includeComplete = ref(false), rosterCompanyId = ref(''), resultsVisited = ref(false);
-const companySelection = computed({ get: () => companyFilter.value || '__all__', set: (value: string) => { companyFilter.value = value === '__all__' ? '' : value; } });
 const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail');
 const period = computed(() => month.value.slice(0, 4) + '年' + Number(month.value.slice(5)) + '月');
 const companies = computed(() => rows.value.filter(row => row.state === 'ready'));
@@ -26,17 +28,14 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const taskGroups = computed(() => workspaceTaskGroups(rows.value, stage.value, includeComplete.value));
-const preparePrimary = computed(() => {
-  if (stage.value !== 'prepare') return undefined;
-  const pending = workspaceItems(rows.value, 'prepare', false).filter(item => item.to && ['pending', 'blocked'].includes(item.status));
-  return pending.find(item => item.key === 'roster') ?? pending[0];
-});
+const preparePrimary = computed(() => stage.value === 'prepare' ? preparationPrimary(rows.value) : undefined);
+const prepareActionLabel = computed(() => preparePrimary.value?.key === 'roster' ? '设置工资规则与核对名单' : preparePrimary.value?.to?.label);
 const calculationEntries = computed(() => workspaceItems(rows.value, 'calculate', true).filter(item => item.to));
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
 const rosterCompany = computed(() => rosterCompanies.value.find(row => row.subject.id === rosterCompanyId.value));
 const resultsMode = computed(() => stage.value === 'check' ? 'issues' : stage.value === 'approve' ? 'review' : stage.value === 'finish' ? 'results' : 'all');
 const guidance = computed(() => ({
-  prepare: '先核对本月人员和资料。点开待办处理，已核对的内容可以随时回看。',
+  prepare: '按下方顺序办理，每一步集中处理所选公司的同类事项。先发布工资规则和发薪名单，再维护个人资料。',
   calculate: '在同一张表核对本月人员和金额。点击一人查看计算依据，需要计算或重算时进入对应的工资计算记录。',
   check: historical.value ? '逐人核对财务已核定的历史实付和扣缴，解释差异后办理独立首月签收。' : '先看待核对人员和来源变化，再查看计算依据。核算、批准与实际付款分别记录。',
   approve: '查看各公司的提交与审批进度，按当前授权进入原流程办理。',
@@ -46,12 +45,19 @@ const nextStage = computed(() => stages.value[stages.value.findIndex(item => ite
 const taskHeading = computed(() => stage.value === 'prepare' ? '本月资料待办' : stage.value === 'check' ? '对账与签收' : stage.value === 'approve' ? '审批办理' : '结果办理');
 let openedFromList = false;
 watch(stage, value => { if (value !== 'prepare') resultsVisited.value = true; }, { immediate: true });
-watch([month, companyFilter, subjects], () => { rosterCompanyId.value = ''; }, { flush: 'sync' });
+watch([month, selectedCompanyIds, subjects], () => { rosterCompanyId.value = ''; }, { flush: 'sync' });
 
 function openTask(item: ReturnType<typeof workspaceItems>[number]) {
-  if (suspended.value || !rows.value.some(row => row.subject.id === item.subjectId && row.summary?.steps.some(step => step.key === item.key && step.to?.path === item.to?.path))) return;
-  const target = workspaceLink(item, item.subjectId, month.value);
-  if (target) void router.push(target);
+  if (suspended.value) return;
+  const company = rows.value.find(row => row.state === 'ready' && row.subject.id === item.subjectId && row.summary?.subjectId === item.subjectId && row.summary.month === month.value);
+  const step = company?.summary?.steps.find(step => step.key === item.key && step.to?.path === item.to?.path);
+  if (!step?.to) return;
+  const target = workspaceLink(step, item.subjectId, month.value);
+  if (target) {
+    const query: Record<string, string> = { ...target.query };
+    if (step.key === 'roster' && target.path === '/payroll/standards') query.tab = 'rules';
+    void router.push({ ...target, query });
+  }
 }
 function openPerson(value: { batchId: string; employeeId: string }) {
   if (suspended.value || detailOpen.value) return;
@@ -76,7 +82,7 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
         <header class="workspace-header">
           <div class="workspace-filters">
             <label class="workspace-field"><span>工资月份</span><el-date-picker v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" :disabled="refreshing || authorizing || detailOpen" aria-label="工资月份" /></label>
-            <label class="workspace-field"><span>发薪公司</span><el-select v-model="companySelection" aria-label="发薪公司" :disabled="refreshing || authorizing || detailOpen"><el-option label="全部授权公司" value="__all__" /><el-option v-for="company in subjects" :key="company.id" :label="company.name" :value="company.id" /></el-select></label>
+            <div class="workspace-field"><span>发薪公司</span><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || detailOpen" /></div>
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="detailOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
           </div>
           <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : visibleSubjects.length + '家发薪公司 · 同月统一核对' }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
@@ -92,7 +98,7 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
         <div v-if="failures.length" class="workspace-feedback is-error" role="alert"><span v-for="company in failures" :key="company.subject.id">{{ company.subject.name }}：{{ company.error }}</span><el-button :disabled="refreshing" @click="refresh">重试读取</el-button></div>
 
         <section class="workspace-content" :aria-label="activeStage.label">
-          <header class="workspace-section-heading"><div><h2>{{ activeStage.label }}</h2><p>{{ guidance }}</p></div><div class="workspace-stage-actions"><template v-if="preparePrimary?.to"><el-button type="primary" :icon="ArrowRight" :disabled="suspended || detailOpen" @click="openTask(preparePrimary)">{{ preparePrimary.to.label }}</el-button><small>{{ preparePrimary.companyName }}</small><el-button v-if="nextStage" link type="primary" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">查看工资总表</el-button></template><el-button v-else-if="nextStage && !loading" type="primary" :icon="ArrowRight" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">{{ stage === 'prepare' ? '查看工资总表' : nextStage.label }}</el-button></div></header>
+          <header class="workspace-section-heading"><div><h2>{{ activeStage.label }}</h2><p>{{ guidance }}</p></div><div class="workspace-stage-actions"><template v-if="preparePrimary?.to"><el-button type="primary" :icon="ArrowRight" :disabled="suspended || detailOpen" @click="openTask(preparePrimary)">{{ prepareActionLabel }}</el-button><small>{{ preparePrimary.companyName }}</small><el-button v-if="nextStage" link type="primary" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">查看工资总表</el-button></template><el-button v-else-if="nextStage && !loading" type="primary" :icon="ArrowRight" :disabled="!!error || detailOpen" @click="selectStage(nextStage.key)">{{ stage === 'prepare' ? '查看工资总表' : nextStage.label }}</el-button></div></header>
 
           <section v-if="stage === 'calculate' && calculationEntries.length" class="workspace-calculation-actions" aria-label="各公司核算办理">
             <details :open="calculationEntries.some(item => item.status !== 'complete')"><summary>各公司工资计算记录 · {{ calculationEntries.length }}家</summary><div class="workspace-calculation-links"><div v-for="item in calculationEntries" :key="item.id"><span>{{ item.companyName }}</span><el-button :disabled="suspended || detailOpen" @click="openTask(item)">{{ item.to!.label.startsWith('建立') ? '开始核算' : '打开工资计算记录' }}</el-button></div></div></details>
@@ -100,7 +106,11 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
 
           <PayrollWorkspaceResults v-if="resultsVisited" v-show="stage !== 'prepare'" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="resultsMode" @open="openPerson" />
 
-          <section v-if="stage !== 'calculate'" class="workspace-task-section" data-testid="workspace-tasks" :aria-label="taskHeading">
+          <section v-if="stage === 'prepare' && !error" class="workspace-task-section" data-testid="workspace-tasks" aria-label="本月资料准备">
+            <header class="workspace-task-heading"><h3>按顺序准备资料</h3><el-checkbox v-model="includeComplete">显示已完成的事项</el-checkbox></header>
+            <PayrollPreparationGuide :companies="rows" :suspended="suspended || detailOpen" :include-complete="includeComplete" @open-task="openTask" @show-calculation="selectStage('calculate')" />
+          </section>
+          <section v-else-if="stage !== 'calculate' && stage !== 'prepare'" class="workspace-task-section" data-testid="workspace-tasks" :aria-label="taskHeading">
             <header class="workspace-task-heading"><h3>{{ taskHeading }}</h3><el-checkbox v-model="includeComplete">显示已完成的事项</el-checkbox></header>
             <p v-if="loading && !rows.length" class="workspace-empty" role="status">正在核对本月资料与办理状态…</p>
             <template v-else-if="!error">
@@ -115,7 +125,7 @@ function stepTone(status: string) { return status === 'complete' ? 'success' : s
                   </article>
                 </section>
               </div>
-              <p v-else class="workspace-empty">{{ failures.length ? '部分公司状态未读到，请先重试核实。' : stage === 'prepare' && activeStage.status.type === 'success' ? '本月可见资料已核对完成，可以打开工资总表；勾选“显示已完成的事项”可回看准备记录。' : '当前授权范围内没有本阶段待办，可回看已完成事项或工资总表。' }}</p>
+              <p v-else class="workspace-empty">{{ failures.length ? '部分公司状态未读到，请先重试核实。' : '当前授权范围内没有本阶段待办，可回看已完成事项或工资总表。' }}</p>
             </template>
           </section>
 

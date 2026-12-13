@@ -26,7 +26,7 @@ test('工资总表默认四家公司并清楚显示五个办理阶段', async ({
   await expect(workspace).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByTestId('monthly-purpose')).toHaveCount(1);
   await expect(page.getByTestId('monthly-purpose')).toHaveText('隔离验证');
-  await expect(workspace.locator('label').filter({ has: page.getByRole('combobox', { name: '发薪公司' }) })).toContainText('全部授权公司');
+  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
   const stages = page.getByRole('navigation', { name: '工资办理步骤' });
   for (const name of ['准备资料', '工资总表', '核对结果', '工资审批', '归档与发放'])
     await expect(stages.getByRole('button', { name: new RegExp(name) })).toBeVisible();
@@ -78,11 +78,13 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   const tasks = page.getByTestId('workspace-tasks');
   await expect(tasks).toBeVisible();
   const primary = page.locator('.workspace-section-heading .el-button--primary:not(.is-link)');
-  await expect(primary).toHaveText('核对发薪范围');
+  await expect(primary).toHaveText('设置工资规则与核对名单');
   await expect(primary).toBeInViewport({ ratio: 1 });
   await expect(tasks).not.toContainText('待处理 0人');
   await expect(tasks).not.toContainText('待处理 0项');
-  await expect(tasks.getByText('需先补齐', { exact: true }).first()).toBeVisible();
+  const standards = page.getByTestId('preparation-step-standards');
+  await standards.getByRole('button', { expanded: false }).click();
+  await expect(standards.getByText('需先补齐', { exact: true }).first()).toBeVisible();
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
@@ -111,10 +113,12 @@ test('公司筛选保持同一月份，单家公司读取失败不伪装完成',
   await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
   const rows = page.locator('[data-testid="workspace-payroll-row"]:visible');
   await expect(rows).toHaveCount(8);
-  await page.getByTestId('payroll-workspace').locator('label').filter({ has: page.getByRole('combobox', { name: '发薪公司' }) }).locator('.el-select__wrapper').click();
+  await page.getByTestId('payroll-company-select').locator('.el-select__wrapper').click();
+  await page.getByTestId('payroll-company-select-all').click();
   await page.getByRole('option', { name: '虚构·发薪公司乙', exact: true }).click();
+  await page.keyboard.press('Escape');
   await expect(rows).toHaveCount(2);
-  const selected = new URL(page.url()).searchParams.get('subjectId')!;
+  const selected = new URL(page.url()).searchParams.get('subjectIds')!;
   expect(selected).toBeTruthy();
   await page.route('**/api/v1/payroll/monthly?**', async route => {
     if (new URL(route.request().url()).searchParams.get('subjectId') === selected) await route.abort('failed');
@@ -178,9 +182,9 @@ test('审批人只看到已授权的菜单，不出现工资资料或付款入�
 test('同类待办集中四家公司，跨资料考勤办理后恢复全部公司和原筛选', async ({ page }, testInfo) => {
   await login(page);
   await page.goto('/payroll/monthly?month=2026-11&stage=prepare&payrollKeyword=demo&payrollPage=2&payrollIssues=1');
-  const roster = page.getByTestId('workspace-task-group-roster');
-  await expect(roster.locator('article')).toHaveCount(4);
-  const company = roster.locator('article').filter({ hasText: '虚构·发薪公司乙' });
+  const roster = page.getByTestId('preparation-step-roster');
+  await expect(roster.locator('.company-task')).toHaveCount(4);
+  const company = roster.locator('.company-task').filter({ hasText: '虚构·发薪公司乙' });
   await company.getByRole('button').click();
   await expect(page).toHaveURL(/\/payroll\/standards\?/);
   const selectedCompany = new URL(page.url()).searchParams.get('subjectId');
@@ -189,7 +193,7 @@ test('同类待办集中四家公司，跨资料考勤办理后恢复全部公�
   expect(new URL(page.url()).searchParams.get('subjectId')).toBe(selectedCompany);
   await page.getByRole('button', { name: '返回月度工资', exact: true }).click();
   await expect(page).toHaveURL(/\/payroll\/monthly\?/);
-  await expect(roster.locator('article')).toHaveCount(4);
+  await expect(roster.locator('.company-task')).toHaveCount(4);
   const query = new URL(page.url()).searchParams;
   expect(query.get('month')).toBe('2026-11'); expect(query.get('subjectId')).toBeNull();
   expect(query.get('stage')).toBe('prepare'); expect(query.get('payrollKeyword')).toBe('demo');

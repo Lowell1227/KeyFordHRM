@@ -6,6 +6,8 @@ const Module = require('node:module');
 const ts = require('typescript');
 function load(file) {
   const filename = path.resolve(__dirname, '../src/router', file), m = new Module(filename, module);
+  const originalRequire = m.require.bind(m);
+  m.require = id => id.startsWith('.') ? load(path.resolve(path.dirname(filename), `${id}.ts`)) : originalRequire(id);
   m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, filename);
   return m.exports;
 }
@@ -13,6 +15,17 @@ const { routes } = load('routes.ts');
 const { canAccessRoute, buildNavigation, navigationTarget } = load('navigation.ts');
 const actor = (capabilities = [], sysRole = 'employee', enabled = true) => ({ sysRole, canViewAll: true, payrollAccess: { enabled, subjects: [{ id: 'a', name: '虚构主体', capabilities }] } });
 const payroll = () => routes.filter(r => r.path.startsWith('/payroll/'));
+
+test('monthly navigation keeps multi-company selections while single-company pages never receive the multi-company parameter', () => {
+  const ids = '11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222';
+  for (const subjectIds of [ids, '']) {
+    const current = { path: '/payroll/monthly', query: { subjectIds, month: '2026-10' } };
+    assert.deepEqual(navigationTarget('/payroll/monthly', current), { path: '/payroll/monthly', query: { subjectIds, month: '2026-10' } });
+    assert.deepEqual(navigationTarget('/payroll/attendance', current), { path: '/payroll/attendance', query: { month: '2026-10' } });
+  }
+  const invalid = navigationTarget('/payroll/monthly', { path: '/payroll/monthly', query: { subjectIds: ['bad'], month: '2026-10' } });
+  assert.equal(invalid.query.subjectIds, '', 'invalid multi-company context cannot become an implicit all-company selection');
+});
 test('all payroll entries exist, with both guard metadata fields', () => {
   assert.deepEqual(payroll().map(route => route.path), [
     '/payroll/monthly', '/payroll/attendance', '/payroll/standards', '/payroll/deductions', '/payroll/parameter-reviews',

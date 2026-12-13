@@ -3,6 +3,7 @@ import type { SysRole } from '@/types/enums';
 import type { BusinessCapabilities, HrCapability } from '@/types/api.types';
 import type { PayrollAccess } from '@/types/payroll.types';
 import type { PayrollReturnTarget } from './payroll-return-context';
+import { companySelectionQuery, parseCompanySelection } from '../views/compensation/payroll/payroll-company-selection';
 import type {
   NavigationGroup,
   NavigationItem,
@@ -26,7 +27,8 @@ export function navigationTarget(path: string, current: { path: string; query: R
   if (path === '/payroll/my-access' || !path.startsWith('/payroll/') || !current.path.startsWith('/payroll/')) return path;
   if (path === '/payroll/monthly' && monthlyReturn?.path === '/payroll/monthly') return monthlyReturn;
   const query: Record<string, string> = {};
-  if (typeof current.query.subjectId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(current.query.subjectId)) query.subjectId = current.query.subjectId;
+  if (path === '/payroll/monthly') Object.assign(query, companySelectionQuery(parseCompanySelection(current.query)) ?? { subjectIds: '' });
+  else if (typeof current.query.subjectId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(current.query.subjectId)) query.subjectId = current.query.subjectId;
   if (typeof current.query.month === 'string' && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(current.query.month)) query.month = current.query.month;
   return { path, query };
 }

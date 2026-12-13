@@ -1,5 +1,6 @@
 import type { Router } from 'vue-router';
 import type { PayrollAccess } from '@/types/payroll.types';
+import { companySelectionAllowed, companySelectionQuery, parseCompanySelection } from '../views/compensation/payroll/payroll-company-selection';
 
 export interface PayrollReturnSession { userId: string | null; expiresAt: number | null; access?: PayrollAccess }
 export interface PayrollReturnTarget { path: '/payroll/monthly'; query: Record<string, string> }
@@ -17,9 +18,10 @@ export function canReturnToMonthly(session: PayrollReturnSession) { return hasSe
 function monthlyPath(path: string) { return path === '/payroll/monthly' || /^\/payroll\/monthly\/batches\/[^/]+\/people\/[^/]+$/.test(path); }
 function normalize(query: Record<string, unknown>): Record<string, string> | null {
   if (typeof query.month !== 'string' || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(query.month)) return null;
-  const result: Record<string, string> = { month: query.month };
+  const companies = companySelectionQuery(parseCompanySelection(query));
+  if (!companies) return null;
+  const result: Record<string, string> = { month: query.month, ...companies };
   const validators: Record<string, (value: string) => boolean> = {
-    subjectId: value => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value),
     stage: value => stages.includes(value), payrollKeyword: value => value.length <= 100,
     payrollPage: value => /^[1-9]\d{0,5}$/.test(value), payrollIssues: value => value === '1',
   };
@@ -35,7 +37,7 @@ export function rememberMonthlyReturn(session: PayrollReturnSession, route: Retu
   if (!hasSession(session)) { clearMonthlyReturn(storage); return; }
   if (!monthlyPath(route.path) || !allowedSubjects(session).length) return;
   const query = normalize(route.query);
-  if (!query || query.subjectId && !allowedSubjects(session).some(subject => subject.id === query.subjectId)) { clearMonthlyReturn(storage); return; }
+  if (!query || !companySelectionAllowed(parseCompanySelection(query), allowedSubjects(session).map(subject => subject.id))) { clearMonthlyReturn(storage); return; }
   try { storage?.setItem(storageKey, JSON.stringify({ userId: session.userId, expiresAt: session.expiresAt, query })); } catch { /* The monthly entry remains available without remembering filters. */ }
 }
 export function monthlyReturnTarget(session: PayrollReturnSession, storage = browserStorage()): PayrollReturnTarget | null {
@@ -49,7 +51,7 @@ export function monthlyReturnTarget(session: PayrollReturnSession, storage = bro
     if (value.userId !== session.userId || value.expiresAt !== session.expiresAt) { clearMonthlyReturn(storage); return null; }
     if (!value.query || typeof value.query !== 'object' || Array.isArray(value.query)) return null;
     const query = normalize(value.query as Record<string, unknown>), subjects = allowedSubjects(session);
-    if (!query || !subjects.length || query.subjectId && !subjects.some(subject => subject.id === query.subjectId)) return null;
+    if (!query || !subjects.length || !companySelectionAllowed(parseCompanySelection(query), subjects.map(subject => subject.id))) { clearMonthlyReturn(storage); return null; }
     return { path: '/payroll/monthly', query };
   } catch { return null; }
 }

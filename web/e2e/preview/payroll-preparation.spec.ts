@@ -1,0 +1,90 @@
+import { test, expect, type Page } from '@playwright/test';
+
+async function login(page: Page) {
+  const identity = (await (await page.request.get('/api/v1/__payroll-gaps/identity')).json()).data;
+  expect(identity.task).toBe('payroll-readiness-gaps-20261211');
+  expect(identity.database).toBe('hrm_payroll_gaps_20261211');
+  const response = await page.request.post('/api/v1/auth/test-login', { data: { employeeNo: 'HR001' } });
+  expect(response.ok()).toBe(true);
+  const session = (await response.json()).data;
+  await page.addInitScript(({ token, expiresIn }) => {
+    localStorage.setItem('token', token); localStorage.setItem('expiresAt', String(Date.now() + expiresIn * 1000));
+    localStorage.setItem('passwordChangeRequired', 'false');
+  }, session);
+  const access = await page.request.get('/api/v1/payroll/access', { headers: { authorization: `Bearer ${session.token}` } });
+  expect(access.ok()).toBe(true);
+  const companies = (await access.json()).data.subjects as Array<{ id: string; name: string }>;
+  expect(companies).toHaveLength(4);
+  return companies;
+}
+
+async function settled(page: Page) {
+  await expect(page.getByTestId('payroll-workspace')).toHaveAttribute('aria-busy', 'false');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+}
+
+test('公司支持全选、任选两家和清空，空选不扩大范围', async ({ page }, info) => {
+  const companies = await login(page);
+  await page.goto('/payroll/monthly?month=2026-10&stage=calculate'); await settled(page);
+  const select = page.getByTestId('payroll-company-select');
+  await expect(select).toBeVisible(); await expect(select).toContainText('全选');
+  await select.locator('.el-select__wrapper').click();
+  const all = page.getByTestId('payroll-company-select-all');
+  await expect(all.getByRole('checkbox')).toBeChecked(); await all.click();
+  await expect(page.getByText('请选择至少一家公司', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(0);
+  await page.getByRole('option', { name: companies[0]!.name, exact: true }).click();
+  await page.getByRole('option', { name: companies[1]!.name, exact: true }).click();
+  await page.keyboard.press('Escape'); await settled(page);
+  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+  await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(4);
+  const selected = new URL(page.url()).searchParams.get('subjectIds')!.split(',');
+  expect(new Set(selected)).toEqual(new Set(companies.slice(0, 2).map(c => c.id)));
+  await page.screenshot({ path: info.outputPath('two-company-selection.png'), fullPage: false, animations: 'disabled' });
+  await page.reload(); await settled(page);
+  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+  await select.locator('.el-select__wrapper').click(); await all.click();
+  await page.keyboard.press('Escape'); await settled(page);
+  await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
+});
+
+test('准备资料给出第一步和规则入口，返回保留两家公司', async ({ page }, info) => {
+  const companies = await login(page), ids = companies.slice(0, 2).map(c => c.id).join(',');
+  await page.goto(`/payroll/monthly?month=2026-11&stage=prepare&subjectIds=${ids}`); await settled(page);
+  const guide = page.getByTestId('payroll-preparation-guide');
+  await expect(guide).toBeVisible();
+  await expect(guide.getByText(/保存草稿.*提交主管审核/).first()).toBeVisible();
+  for (const key of ['roster', 'standards', 'deductions', 'attendance']) await expect(guide.getByTestId(`preparation-step-${key}`)).toBeVisible();
+  await expect(guide).not.toContainText('待处理 0人');
+  await page.screenshot({ path: info.outputPath('preparation-guide.png'), fullPage: true, animations: 'disabled' });
+  const action = page.locator('.workspace-section-heading').getByRole('button', { name: '设置工资规则与核对名单', exact: true });
+  await expect(action).toBeVisible(); await expect(action).toBeInViewport({ ratio: 1 }); await action.click();
+  await expect(page).toHaveURL(/\/payroll\/standards\?/);
+  expect(new URL(page.url()).searchParams.get('tab')).toBe('rules');
+  await expect(page.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await page.getByRole('button', { name: '返回月度工资', exact: true }).click(); await settled(page);
+  expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids.split(',')));
+  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+});
+
+test('含未授权公司的多选链接停止读取，用户重新选择后才能继续', async ({ page }) => {
+  const companies = await login(page), requests: string[] = [];
+  page.on('request', req => { if (/\/api\/v1\/payroll\/monthly\?/.test(req.url())) requests.push(req.url()); });
+  await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${companies[0]!.id},ffffffff-ffff-4fff-8fff-ffffffffffff`);
+  await expect(page.getByRole('alert')).toContainText(/授权|所选/);
+  await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(0);
+  expect(requests).toHaveLength(0);
+});
+
+test('多选总表查看个人明细，刷新和返回保留公司范围', async ({ page }) => {
+  const companies = await login(page), ids = companies.slice(0, 2).map(c => c.id).join(',');
+  await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids}`); await settled(page);
+  const rows = page.locator('[data-testid="workspace-payroll-row"]:visible');
+  await expect(rows).toHaveCount(4);
+  await page.getByTestId('payroll-workspace-results').getByRole('button', { name: '查看明细', exact: true }).first().click();
+  await expect(page.getByTestId('workspace-employee-detail')).toBeVisible();
+  await page.reload(); await expect(page.getByTestId('workspace-employee-detail')).toBeVisible();
+  await page.getByRole('button', { name: '关闭此对话框', exact: true }).click(); await settled(page);
+  expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids.split(',')));
+  await expect(rows).toHaveCount(4);
+});
