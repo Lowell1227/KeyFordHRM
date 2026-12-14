@@ -59,7 +59,7 @@ test('规则预览可核对发薪范围，必填时机清楚且日历按星期�
   await expect(drawer.getByRole('combobox', { name: '单独纳入的员工', exact: true })).toBeEnabled();
   await expect(drawer.getByTestId('payroll-rule-prefill')).toContainText('已带入 2026-10 已审核规则');
   await expect(drawer.getByTestId('payroll-draft-requirements')).toContainText('保存草稿必填');
-  await expect(drawer.getByRole('navigation', { name: '工资规则填写分区' })).toBeVisible();
+  await expect(drawer.getByRole('group', { name: '工资规则填写分区' })).toBeVisible();
   const calendar = drawer.getByTestId('payroll-work-calendar');
   await drawer.getByRole('button', { name: '工作日日历', exact: true }).click();
   await expect(calendar.getByLabel('日历来源编号', { exact: true })).toBeVisible();
@@ -96,6 +96,7 @@ test('规则草稿按归属月带入生效日，日期完全错月时不能保�
   await expect(page.getByTestId('business-list-page')).toHaveAttribute('aria-busy', 'false');
   await page.getByRole('button', { name: '新增规则', exact: true }).first().click();
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
+  await drawer.getByRole('button', { name: '适用日期', exact: true }).click();
   const effectiveFrom = drawer.getByLabel('生效日期', { exact: true });
   await expect(effectiveFrom).toHaveValue('2026-11-01');
   await expect(drawer.getByLabel('结束日期', { exact: true })).toHaveValue('');

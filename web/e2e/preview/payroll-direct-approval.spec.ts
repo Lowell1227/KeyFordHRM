@@ -23,10 +23,12 @@ test('新规则只要求独立最终审批人，旧规则历史仍保留', async
   await page.goto(`/payroll/standards?subjectId=${data.subjectId}&month=${data.month}&tab=rules`);
   await page.getByRole('button', { name: '新增规则', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
-  await expect(dialog.getByText('直接审批', { exact: true })).toBeVisible();
+  const approvalSection = dialog.getByRole('button', { name: '工资审批', exact: true });
+  await approvalSection.click();
+  await expect(dialog.getByText('工资批次由指定人员直接终审。多人按选择顺序办理。', { exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: '最终审批人', exact: true })).toBeVisible();
   await expect(dialog.getByRole('combobox', { name: /复核/ })).toHaveCount(0);
-  await dialog.getByRole('heading', { name: '工资审批', exact: true }).scrollIntoViewIfNeeded();
+  await approvalSection.scrollIntoViewIfNeeded();
   await noOverflow(page);
   await page.screenshot({ path: info.outputPath('direct-rule.png'), fullPage: false, animations: 'disabled' });
 });

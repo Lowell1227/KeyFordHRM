@@ -132,6 +132,7 @@ test('candidate dates isolate conflicts; selected conflicts remain removable and
     await screenshot(page, info.project.name, 'candidate-options');
     await healthy.click(); await expect(field).toContainText(fixture.employeeName);
     await drawer.getByRole('heading', { name: '发薪人员', exact: true }).click();
+    await drawer.getByRole('button', { name: '适用日期', exact: true }).click();
     async function changeRuleDate(label: string, date: string, expectedFrom: string, expectedTo?: string) {
       const pending = page.waitForResponse(response => {
         const url = new URL(response.url());
@@ -146,6 +147,7 @@ test('candidate dates isolate conflicts; selected conflicts remain removable and
     await changeRuleDate('生效日期', '2026-10-02', '2026-10-02');
     const earlyRows = await changeRuleDate('结束日期', '2026-10-10', '2026-10-02', '2026-10-10');
     expect(!!earlyRows.find((row: any) => row.id === fixture.conflictId && !row.unavailableReason)).toBe(true);
+    await drawer.getByRole('button', { name: '人员范围', exact: true }).click();
     await field.locator('.el-select__wrapper').click(); await field.locator('input.el-select__input').fill(fixture.prefix);
     await expect(conflict).not.toHaveAttribute('aria-disabled', 'true');
     await screenshot(page, info.project.name, 'candidate-early-rule-window');
@@ -154,8 +156,10 @@ test('candidate dates isolate conflicts; selected conflicts remain removable and
     const healthyTag = field.locator('.el-tag').filter({ hasText: fixture.employeeName });
     await expect(conflictTag).toBeVisible(); await expect(healthyTag).toBeVisible();
     await drawer.getByRole('heading', { name: '发薪人员', exact: true }).click();
+    await drawer.getByRole('button', { name: '适用日期', exact: true }).click();
     const wholeMonthRows = await changeRuleDate('结束日期', '2026-10-31', '2026-10-02', '2026-10-31');
     expect(wholeMonthRows.find((row: any) => row.id === fixture.conflictId)?.unavailableReason).toBeTruthy();
+    await drawer.getByRole('button', { name: '人员范围', exact: true }).click();
     await field.locator('.el-select__wrapper').click(); await field.locator('input.el-select__input').fill(fixture.prefix);
     await expect(conflictTag).toBeVisible(); await expect(healthyTag).toBeVisible();
     await expect(conflict).not.toHaveAttribute('aria-disabled', 'true');

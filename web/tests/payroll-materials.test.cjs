@@ -266,6 +266,22 @@ test('redo passes optimistic replacement only for own editable drafts and failed
   assert.equal(writes[1].redo, null, 'ordinary copying must never archive the copied source');
 });
 
+test('a saved rule with missing review prerequisites opens the corresponding panel without approving or saving', async t => {
+  const seed = rule({ status: 'draft' });
+  const incomplete = { ...seed, config: { ...seed.config, rounding: null, cutoverMonth: null } };
+  const { vm, writes } = await view(t, { rules: [incomplete] });
+  assert.equal(vm.ruleReviewSection(incomplete), 'calendar');
+  assert.equal(vm.ruleReviewSection({ ...incomplete, config: { ...incomplete.config, rounding: 'item_half_up' } }), 'approval');
+  vm.completeRuleDraft({ ...incomplete, createdById: 'other' });
+  assert.equal(vm.open.value, false);
+  vm.completeRuleDraft(incomplete);
+  await flush();
+  assert.equal(vm.open.value, true);
+  assert.equal(vm.activeRuleSection.value, 'calendar');
+  assert.equal(vm.redoSource.value.id, incomplete.id);
+  assert.equal(writes.length, 0);
+});
+
 test('a precise own draft deep link opens redo, while another author or tab cannot open it', async t => {
   const saved = rule({ status: 'draft' });
   const own = await view(t, { rules: [saved], query: { draftId: saved.id, tab: 'rules' } });

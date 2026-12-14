@@ -32,6 +32,7 @@ test('HR monthly manual wages, direct-manager return/resubmit, independent payro
   await page.getByRole('tab', { name: '工资规则', exact: true }).click();
   await page.getByRole('button', { name: '复制草稿', exact: true }).first().click();
   const form = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
+  await form.getByRole('button', { name: '个人绩效', exact: true }).click();
   const manual = form.getByTestId('payroll-manual-performance');
   const amount = manual.getByTestId(`payroll-manual-amount-${data.employeeId}`);
   await expect(manual).toContainText('参数样例（虚构）'); await expect(amount).toHaveValue('0.00');

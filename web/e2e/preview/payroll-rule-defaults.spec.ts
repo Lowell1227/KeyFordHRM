@@ -44,12 +44,14 @@ async function openRuleDraft(page: Page, month: string) {
 
 test('本期缺少发薪范围时可以整批按本公司档案纳入，例外单独展开', async ({ page }, info) => {
   const { company, matchingCompany, writes, drawer } = await openRuleDraft(page, '2026-12');
+  await drawer.getByRole('button', { name: '适用日期', exact: true }).click();
   const validity = drawer.getByTestId('payroll-rule-validity');
   await expect(validity).toContainText('公司算薪规则');
   await expect(validity).toContainText('结束日期留空会持续适用，直到新版生效');
   await expect(validity).toContainText('没有有效规则的日期会提示缺规则');
   await expect(drawer.getByLabel('生效日期', { exact: true })).toHaveValue('2026-12-01');
   await expect(drawer.getByLabel('结束日期', { exact: true })).toHaveValue('');
+  await drawer.getByRole('button', { name: '人员范围', exact: true }).click();
 
   const scope = drawer.getByTestId('payroll-employee-scope-summary');
   const options = drawer.getByRole('button', { name: '档案范围与人员例外', exact: true });
@@ -104,6 +106,7 @@ test('日历工作日初稿可手调，来源与依据仍需对照实际安排�
 test('已审核基本规则可以沿用，生效日期完全错月时不保存', async ({ page }) => {
   const { writes, drawer } = await openRuleDraft(page, '2026-11');
   await expect(drawer.getByTestId('payroll-rule-prefill')).toContainText('已带入 2026-10 已审核规则');
+  await drawer.getByRole('button', { name: '适用日期', exact: true }).click();
   const start = drawer.getByLabel('生效日期', { exact: true });
   await expect(start).toHaveValue('2026-11-01');
   await expect(drawer.getByLabel('结束日期', { exact: true })).toHaveValue('');
@@ -112,4 +115,38 @@ test('已审核基本规则可以沿用，生效日期完全错月时不保存',
   await drawer.getByRole('button', { name: '保存草稿', exact: true }).click();
   await expect(drawer.getByText('生效日期晚于 2026-11 月末，请切换工资归属月或调整日期', { exact: true })).toBeVisible();
   expect(writes).toEqual([]);
+});
+
+test('常规项目按需展开，保存草稿自动定位首个待补项目', async ({ page }, info) => {
+  const { writes, drawer } = await openRuleDraft(page, '2026-12');
+  const section = (name: string) => drawer.getByRole('button', { name, exact: true });
+  const scope = section('人员范围');
+  const calendar = section('工作日日历');
+  const pricing = section('假勤与加班');
+  const performance = section('个人绩效');
+  const save = drawer.getByRole('button', { name: '保存草稿', exact: true });
+  await expect(scope).toHaveAttribute('aria-expanded', 'true');
+  for (const panel of [section('适用日期'), calendar, section('工资审批'), pricing, performance]) {
+    await expect(panel).toHaveAttribute('aria-expanded', 'false');
+  }
+  await expect(drawer.getByRole('button', { name: '添加绩效归属月' })).toBeHidden();
+  await drawer.getByRole('button', { name: '按本公司档案纳入', exact: true }).click();
+  await pricing.click();
+  await expect(drawer.getByLabel('正常工资小时单价', { exact: true })).toBeVisible();
+  await save.click();
+  await expect(scope).toHaveAttribute('aria-expanded', 'true');
+  await expect(pricing).toHaveAttribute('aria-expanded', 'false');
+  await expect(drawer.getByRole('alert').filter({ hasText: '请核对人员范围、工作日日历' })).toBeVisible();
+
+  await drawer.getByRole('button', { name: '确认按本公司档案发薪', exact: true }).click();
+  await save.click();
+  await expect(calendar).toHaveAttribute('aria-expanded', 'true');
+  await expect(drawer.getByRole('combobox', { name: '舍入规则', exact: true })).toBeVisible();
+  await expect(drawer.getByText('请填写日历来源编号、确认依据并选择应出勤日期', { exact: true })).toBeVisible();
+  await expect(drawer.getByText('请核对工作日日历。', { exact: true })).toBeVisible();
+  await section('工资审批').click();
+  await expect(drawer.getByLabel('正式启用月份', { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: info.outputPath('rule-sections.png'), animations: 'disabled' });
 });

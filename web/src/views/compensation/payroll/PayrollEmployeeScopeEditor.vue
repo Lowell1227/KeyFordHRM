@@ -64,19 +64,17 @@ function update(change: Partial<NonNullable<PayrollRuleConfig['employeeScope']>>
     <h3>发薪人员</h3>
     <p v-if="payerName" class="scope-context">发薪公司 <strong>{{ payerName }}</strong> · 工资归属月 {{ month }}</p>
     <div class="scope-summary" data-testid="payroll-employee-scope-summary">
-      <p v-if="usesArchiveCompanies"><strong>员工档案归属</strong> {{ companyNames.join('、') }}</p>
-      <p v-else-if="hasScope"><strong>按指定人员纳入</strong></p>
-      <p v-else><strong>待设置发薪范围</strong></p>
-      <p v-if="usesArchiveCompanies" class="scope-help">按本月有效任职从员工档案自动纳入，入职、离职和调动随档案更新。</p>
-      <p v-else-if="hasScope" class="scope-help">当前范围按单独指定且在本月有效任职的员工生成。</p>
-      <p v-else class="scope-help">设置员工档案归属公司，即可按本月有效任职自动纳入。</p>
-      <p v-if="companyScopeSuggested" class="scope-help">已建议纳入本公司档案人员。请核实本公司实际为这些员工发薪。</p>
       <p v-if="loading" class="scope-help" role="status">正在读取本月任职档案…</p>
       <p v-else-if="hasScope && canShowEstimates" role="status">
         <strong>本月预计纳入 {{ included.length }} 人</strong>
         <span v-if="usesArchiveCompanies"> · 按档案自动纳入 {{ archiveCount }} 人</span>
         <span v-if="separateCount"> · 单独纳入 {{ separateCount }} 人</span>
       </p>
+      <p v-else-if="!hasScope && !loadError"><strong>待设置发薪范围</strong></p>
+      <p v-if="usesArchiveCompanies" class="scope-help"><strong>员工档案归属</strong> {{ companyNames.join('、') }}</p>
+      <p v-else-if="hasScope" class="scope-help">按指定人员的当月有效任职纳入。</p>
+      <p v-if="companyScopeSuggested" class="scope-help">请确认这些人员由本公司发薪。</p>
+      <p v-else-if="!hasScope && !loading && !loadError" class="scope-help">按员工档案纳入当月有效任职人员。</p>
     </div>
     <el-alert v-if="loadError" :title="loadError" type="error" :closable="false"><el-button link type="primary" @click="emit('retry')">重新读取</el-button></el-alert>
     <el-alert v-else-if="canShowEstimates && inScopeConflicts.length"
@@ -89,7 +87,7 @@ function update(change: Partial<NonNullable<PayrollRuleConfig['employeeScope']>>
       </el-button>
     </div>
     <div v-show="editing" id="payroll-employee-scope-options" class="scope-options">
-      <p class="scope-help">顶部的发薪公司是工资发放主体。这里选择员工档案上的公司，由该主体为其人员发薪。只有存在跨公司发薪安排时，才需纳入其他公司的员工。</p>
+      <p class="scope-help">员工档案归属公司用于确定自动纳入范围。有跨公司发薪安排时，可选择其他公司。</p>
       <el-form-item label="员工档案归属公司" :error="errors.affiliationCompanyIds">
         <el-select :model-value="companyIds" multiple filterable collapse-tags collapse-tags-tooltip fit-input-width
           aria-label="员工档案归属公司" :loading="companyLoading" :disabled="!!companyError" placeholder="选择自动纳入员工的档案归属公司" @update:model-value="affiliationCompanyIds => update({ affiliationCompanyIds })">
@@ -115,7 +113,7 @@ function update(change: Partial<NonNullable<PayrollRuleConfig['employeeScope']>>
       </el-form-item>
     </div>
     <el-form-item label="发薪范围依据" :error="errors.evidenceRef" required>
-      <el-input :model-value="evidence" type="textarea" :rows="2" maxlength="200" placeholder="填写确认发薪范围的依据" @update:model-value="evidenceRef => update({ evidenceRef })" />
+      <el-input :model-value="evidence" type="textarea" :rows="2" maxlength="200" placeholder="如已确认的发薪名单或公司安排" @update:model-value="evidenceRef => update({ evidenceRef })" />
     </el-form-item>
   </section>
 </template>

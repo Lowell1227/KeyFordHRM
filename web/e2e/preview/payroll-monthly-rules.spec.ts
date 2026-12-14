@@ -42,6 +42,7 @@ test('monthly calendar, independent salary, return/resubmit and in-review source
   await page.getByRole('tab', { name: '工资规则', exact: true }).click();
   await page.getByRole('button', { name: '复制草稿', exact: true }).first().click();
   const drawer = page.getByRole('dialog', { name: '工资规则草稿' });
+  await drawer.getByRole('button', { name: '工作日日历', exact: true }).click();
   const calendar = drawer.getByTestId('payroll-work-calendar');
   await expect(calendar.getByRole('checkbox')).toHaveCount(30);
   await expect(calendar).toContainText('整月应出勤：20 天');
