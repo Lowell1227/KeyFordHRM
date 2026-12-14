@@ -5,13 +5,19 @@ import { ArrowLeft, Refresh } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth.store';
 import { canReturnToMonthly, monthlyReturnTarget } from '@/router/payroll-return-context';
 import type { PayrollSubject } from '@/types/payroll.types';
-defineProps<{ subjects: PayrollSubject[]; disabled?: boolean; hideMonth?: boolean }>();
+const props = defineProps<{ subjects: PayrollSubject[]; disabled?: boolean; hideMonth?: boolean; returnToCurrentCompany?: boolean }>();
 const subject = defineModel<string>('subject', { required: true });
 const month = defineModel<string>('month', { required: true });
 const auth = useAuthStore(), router = useRouter();
 const returnSession = computed(() => ({ userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: auth.user?.payrollAccess }));
-const returnTarget = computed(() => monthlyReturnTarget(returnSession.value) ?? {
-  path: '/payroll/monthly', query: { subjectIds: '', ...(/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(month.value) ? { month: month.value } : {}) },
+const returnTarget = computed(() => {
+  const saved = monthlyReturnTarget(returnSession.value);
+  if (saved) return saved;
+  const period = /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(month.value) ? month.value : '';
+  if (props.returnToCurrentCompany && period && props.subjects.some(item => item.id === subject.value)) {
+    return { path: '/payroll/monthly', query: { subjectId: subject.value, month: period, stage: 'prepare' } };
+  }
+  return { path: '/payroll/monthly', query: { subjectIds: '', ...(period ? { month: period } : {}) } };
 });
 const canReturn = computed(() => canReturnToMonthly(returnSession.value));
 defineEmits<{ refresh: [] }>();

@@ -70,6 +70,7 @@ async function standards(t, options = {}) {
       standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (_, month) => options.employees?.(month) ?? [],
       operators: async () => [{ id: 'p', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [], employeeScopeCandidates: async () => people,
       createRule: async value => { writes.push(JSON.parse(JSON.stringify(value))); return { id: 'draft', version: 1, ...value }; },
+      submitParameter: async () => ({ id: 'release' }),
     }, payrollError: async error => error.message },
   }).default;
   const effect = vue.effectScope(); t.after(() => effect.stop());
@@ -141,10 +142,11 @@ test('candidate conflicts, removed selections and pending reload cannot validate
   assert.equal(vm.manualPeopleState('2037-01').loading, true, 'old successful candidates cannot validate a changed effective interval');
 });
 
-test('monthly next actions preserve the chosen payer and month, and a saved old draft clears on scope change', async t => {
+test('submission opens the exact review with the chosen company and month, and a saved old draft clears on scope change', async t => {
   const { vm, scope, navigations } = await standards(t);
-  vm.nextPage('/payroll/attendance');
-  assert.deepEqual(navigations[0], { path: '/payroll/attendance', query: { subjectId: 'subject', month: '2037-01' } });
+  vm.open.value = false;
+  await vm.submit('rule', { id: 'draft', version: 1 });
+  assert.deepEqual(navigations[0], { path: '/payroll/parameter-reviews', query: { subjectId: 'subject', month: '2037-01', releaseId: 'release' } });
   vm.savedDraft.value = { kind: 'rule', row: { id: 'old-draft' } };
   scope.month.value = '2037-02'; await flush();
   assert.equal(vm.savedDraft.value, undefined);
@@ -329,6 +331,7 @@ test('standards separate published rows from my in-month drafts and keep every r
   vm.open.value = false; await vm.load();
   assert.deepEqual(vm.rows.value.map(row => row.id), ['current']);
   vm.versionRange.value = 'mine'; assert.deepEqual(vm.rows.value.map(row => row.id), ['draft', 'returned']);
+  vm.versionRange.value = 'waiting'; assert.deepEqual(vm.rows.value.map(row => row.id), ['waiting']);
   assert.equal(vm.waiting.value, 1);
   assert.equal(vm.canSubmitDraft(vm.standards.value.find(row => row.id === 'other-owner')), false);
   vm.versionRange.value = 'all'; assert.equal(vm.rows.value.length, 7);
