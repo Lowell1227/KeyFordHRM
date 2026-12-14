@@ -24,7 +24,9 @@ import { newPerformanceMapping, manualPerformanceErrors, performanceMappingsPayl
 import { usePayrollScope } from './usePayrollScope';
 import { isDecimal, parameterAppliesInMonth } from './payroll-state';
 import { preparationCompanyState } from './payroll-preparation';
+import { monthlyRosterTarget } from './payroll-monthly-presentation';
 import { materialRecordUsage, ownPendingMaterialRelease, ruleMonthEvidence } from './payroll-materials-state';
+import { prefillRuleDraft, previousPayrollMonth, ruleDraftDateCoverage, shouldReadPreviousRule, verifiedMonthlyRule } from './payroll-rule-draft';
 
 const { subjects, subjectId, month, has, error, loading, refreshAccess } = usePayrollScope(['payroll_edit'], { persistQuery: true });
 const route = useRoute();
@@ -42,6 +44,10 @@ const formError = ref('');
 const fields = reactive<Record<string, string>>({});
 const standard = ref<PayrollStandardInput>(emptyStandard());
 const rule = ref<PayrollRuleInput>(emptyRule());
+const newRuleDraft = ref(false);
+const prefill = ref<Omit<ReturnType<typeof prefillRuleDraft>, 'rule'>>();
+const previousRule = ref<{ row: PayrollRule; month: string }>();
+const dateCoverage = computed(() => ruleDraftDateCoverage(draftMonth.value, rule.value.effectiveFrom, rule.value.effectiveTo));
 const directApproval = computed(() => rule.value.config.approvalMode === 'approval_only');
 function useDirectApproval() { rule.value.config.approvalMode = 'approval_only'; rule.value.config.reviewers = []; }
 const history = ref<PayrollStandard | PayrollRule>();
@@ -93,18 +99,18 @@ const emptyText = computed(() => versionRange.value === 'mine' && !mine.value.le
       : versionRange.value === 'published' ? '本月暂无已发布资料' : '暂无资料记录');
 const ruleEvidence = computed(() => ruleMonthEvidence(rules.value.filter(row => row.subjectId === subjectId.value), month.value, currentUsage.value));
 const monthTask = computed(() => {
-  if (tab.value === 'rules') return { ...ruleEvidence.value, showRules: false };
+  if (tab.value === 'rules') return { ...ruleEvidence.value, needsRoster: false };
   const subject = subjects.value.find(row => row.id === subjectId.value), summary = monthSummary.value;
   if (!subject || !summary || summary.subjectId !== subjectId.value || summary.month !== month.value) return null;
   const company = { subject, state: 'ready' as const, summary };
   const roster = preparationCompanyState(company, 'roster');
   if (tab.value === 'standards' && summary.roster.included === 0 && roster.decision === 'you') {
-    return { title: '先核对发薪名单', detail: '名单和工资规则审核通过后，再录入个人工资标准。', ready: false, showRules: true };
+    return { title: '先核对发薪名单', detail: '打开本月名单核对归属。范围审核通过后，再录入个人工资标准。', ready: false, needsRoster: true };
   }
   const item = preparationCompanyState(company, 'standards');
   const ready = item.decision === 'complete';
   const title = ready ? '本月工资标准与绩效已齐' : '本月工资标准与绩效待核对';
-  return { title, detail: item.detail, ready, showRules: false };
+  return { title, detail: item.detail, ready, needsRoster: false };
 });
 function showQueue(view: 'mine' | 'waiting') {
   employeeFilter.value = '';
@@ -156,6 +162,7 @@ async function load() {
   const request = ++sequence;
   const subject = subjectId.value, period = month.value;
   monthSummary.value = undefined;
+  previousRule.value = undefined;
   usage.value = undefined; usageError.value = '';
   standards.value = []; rules.value = []; employees.value = []; operators.value = []; cycles.value = []; releases.value = []; releaseError.value = ''; draftLinkError.value = '';
   if (!subject || !period) return;
@@ -190,6 +197,14 @@ async function load() {
       if (request !== sequence) return;
       operators.value = o; cycles.value = c;
     }
+    const priorMonth = previousPayrollMonth(period);
+    if (priorMonth && shouldReadPreviousRule(adoptionResult.value, subject, period)
+      && r.some(row => row.subjectId === subject && row.status === 'active' && parameterAppliesInMonth(row, priorMonth))) {
+      const prior = await payrollApi.materialUsage(subject, priorMonth).catch(() => undefined);
+      if (request !== sequence) return;
+      const row = verifiedMonthlyRule(r, prior, subject, priorMonth);
+      if (row) previousRule.value = { row, month: priorMonth };
+    }
     resolveDraftLink();
   } catch (cause) {
     const message = await payrollError(cause);
@@ -210,6 +225,17 @@ function edit(type: 'standard' | 'rule', row?: unknown) {
   standard.value.subjectId = subjectId.value; rule.value.subjectId = subjectId.value;
   if(type === 'standard' && !row && employees.value.some(person => person.id === employeeFilter.value))standard.value.employeeId=employeeFilter.value;
   draftMonth.value = month.value;
+  newRuleDraft.value = type === 'rule' && !row;
+  prefill.value = undefined;
+  if (newRuleDraft.value) {
+    rule.value.effectiveFrom = ruleDraftDateCoverage(draftMonth.value).first ?? '';
+    const approved = verifiedMonthlyRule(rules.value, currentUsage.value, subjectId.value, draftMonth.value);
+    const source = approved ? { row: approved, month: draftMonth.value } : previousRule.value;
+    if (source?.row.subjectId === subjectId.value && (approved || source.month === previousPayrollMonth(draftMonth.value))) {
+      const { rule: initialized, ...details } = prefillRuleDraft(rule.value, source.row, source.month, draftMonth.value, operators.value, auth.user?.id);
+      rule.value = initialized; prefill.value = details;
+    }
+  }
   for (const value of [standard.value, rule.value]) {
     value.effectiveFrom = value.effectiveFrom.slice(0, 10);
     value.effectiveTo = value.effectiveTo?.slice(0, 10);
@@ -253,13 +279,21 @@ async function openOwnApplication(value: unknown) {
   if (release) await router.push({ path: '/payroll/parameter-reviews', query: { subjectId: subjectId.value, month: month.value, releaseId: release.id } });
 }
 watch([open, kind, () => rule.value.effectiveFrom, () => rule.value.effectiveTo], () => {
-  if (open.value && kind.value === 'rule') void loadScopePeople();
+  if (!open.value || kind.value !== 'rule') return;
+  delete fields.effectiveFrom;
+  delete fields.effectiveTo;
+  void loadScopePeople();
 });
 async function loadScopePeople() {
-  scopeLoading.value = true; scopeError.value = ''; scopePeople.value = []; scopeLoadedFor.value = '';
+  scopeError.value = ''; scopePeople.value = []; scopeLoadedFor.value = '';
   const requestKey = scopeRequestKey();
-  const request = ++scopeSequence, subject = subjectId.value, period = month.value;
+  const request = ++scopeSequence, subject = subjectId.value, period = draftMonth.value;
   const from = rule.value.effectiveFrom, to = rule.value.effectiveTo;
+  if (dateCoverage.value.error || to && to < from || month.value !== period || subject !== rule.value.subjectId) {
+    scopeLoading.value = false;
+    return;
+  }
+  scopeLoading.value = true;
   const current = () => request === scopeSequence && open.value && kind.value === 'rule' && subject === subjectId.value && period === month.value && from === rule.value.effectiveFrom && to === rule.value.effectiveTo;
   try {
     const people = await payrollApi.employeeScopeCandidates(subject, period, { effectiveFrom: from || undefined, effectiveTo: to || undefined });
@@ -359,8 +393,14 @@ async function save() {
       if (amount && !isDecimal(amount)) fields[key] = '请填写非负十进制金额';
     }
   } else {
+    if (dateCoverage.value.error) {
+      const { field, message } = dateCoverage.value.error;
+      fields[field] = message;
+      return;
+    }
     const config = rule.value.config;
-    if (directApproval.value && (!config.approvers.length || config.approvers.some(id => !id))) fields.approvers = '请选择最终审批人';
+    if ((directApproval.value || prefill.value) && (!config.approvers.length || config.approvers.some(id => !id))) fields.approvers = '请选择最终审批人';
+    if (prefill.value && !directApproval.value && !config.reviewers.length) fields.approvers = '原复核路径已不可用，请核对后选用直接审批';
     if (config.missingPunch) {
       const evidence = config.missingPunch.evidenceRef.trim();
       if (!evidence || evidence.length > 200) fields['missingPunch.evidenceRef'] = '请填写缺卡不扣款的制度依据，最多 200 字';
@@ -373,7 +413,7 @@ async function save() {
       else for (const [key, message] of Object.entries(employeeScopeErrors(config.employeeScope, scopePeople.value.filter(person => !person.unavailableReason).map(person => person.id)))) fields[`employeeScope.${key}`] = message;
     }
     if (config.fixedSalaryBasis === 'monthly_workdays') {
-      const calendar = config.workCalendars?.[month.value];
+      const calendar = config.workCalendars?.[draftMonth.value];
       if (!calendar?.sourceVersion.trim() || !calendar.evidenceRef.trim() || !calendar.days.some(day => Number(day.units) > 0)) {
         fields.calendar = '请填写日历来源编号、确认依据并选择应出勤日期';
       }
@@ -417,8 +457,8 @@ async function save() {
       if (config.missingPunch) config.missingPunch.evidenceRef = config.missingPunch.evidenceRef.trim();
       config.normalHourly ||= null; config.cutoverMonth ||= null; config.rounding ||= null;
       config.monthlyUnits = Object.fromEntries(Object.entries(config.monthlyUnits).filter(([, value]) => value !== ''));
-      if (config.fixedSalaryBasis === 'monthly_workdays' && config.workCalendars?.[month.value]) {
-        config.monthlyUnits[month.value] = String(config.workCalendars[month.value]!.days.reduce((sum, day) => sum + Math.round(Number(day.units) * 10000), 0) / 10000);
+      if (config.fixedSalaryBasis === 'monthly_workdays' && config.workCalendars?.[draftMonth.value]) {
+        config.monthlyUnits[draftMonth.value] = String(config.workCalendars[draftMonth.value]!.days.reduce((sum, day) => sum + Math.round(Number(day.units) * 10000), 0) / 10000);
       }
       config.paidHourly = Object.fromEntries(Object.entries(config.paidHourly).filter(([, value]) => value !== ''));
       for (const key of ['hourlyBase', 'weekday', 'restday', 'holiday'] as const) config.overtime[key] ||= null;
@@ -469,7 +509,10 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <div class="materials-task-actions">
               <el-button v-if="savedDraft && canSubmitDraft(savedDraft.row)" type="primary" :disabled="busy || open" @click="submit(savedDraft.kind, savedDraft.row)">提交主管审核</el-button>
               <el-button v-else-if="mine.length" type="primary" :disabled="busy || open" @click="showQueue('mine')">查看待送审</el-button>
-              <el-button v-else-if="monthTask?.showRules" type="primary" @click="tab = 'rules'; versionRange = 'published'">查看工资规则</el-button>
+              <template v-else-if="monthTask?.needsRoster">
+                <RouterLink class="el-button el-button--primary" :to="monthlyRosterTarget(subjectId, month)" target="_blank" rel="noopener noreferrer">核对发薪范围</RouterLink>
+                <el-button @click="tab = 'rules'; versionRange = 'published'">查看工资规则</el-button>
+              </template>
               <template v-else-if="tab === 'rules'">
                 <el-button v-if="ruleEvidence.action === 'create' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule')">新增规则</el-button>
                 <el-button v-else-if="ruleEvidence.action === 'supplement' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule', ruleEvidence.source)">补本月日历</el-button>
@@ -497,7 +540,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
         <el-alert v-if="draftLinkError || releaseError" :title="draftLinkError || releaseError" type="warning" :closable="false" class="materials-record-alert" />
         <div class="materials-record-heading">
           <h2>{{ recordTitle }}</h2>
-          <el-button v-if="has('payroll_edit') && !monthTask?.showRules && (tab === 'standards' || ruleEvidence.action !== 'create' || mine.length > 0)" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">
+          <el-button v-if="has('payroll_edit') && !monthTask?.needsRoster && (tab === 'standards' || ruleEvidence.action !== 'create' || mine.length > 0)" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">
             {{ tab === 'standards' ? '新增工资标准' : '新增规则' }}
           </el-button>
         </div>
@@ -558,6 +601,13 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
           <strong>{{ subjects.find(subject => subject.id === subjectId)?.name }} · {{ draftMonth }}</strong>
           <p>{{ redoSource ? '新草稿保存后，原草稿转为历史记录。' : '保存草稿后，提交直属主管审核。' }}</p>
         </div>
+        <div v-if="open && newRuleDraft" class="rule-prefill-note" data-testid="payroll-rule-prefill" role="status">
+          <template v-if="prefill">
+            <strong>已带入 {{ prefill.month }} 已审核规则（第 {{ prefill.version }} 版）的计薪口径</strong>
+            <p>{{ [prefill.scope ? '发薪归属已带入，请核对人员变动' : '发薪归属需核对', prefill.path ? '原审批路径已带入' : '审批路径需确认', prefill.calendar ? '已带入本月核定日历' : '本月日历需核对'].join(' · ') }}</p>
+          </template>
+          <span v-else>已带入所选月份的月初日期。请核对发薪归属、审批人和本月日历。</span>
+        </div>
         <p class="form-note" data-testid="payroll-draft-requirements">{{ kind === 'standard' ? '带 * 项为保存草稿必填。月薪金额和绩效工资结构可先留空，算薪前须核实并审核发布。' : '带 * 项为保存草稿必填。发薪范围及确认依据须完整核对；正式工资必须有已核定范围。其他口径按实际制度填写，未确认项留空，算薪时会检查。' }}</p>
         <nav v-if="kind === 'rule'" class="draft-section-nav" aria-label="工资规则填写分区">
           <el-button link type="primary" @click="goToDraftSection('payroll-rule-scope')">人员范围</el-button>
@@ -571,6 +621,10 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <el-form-item label="生效日期" required :error="fields.effectiveFrom"><el-date-picker v-if="kind === 'standard'" v-model="standard.effectiveFrom" type="date" value-format="YYYY-MM-DD" /><el-date-picker v-else v-model="rule.effectiveFrom" type="date" value-format="YYYY-MM-DD" /></el-form-item>
             <el-form-item label="结束日期" :error="fields.effectiveTo"><el-date-picker v-if="kind === 'standard'" v-model="standard.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /><el-date-picker v-else v-model="rule.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /></el-form-item>
           </div>
+          <p v-if="kind === 'rule' && dateCoverage.partial" class="form-note rule-date-warning" role="status">
+            此规则只覆盖 {{ draftMonth }} 的部分日期。月中调整可按实际日期填写，其他日期仍要有适用规则。
+          </p>
+          <p v-else-if="kind === 'rule' && !rule.effectiveTo" class="form-note">长期规则的结束日期可留空。</p>
           <template v-if="kind === 'standard'">
             <p v-if="!isLocalPreview && !employees.length" class="form-note" role="status">本月暂无已审核发薪人员。请先提交工资规则中的名单，由直属主管审核发布后再录个人标准。</p>
             <el-form-item label="员工" required :error="fields.employeeId"><el-select v-model="standard.employeeId" filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
@@ -600,7 +654,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             </section>
             <h3 id="payroll-rule-calendar" class="draft-section">工作日与折算</h3>
             <el-form-item label="固定工资折算"><el-select v-model="rule.config.fixedSalaryBasis"><el-option label="按当月应出勤工作日" value="monthly_workdays" /></el-select></el-form-item>
-            <PayrollWorkCalendarEditor v-if="rule.config.fixedSalaryBasis === 'monthly_workdays'" v-model="rule.config.workCalendars![month]" :month="month" :error="fields.calendar" @update:model-value="fields.calendar = ''" />
+            <PayrollWorkCalendarEditor v-if="rule.config.fixedSalaryBasis === 'monthly_workdays'" v-model="rule.config.workCalendars![draftMonth]" :month="draftMonth" :error="fields.calendar" @update:model-value="fields.calendar = ''" />
             <el-alert v-if="fields.monthlyUnits && rule.config.fixedSalaryBasis === 'monthly_workdays'" :title="fields.monthlyUnits" type="error" :closable="false" />
             <h3 id="payroll-rule-approval" class="draft-section">工资审批</h3><div class="form-grid"><el-form-item label="审批方式"><span v-if="directApproval">直接审批</span><div v-else><span>原规则：先复核后审批</span><el-button link type="primary" @click="useDirectApproval">改为直接审批</el-button></div></el-form-item><el-form-item v-if="!directApproval" label="原复核人（按选择顺序）"><span>{{ legacyReviewerNames }}</span></el-form-item><el-form-item label="最终审批人" :required="directApproval" :error="fields.approvers"><el-select v-model="rule.config.approvers" aria-label="最终审批人" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item></div>
             <p class="form-note">经办人提交后进入最终审批，审批人不能是本人。多名审批人按选择顺序办理；资料主管审核与工资审批分别办理。</p>
@@ -663,6 +717,9 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
   </BusinessListPage>
 </template>
 <style scoped>
+.rule-prefill-note { background: var(--el-color-primary-light-9); border-radius: 6px; color: var(--el-text-color-primary); padding: 10px 12px; margin-bottom: 12px; line-height: 1.5; }
+.rule-prefill-note p { margin: 4px 0 0; }
+.rule-date-warning { color: var(--el-color-warning-dark-2); }
 .materials-header { display: grid; gap: 12px; padding: 14px 16px; min-width: 0; }
 .materials-tabs { min-width: 0; }
 .materials-tabs :deep(.el-tabs__header) { margin-bottom: 0; }

@@ -1,6 +1,7 @@
-import { ForbiddenException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { PayrollMonthlyService } from './payroll-monthly.service';
+import type { MonthlyRosterEmployment } from './payroll-monthly-roster';
 import { payrollHash } from './payroll-transaction';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { netSnapshotHash } from './payroll-net';
@@ -15,7 +16,7 @@ function setup(caps = ['payroll_edit'], archive = true) {
   const policy: any = { id: randomUUID(), subjectId: subject, domain: 'formal', status: 'active', version: 1,
     effectiveFrom: date('2026-10-01'), effectiveTo: null, config: { employeeScope: { employeeIds: [employee], evidenceRef: 'Fictional payroll scope' } } };
   const release = { ruleId: policy.id, previousParameterId: null, parameterVersion: 1, snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) };
-  const employment = { id: randomUUID(), userId: employee, contractSubjectId: other, effectiveFrom: date('2026-10-01'), effectiveTo: null,
+  const employment: MonthlyRosterEmployment = { id: randomUUID(), userId: employee, contractSubjectId: other, effectiveFrom: date('2026-10-01'), effectiveTo: null,
     entryDate: date('2026-10-01'), leaveDate: null, createdAt: date('2026-01-01'), employeeStatus: 'active', employeeNo: 'F001',
     user: { id: employee, name: 'Fictional employee', employeeNo: 'F001' } };
   const db: any = { user: { findFirst: jest.fn(async () => person), findMany: jest.fn(async () => [employment.user]) },
@@ -26,8 +27,18 @@ function setup(caps = ['payroll_edit'], archive = true) {
   db.payrollAttendanceSnapshot = { findFirst: jest.fn(async () => null) };
   db.payrollBatch = { findMany: jest.fn(async () => []) };
   db.systemConfig = { findMany: jest.fn(async () => []) };
+  const events: any[] = [];
+  db.payrollEvent = { findFirst: jest.fn(async () => events.at(-1) ?? null),
+    create: jest.fn(async ({ data }) => {
+      const event = { ...data, createdAt: date('2026-11-06') };
+      events.push(event);
+      return event;
+    }) };
+  db.$transaction = jest.fn(async work => work(db));
+  db.$queryRaw = jest.fn(async () => []);
   const access: any = { getAccess: jest.fn(async () => ({ enabled: true, subjects: [{ id: subject, capabilities: caps }] })),
-    maintenancePurpose: () => 'formal', assertDomain: jest.fn(async () => 'formal'), readiness: jest.fn(async () => ({ ready: false })) };
+    assert: jest.fn(async () => undefined), maintenancePurpose: () => 'formal', assertDomain: jest.fn(async () => 'formal'),
+    readiness: jest.fn(async () => ({ ready: false })) };
   const readiness: any = { comparisonSummary: jest.fn(async () => ({ total: 1, missing: 1, unexplained: 0, ready: false, revision: 0 })) };
   return { db, access, readiness, person, policy, release, employment, service: new PayrollMonthlyService(db, access, readiness) };
 }
@@ -143,6 +154,85 @@ describe('monthly payroll access and roster paging', () => {
     const result = await s.service.roster({ subjectId: subject, month: '2026-10', page: 1, pageSize: 20 }, s.person as any);
     expect(result.rows.find(row => row.employeeId === employee)).toMatchObject({ status: 'conflict',
       action: { path: kind === 'employment' ? '/users' : '/payroll/standards' } });
+  });
+});
+
+describe('monthly roster review and confirmation', () => {
+  const query = { subjectId: subject, month: '2026-10', page: 1, pageSize: 20 };
+
+  it('surfaces first-month additions, shared candidates and approved month-specific scope separately', async () => {
+    const s = setup(), id = randomUUID();
+    s.db.employmentRecord.findMany.mockImplementation(async (input: any) => input.where.AND.some((part: any) => part.userId)
+      ? [s.employment] : [s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
+        user: { id, name: 'Fictional shared candidate', employeeNo: 'OWNER-UNASSIGNED' } }]);
+    const result = await s.service.roster({ ...query, status: 'changes' }, s.person as any);
+    expect(result.rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ employeeId: employee, changeLabels: ['本月新增纳入', '本月入职'], sharedCandidate: false }),
+      expect.objectContaining({ employeeId: id, status: 'unassigned', sharedCandidate: true }),
+    ]));
+    expect(result).toMatchObject({ changeCount: 1, total: 2 });
+    expect(result.confirmation).toMatchObject({ state: 'pending', canConfirm: true });
+  });
+
+  it('keeps a removal visible only in the comparison view and out of current totals', async () => {
+    const s = setup();
+    s.employment.effectiveFrom = date('2026-09-01');
+    s.employment.entryDate = date('2026-09-01');
+    s.employment.leaveDate = date('2026-09-18');
+    s.policy.effectiveFrom = date('2026-09-01');
+    s.policy.effectiveTo = date('2026-09-30');
+    s.release.snapshotHash = payrollHash(payrollParameterDefinition('rule', s.policy));
+    const result = await s.service.roster({ ...query, status: 'changes' }, s.person as any);
+    expect(result).toMatchObject({ changeCount: 1, summary: { included: 0 },
+      rows: [{ employeeId: employee, status: 'removed', workDates: [], changeLabels: ['本月未纳入'] }] });
+    expect((await s.service.roster(query, s.person as any)).rows).toEqual([]);
+  });
+
+  it('records confirmation once, reads it back, and invalidates it when relevant employment changes', async () => {
+    const s = setup(), actor = { ...s.person, loginMode: 'formal' } as const;
+    const { sourceHash } = await s.service.roster(query, actor as any);
+    const input = { subjectId: subject, month: query.month, sourceHash };
+    await expect(s.service.confirmRoster(input, actor as any)).resolves.toMatchObject({ state: 'confirmed', canConfirm: false });
+    await expect(s.service.confirmRoster(input, actor as any)).resolves.toMatchObject({ state: 'confirmed' });
+    expect(s.db.payrollEvent.create).toHaveBeenCalledTimes(1);
+    expect(s.db.payrollEvent.create).toHaveBeenCalledWith(expect.objectContaining({ data: {
+      actorId: hr, subjectId: subject, action: 'monthly_roster_confirmed',
+      metadata: { domain: 'formal', month: query.month, sourceHash, ruleIds: [s.policy.id],
+        summary: { included: 1, unassigned: 0, excluded: 0, conflict: 0 } },
+    } }));
+    expect(s.db.payrollEvent.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({ where: expect.objectContaining({
+      AND: [{ metadata: { path: ['domain'], equals: 'formal' } }, { metadata: { path: ['month'], equals: query.month } }],
+    }) }));
+    s.employment.contractSubjectId = randomUUID();
+    expect((await s.service.roster(query, actor as any)).confirmation).toMatchObject({ state: 'changed', canConfirm: true });
+    await expect(s.service.confirmRoster(input, actor as any)).rejects.toBeInstanceOf(ConflictException);
+    expect(s.db.payrollEvent.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects formal test identity, missing approved scope, and same-company conflicts', async () => {
+    const s = setup();
+    const form = (result: { sourceHash: string }) => ({ subjectId: subject, month: query.month, sourceHash: result.sourceHash });
+    const actor = { ...s.person, loginMode: 'formal' } as const;
+    const current = await s.service.roster(query, actor as any);
+    await expect(s.service.confirmRoster(form(current), { ...actor, loginMode: 'test' } as any)).rejects.toBeInstanceOf(ForbiddenException);
+    s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID() }]);
+    const conflict = await s.service.roster(query, actor as any);
+    expect(conflict.confirmation).toMatchObject({ canConfirm: false, reason: expect.stringContaining('人员归属') });
+    await expect(s.service.confirmRoster(form(conflict), actor as any)).rejects.toBeInstanceOf(ConflictException);
+    s.db.payrollPolicy.findMany.mockResolvedValue([]);
+    const missing = await s.service.roster(query, actor as any);
+    await expect(s.service.confirmRoster(form(missing), actor as any)).rejects.toBeInstanceOf(ConflictException);
+    expect(s.db.payrollEvent.create).not.toHaveBeenCalled();
+  });
+
+  it('does not grant confirmation to company viewers without archive-maintenance scope', async () => {
+    const s = setup(['payroll_edit'], false), actor = { ...s.person, loginMode: 'formal' } as const;
+    s.db.user.findFirst.mockResolvedValue({ ...s.person, sysRole: 'hr_user' });
+    const result = await s.service.roster(query, actor as any);
+    expect(result.confirmation.canConfirm).toBe(false);
+    await expect(s.service.confirmRoster({ subjectId: subject, month: query.month, sourceHash: result.sourceHash }, actor as any))
+      .rejects.toBeInstanceOf(ForbiddenException);
+    expect(s.db.$transaction).not.toHaveBeenCalled();
   });
 });
 

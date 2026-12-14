@@ -54,6 +54,7 @@ test('规则预览可核对发薪范围，必填时机清楚且日历按星期�
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   await expect(drawer.getByRole('heading', { name: '发薪人员', exact: true })).toBeVisible();
   await expect(drawer.getByLabel('本主体发薪人员', { exact: true })).toBeEnabled();
+  await expect(drawer.getByTestId('payroll-rule-prefill')).toContainText('已带入 2026-10 已审核规则');
   await expect(drawer.getByTestId('payroll-draft-requirements')).toContainText('保存草稿必填');
   await expect(drawer.getByRole('navigation', { name: '工资规则填写分区' })).toBeVisible();
   const calendar = drawer.getByTestId('payroll-work-calendar');
@@ -80,5 +81,24 @@ test('规则预览可核对发薪范围，必填时机清楚且日历按星期�
   await expect(drawer.locator('#payroll-rule-calendar')).toBeInViewport();
   await page.screenshot({ path: info.outputPath('rule-calendar-week-alignment.png'), fullPage: false, animations: 'disabled' });
   await drawer.getByRole('button', { name: '取消', exact: true }).click();
+  expect(writes).toEqual([]);
+});
+
+test('规则草稿按归属月带入生效日，日期完全错月时不能保存', async ({ page }) => {
+  const company = await login(page), writes: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/payroll/rules')) writes.push(request.url());
+  });
+  await page.goto(`/payroll/standards?subjectId=${company.id}&month=2026-11&tab=rules`);
+  await expect(page.getByTestId('business-list-page')).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('button', { name: '新增规则', exact: true }).first().click();
+  const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
+  const effectiveFrom = drawer.getByLabel('生效日期', { exact: true });
+  await expect(effectiveFrom).toHaveValue('2026-11-01');
+  await expect(drawer.getByLabel('结束日期', { exact: true })).toHaveValue('');
+  await effectiveFrom.fill('2026-12-01');
+  await effectiveFrom.press('Tab');
+  await drawer.getByRole('button', { name: '保存草稿', exact: true }).click();
+  await expect(drawer.getByText('生效日期晚于 2026-11 月末，请切换工资归属月或调整日期', { exact: true })).toBeVisible();
   expect(writes).toEqual([]);
 });

@@ -8,11 +8,11 @@ export type PreparationTaskItem = PayrollMonthlyStep & {
 export const preparationTopics: Array<{
   key: PreparationKey; title: string; prepare: string; where: string; done: string; flow?: string[];
 }> = [
-  { key: 'roster', title: '工资规则与发薪名单',
-    prepare: '核对本月入离职、跨公司及发薪归属，准备完整月工作日日历和已核定的计薪口径。',
-    where: '工资资料 → 工资规则',
-    done: '规则与名单经主管审核发布；系统形成已审发薪范围，日期和归属冲突已核对。',
-    flow: ['在「工资规则」设置或核对本月资料，保存草稿后点「提交主管审核」。', '主管审核发布后形成发薪名单，再录个人工资标准；未定归属不会自动纳入计薪。'] },
+  { key: 'roster', title: '核对发薪名单',
+    prepare: '先看本月入离职、发薪归属变化和异常。系统按已审核归属与当月有效任职列出人员。',
+    where: '月度工资 → 本月发薪名单',
+    done: '核对日期和归属后，确认可用的当月名单。新增或变更发薪归属仍需主管审核。',
+    flow: ['查看变动和异常，必要时切换到完整名单。', '员工档案冲突回档案核对。首次设置或归属变更时，进入「工资规则」，保存草稿并提交主管审核。'] },
   { key: 'standards', title: '个人工资与绩效',
     prepare: '逐人核对固定月标准、适用日期及绩效是否含在月薪；另计绩效填写已核定金额和依据。',
     where: '工资资料 → 工资标准；另计人工绩效在工资规则中填写',
@@ -81,7 +81,7 @@ function canHandle(company: WorkspaceCompany, step: PayrollMonthlyStep): boolean
   return ['roster', 'standards', 'deductions'].includes(step.key) && has(company, 'payroll_edit');
 }
 function viewLabel(key: string) {
-  return ({ roster: '查看规则与名单', standards: '查看工资资料', deductions: '查看扣缴资料', attendance: '查看考勤', parameters: '查看审核记录' } as Record<string, string>)[key] || '查看资料';
+  return ({ roster: '查看发薪名单', standards: '查看工资资料', deductions: '查看扣缴资料', attendance: '查看考勤', parameters: '查看审核记录' } as Record<string, string>)[key] || '查看资料';
 }
 export function preparationCompanyState(company: WorkspaceCompany, key: string): PreparationCompanyState {
   const base = { subjectId: company.subject.id, companyName: company.subject.name, handler: '', countText: '', contact: '', item: null, decision: 'verify' as PreparationDecision, canAct: false, actionLabel: '' };

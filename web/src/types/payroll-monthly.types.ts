@@ -34,17 +34,25 @@ export interface PayrollMonthlyRosterQuery {
   month: string;
   page: number;
   pageSize: number;
-  status?: PayrollRosterStatus;
+  status?: PayrollRosterStatus | 'changes';
 }
 export interface PayrollMonthlyRosterRow {
   employeeId: string;
   name: string;
   employeeNo: string | null;
-  status: PayrollRosterStatus;
+  status: PayrollRosterStatus | 'removed';
   reason: string;
   workDates: string[];
   assignmentSource: 'company' | 'individual' | null;
   action: PayrollMonthlyLink | null;
+  changeLabels?: string[];
+  sharedCandidate?: boolean;
+}
+export interface PayrollRosterConfirmation {
+  state: 'pending' | 'confirmed' | 'changed';
+  canConfirm: boolean;
+  confirmedAt: string | null;
+  reason: string | null;
 }
 export interface PayrollMonthlyRosterResult {
   subjectId: string;
@@ -58,4 +66,6 @@ export interface PayrollMonthlyRosterResult {
   pageSize: number;
   rows: PayrollMonthlyRosterRow[];
   canConfigure: boolean;
+  changeCount: number;
+  confirmation: PayrollRosterConfirmation;
 }

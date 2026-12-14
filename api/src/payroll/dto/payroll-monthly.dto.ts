@@ -8,5 +8,9 @@ export class PayrollMonthlyQueryDto {
 export class PayrollMonthlyRosterQueryDto extends PayrollMonthlyQueryDto {
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(1_000_000) page = 1;
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100) pageSize = 20;
-  @IsOptional() @IsIn(['included', 'unassigned', 'conflict', 'excluded']) status?: 'included' | 'unassigned' | 'conflict' | 'excluded';
+  @IsOptional() @IsIn(['included', 'unassigned', 'conflict', 'excluded', 'changes']) status?: 'included' | 'unassigned' | 'conflict' | 'excluded' | 'changes';
+}
+
+export class PayrollMonthlyRosterConfirmDto extends PayrollMonthlyQueryDto {
+  @Matches(/^[a-f0-9]{64}$/) sourceHash!: string;
 }

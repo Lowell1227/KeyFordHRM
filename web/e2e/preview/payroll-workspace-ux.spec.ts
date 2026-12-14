@@ -94,28 +94,24 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
-  const companyName = await page.getByTestId('preparation-step-roster').locator('.company-task .company-name').first().innerText();
-  const target = await openInNewTab(page, () => primary.click());
-  await expect(target).toHaveURL(/\/payroll\/standards\?/);
-  expect(new URL(target.url()).searchParams.get('month')).toBe('2026-11');
-  expect(new URL(target.url()).searchParams.get('subjectId')).toMatch(/^[a-f0-9-]{36}$/i);
-  await expect(target.getByRole('heading', { name: '工资资料', exact: true })).toBeVisible();
-  await expect(target.locator('.subject-select')).toContainText(companyName);
-  await expect(target.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
-  expect(new URL(page.url()).searchParams.get('stage')).toBe('prepare');
-  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
-  const targetCompany = new URL(target.url()).searchParams.get('subjectId');
-  await target.close();
-
+  const originalURL = page.url();
+  await primary.click();
+  const rosterDialog = page.getByRole('dialog', { name: '本月发薪名单', exact: true });
+  await expect(rosterDialog).toBeVisible();
+  await expect(rosterDialog.getByTestId('monthly-roster')).toHaveAttribute('aria-busy', 'false');
+  await expect(rosterDialog.getByRole('list', { name: '各公司名单确认状态' }).getByRole('listitem')).toHaveCount(4);
+  expect(new URL(page.url()).searchParams.get('month')).toBe('2026-11');
+  await page.goBack();
+  await expect(rosterDialog).toBeHidden();
+  await expect(page).toHaveURL(originalURL);
   const prerequisite = tasks.getByTestId('preparation-step-deductions').getByRole('button', { name: '核对发薪范围', exact: true }).first();
-  const deductionTarget = await openInNewTab(page, () => prerequisite.click());
-  await expect(deductionTarget).toHaveURL(/\/payroll\/standards\?/);
-  const deductionQuery = new URL(deductionTarget.url()).searchParams;
-  expect(deductionQuery.get('month')).toBe('2026-11');
-  expect(deductionQuery.get('subjectId')).toBe(targetCompany);
-  await expect(deductionTarget.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await prerequisite.click();
+  await expect(rosterDialog).toBeVisible();
+  await expect(rosterDialog.getByTestId('monthly-roster')).toHaveAttribute('aria-busy', 'false');
+  await expect(rosterDialog.getByRole('list', { name: '各公司名单确认状态' }).getByRole('listitem')).toHaveCount(4);
+  await rosterDialog.getByRole('button', { name: '关闭此对话框' }).click();
+  await expect(page).toHaveURL(originalURL);
   await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
-  await deductionTarget.close();
 });
 
 test('没有薪酬授权的员工不能进入工资工作区', async ({ page }) => {

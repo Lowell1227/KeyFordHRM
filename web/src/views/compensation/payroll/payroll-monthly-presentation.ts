@@ -17,3 +17,6 @@ export function monthlyCount(value: number | null | undefined): string {
 export function monthlyTarget(link: PayrollMonthlyLink, subjectId: string, month: string) {
   return { path: link.path, query: { ...link.query, subjectId, month } };
 }
+export function monthlyRosterTarget(subjectId: string, month: string) {
+  return { path: '/payroll/monthly', query: { subjectId, month, stage: 'prepare', panel: 'roster' } };
+}

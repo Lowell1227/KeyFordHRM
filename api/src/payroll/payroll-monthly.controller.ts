@@ -1,9 +1,9 @@
-import { Controller, Get, Header, Query, UseFilters, UseInterceptors, ValidationPipe } from '@nestjs/common';
+import { Body, Controller, Get, Header, Post, Query, UseFilters, UseInterceptors, ValidationPipe } from '@nestjs/common';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { AuthUser } from '@/common/types/auth.types';
 import { PayrollExceptionFilter } from './payroll-exception.filter';
 import { PayrollResponseInterceptor } from './payroll-response.interceptor';
-import { PayrollMonthlyQueryDto, PayrollMonthlyRosterQueryDto } from './dto/payroll-monthly.dto';
+import { PayrollMonthlyQueryDto, PayrollMonthlyRosterConfirmDto, PayrollMonthlyRosterQueryDto } from './dto/payroll-monthly.dto';
 import { PayrollMonthlyService } from './payroll-monthly.service';
 
 @Controller('payroll/monthly')
@@ -19,4 +19,8 @@ export class PayrollMonthlyController {
   @Get('roster') @Header('Cache-Control', 'no-store, private')
   roster(@Query(new ValidationPipe({ expectedType: PayrollMonthlyRosterQueryDto, whitelist: true, forbidNonWhitelisted: true, transform: true })) query: PayrollMonthlyRosterQueryDto,
     @CurrentUser() actor: AuthUser) { return this.monthly.roster(query, actor); }
+
+  @Post('roster/confirm') @Header('Cache-Control', 'no-store, private')
+  confirmRoster(@Body(new ValidationPipe({ expectedType: PayrollMonthlyRosterConfirmDto, whitelist: true, forbidNonWhitelisted: true, transform: true })) input: PayrollMonthlyRosterConfirmDto,
+    @CurrentUser() actor: AuthUser) { return this.monthly.confirmRoster(input, actor); }
 }

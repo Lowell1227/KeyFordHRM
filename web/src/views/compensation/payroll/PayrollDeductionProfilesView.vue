@@ -14,6 +14,7 @@ import { usePayrollScope } from './usePayrollScope';
 import { emptyDeductionSettings, deductionDraftErrors, deductionErrorStep, copyDeductionForPayDate, canCarryDeductionOpening, applyApprovedDeductionRules, deductionSaveUncertain, validDeductionDate, type DeductionStep } from './payroll-deduction-form';
 import { payrollApi, payrollError } from '@/api/payroll.api';
 import { deductionCalculationDates, deductionContextRows } from './payroll-deduction-context';
+import { monthlyRosterTarget } from './payroll-monthly-presentation';
 import type { PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollEmployee } from '@/types/payroll.types';
 
 const route = useRoute(), auth = useAuthStore();
@@ -223,7 +224,7 @@ async function save() {
     || copySource.value && !validRow(copySource.value)
     || redoSource.value && (!validRow(redoSource.value) || !canRedo(redoSource.value))){formError.value='公司、月份或来源资料已变化，请返回列表重新核对';return;}
   validate();formError.value='';
-  if(!employees.value.some(person=>person.id===form.value.employeeId))fields.value.employeeId='该员工不在本月已审核发薪范围内，请核对工资规则';
+  if(!employees.value.some(person=>person.id===form.value.employeeId))fields.value.employeeId='该员工不在本月已审核发薪范围内，请核对本月发薪名单';
   if(copySource.value && form.value.employeeId!==copySource.value.employeeId){fields.value.employeeId='个人复制不能更换员工，请另建资料并套用公共规则';}
   if(Object.keys(fields.value).length){await focusError();return;}
   busy.value=true;
@@ -273,7 +274,7 @@ async function openPendingReview(value: unknown) {
 <template>
   <BusinessListPage variant="record" :loading="loading">
     <template #filters><PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy||open||bulkOpen" @refresh="refresh"><el-button type="primary" :icon="Plus" :disabled="busy||open||bulkOpen||!ready" @click="edit()">新增扣缴资料</el-button><el-button :icon="DocumentCopy" :disabled="busy||open||bulkOpen||!ready||!employees.length" @click="bulkOpen=true">批量准备草稿</el-button></PayrollScope>
-      <div class="deduction-context" data-testid="deduction-date-context"><strong>工资归属月：{{month}}<span v-if="actualPayDate"> · 扣缴使用发薪日：{{actualPayDate}}</span></strong><p>{{dateContext}}</p><p v-if="ready && !employees.length">本月暂无已审发薪人员，请先核对发薪名单。</p><p v-if="versionRange==='all'">正在查看全部记录（含历史），不表示本月资料已齐。</p></div>
+      <div class="deduction-context" data-testid="deduction-date-context"><strong>工资归属月：{{month}}<span v-if="actualPayDate"> · 扣缴使用发薪日：{{actualPayDate}}</span></strong><p>{{dateContext}}</p><p v-if="ready && !employees.length">本月暂无已审发薪人员。 <RouterLink class="el-link el-link--primary" :to="monthlyRosterTarget(subjectId, month)" target="_blank" rel="noopener noreferrer">核对发薪范围</RouterLink></p><p v-if="versionRange==='all'">正在查看全部记录（含历史），不表示本月资料已齐。</p></div>
       <div class="deduction-filters"><el-segmented v-model="versionRange" :options="[{label:'本次适用及待办',value:'applicable'},{label:'全部记录（含历史）',value:'all'}]" /><el-date-picker v-if="versionRange==='applicable'" v-model="actualPayDate" type="date" value-format="YYYY-MM-DD" aria-label="本次扣缴使用的发薪日" placeholder="选择已核实的发薪日" clearable /><el-select v-model="employeeFilter" aria-label="扣缴资料员工" placeholder="全部员工" clearable filterable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
     </template>
     <template #feedback><el-alert v-if="error || draftLinkError" type="error" :title="error || draftLinkError" :closable="false"/></template>

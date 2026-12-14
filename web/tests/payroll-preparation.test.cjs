@@ -18,8 +18,8 @@ const company = (id, steps = []) => ({ subject: { id, name: `虚构公司${id}`,
 test('guidance has four ordered preparation topics and treats supervisor review separately', () => {
   const { preparationTopics } = load();
   assert.deepEqual(preparationTopics.map(topic => topic.key), ['roster', 'standards', 'deductions', 'attendance']);
-  assert.match(preparationTopics[0].where, /工资规则/);
-  assert.match(preparationTopics[0].flow.join(' '), /保存.*提交主管审核.*审核发布/);
+  assert.match(preparationTopics[0].where, /本月发薪名单/);
+  assert.match(preparationTopics[0].flow.join(' '), /查看变动.*工资规则.*提交主管审核/);
   assert.match(preparationTopics[1].where, /工资标准/);
   assert.match(preparationTopics[2].done, /计算实发工资.*检查社保、公积金和个税资料/);
   assert.match(preparationTopics[2].prepare, /累计期初是本次发薪前已有的累计收入、扣除和已缴个税/);
@@ -250,7 +250,7 @@ test('two fully prepared companies show their rows directly and completed entrie
   const f = mountGuide(t, [preparationReady('c'), preparationReady('d')]); await flush();
   assert.match(textOf(f.host), /已完成/); assert.doesNotMatch(textOf(f.host), /无需重复|无需重填|需要你处理/); assert.equal(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).length, 4);
   const body = walk(f.host).find(node => node.props.id === 'preparation-body-roster'); assert.ok(body);
-  assert.match(textOf(body), /已完成/); assert.equal(button(body, '打开原办理入口'), undefined); assert.ok(button(body, '查看规则与名单'));
+  assert.match(textOf(body), /已完成/); assert.equal(button(body, '打开原办理入口'), undefined); assert.ok(button(body, '查看发薪名单'));
   assert.doesNotMatch(textOf(body), /需要你处理|保存草稿后点|准备什么：|无需重复/);
 });
 test('an undated company receives only its row-level real record action, never a next-stage event', async t => {
@@ -276,8 +276,8 @@ test('supervisor wait names remain accurate and completed review does not claim 
 test('extended preparation instructions open in one guide drawer and close when the scope is suspended', async t => {
   const f = mountGuide(t, [company('a', [step('roster')]), preparationReady('b')]); await flush();
   assert.doesNotMatch(textOf(f.host), /保存草稿后点/);
-  const open = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '工资规则与发薪名单办理说明'); assert.ok(open); open.props.onClick(); await flush();
-  const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '工资规则与发薪名单办理说明'); assert.match(textOf(dialogs[0]), /保存草稿后点/);
+  const open = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '核对发薪名单办理说明'); assert.ok(open); open.props.onClick(); await flush();
+  const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '核对发薪名单办理说明'); assert.match(textOf(dialogs[0]), /保存草稿并提交主管审核/);
   assert.match(textOf(dialogs[0]), /按各公司的待办/); assert.doesNotMatch(textOf(dialogs[0]), /无需重复|无需重填|需要你处理/);
   f.props.suspended = true; await flush(); assert.equal(walk(f.host).filter(node => node.props.role === 'dialog').length, 0);
 });

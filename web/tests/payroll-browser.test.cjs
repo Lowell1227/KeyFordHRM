@@ -151,6 +151,8 @@ test('monthly workday parameters start unconfirmed and copying a rule preserves 
   await page.getByRole('button', { name: '新增规则', exact: true }).click();
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   const calendar = drawer.getByTestId('payroll-work-calendar');
+  await expect(drawer.getByLabel('生效日期', { exact: true })).toHaveValue('2026-11-01');
+  await expect(drawer.getByLabel('结束日期', { exact: true })).toHaveValue('');
   await expect(drawer.getByLabel('2026-11 计薪单位', { exact: true })).toHaveCount(0);
   await expect(calendar.getByLabel('日历来源编号', { exact: true })).toHaveValue('');
   await expect(calendar.getByLabel('日历确认依据', { exact: true })).toHaveValue('');
@@ -159,11 +161,12 @@ test('monthly workday parameters start unconfirmed and copying a rule preserves 
   await expect(drawer.getByLabel('正常工资小时单价', { exact: true })).toHaveValue('');
   await expect(drawer.getByRole('combobox', { name: '舍入规则', exact: true })).toHaveValue('');
   await expect(drawer.getByRole('combobox', { name: '正式启用月份', exact: true })).toHaveValue('');
-  await drawer.getByRole('button', { name: '保存草稿' }).click(); await expect(drawer.getByText('请选择生效日期')).toBeVisible();
+  await drawer.getByRole('button', { name: '保存草稿' }).click();
   await expect(calendar.getByText('请填写日历来源编号、确认依据并选择应出勤日期', { exact: true })).toBeVisible();
   assert.ok(!calls.some(call => call.method === 'POST'));
   assert.ok(calls.some(call => call.path.endsWith('/operators'))); assert.ok(calls.some(call => call.path.endsWith('/performance-cycles')));
   assert.ok(calls.some(call => call.path.endsWith('/employees')));
+  await calendar.getByLabel('日历来源编号', { exact: true }).fill('未保存的虚构来源');
   await drawer.getByRole('button', { name: '取消', exact: true }).click();
   const discard = page.getByRole('dialog', { name: '离开编辑', exact: true });
   await expect(discard).toBeVisible();

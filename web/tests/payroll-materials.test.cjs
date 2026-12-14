@@ -73,6 +73,71 @@ test('calendar always aligns Monday through Sunday, including leap months, witho
   assert.deepEqual(workCalendarCells('2026-13'), []);
 });
 
+test('new rule date coverage handles cross-month policies and permits intentional changes within the month', () => {
+  const { ruleDraftDateCoverage, previousPayrollMonth } = load('payroll-rule-draft.ts');
+  assert.equal(previousPayrollMonth('2026-01'), '2025-12');
+  assert.equal(ruleDraftDateCoverage('2028-02').last, '2028-02-29');
+  assert.equal(ruleDraftDateCoverage('2026-09', '2026-08-20').partial, false);
+  assert.equal(ruleDraftDateCoverage('2026-09', '2026-09-15', '2026-11-01').partial, true);
+  assert.equal(ruleDraftDateCoverage('2026-09', '2026-09-01', '2026-09-28').partial, true);
+  assert.equal(ruleDraftDateCoverage('2026-09', '2026-12-01', '2026-12-28').error.field, 'effectiveFrom');
+  assert.equal(ruleDraftDateCoverage('2026-09', '2026-08-01', '2026-08-31').error.field, 'effectiveTo');
+});
+
+const verifiedUsage = (selected, m = '2037-01') => ({
+  subjectId: selected.subjectId, month: m, records: [{ id: selected.id, version: selected.version, kind: 'rule', status: 'used' }],
+  timelines: [{ kind: 'rule', segments: [{ from: m + '-01', to: m + '-31', status: 'selected', parameterIds: [selected.id] }] }],
+});
+
+test('prefill uses only a company’s single verified full-month applicable rule', () => {
+  const { verifiedMonthlyRule, shouldReadPreviousRule } = load('payroll-rule-draft.ts');
+  const selected = rule(), usage = verifiedUsage(selected);
+  assert.equal(verifiedMonthlyRule([selected], usage, 'subject', '2037-01').id, selected.id);
+  assert.equal(verifiedMonthlyRule([selected], usage, 'foreign', '2037-01'), undefined);
+  assert.equal(verifiedMonthlyRule([rule({ version: 2 })], usage, 'subject', '2037-01'), undefined);
+  assert.equal(verifiedMonthlyRule([rule({ status: 'draft' })], usage, 'subject', '2037-01'), undefined);
+  for (const status of ['missing', 'conflict', 'unverified', 'invalid']) {
+    const other = clone(usage); other.timelines[0].segments[0].status = status;
+    assert.equal(verifiedMonthlyRule([selected], other, 'subject', '2037-01'), undefined);
+    assert.equal(shouldReadPreviousRule(other, 'subject', '2037-01'), status === 'missing');
+  }
+  const split = clone(usage); split.timelines[0].segments[0].from = '2037-01-02';
+  assert.equal(verifiedMonthlyRule([selected], split, 'subject', '2037-01'), undefined);
+});
+
+test('prefill keeps stable rules, trusts only this month’s full calendar and never carries over personal inputs', () => {
+  const { prefillRuleDraft } = load('payroll-rule-draft.ts');
+  const { workCalendarCells } = load('payroll-work-calendar-form.ts');
+  const source = rule(), blank = { subjectId: 'subject', effectiveFrom: '2037-02-01',
+    config: { ...source.config, employeeScope: undefined, approvers: [], performance: {}, workCalendars: {}, monthlyUnits: {} } };
+  const calendar = { sourceVersion: 'approved first month', evidenceRef: 'verified evidence',
+    days: workCalendarCells('2037-01').filter(Boolean).map((workDate, index) => ({ workDate, units: index ? '1' : '0' })) };
+  source.config.workCalendars = { '2037-01': calendar };
+  source.config.overtime = { weekday: '1.5' };
+  source.config.employeeScope = { employeeIds: [], excludedEmployeeIds: [], affiliationCompanyIds: ['affiliate'], evidenceRef: 'Approved company map' };
+  source.config.performance = { '2037-01': { sourceKind: 'manual', manualAmounts: { a: '999' } } };
+  const operators = [{ id: 'p', name: 'Authorized', capabilities: ['payroll_approve'] }];
+  const supplied = prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'operator');
+  assert.equal(supplied.rule.effectiveFrom, '2037-02-01');
+  assert.equal(supplied.rule.effectiveTo, undefined);
+  assert.deepEqual(supplied.rule.config.employeeScope, source.config.employeeScope);
+  assert.deepEqual(supplied.rule.config.approvers, ['p']);
+  assert.equal(supplied.rule.config.overtime.weekday, '1.5');
+  assert.deepEqual(supplied.rule.config.performance, {});
+  assert.deepEqual(supplied.rule.config.workCalendars, {});
+  source.config.employeeScope.excludedEmployeeIds = ['a'];
+  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'operator').scope, false);
+  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'p').path, false);
+  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', [], 'operator').path, false);
+  const same = prefillRuleDraft(blank, source, '2037-01', '2037-01', operators, 'operator');
+  assert.deepEqual(same.rule.config.employeeScope, source.config.employeeScope);
+  assert.deepEqual(same.rule.config.workCalendars, { '2037-01': calendar });
+  same.rule.config.workCalendars['2037-01'].days[0].units = '1';
+  assert.equal(calendar.days[0].units, '0');
+  calendar.days.pop();
+  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-01', operators, 'operator').calendar, false);
+});
+
 test('withdraw entry needs exactly one pending own application matching company, kind, id and revision', () => {
   const { ownPendingMaterialRelease } = load('payroll-materials-state.ts');
   const row = rule({ status: 'pending' });
@@ -124,6 +189,20 @@ test('restore returns nested fields to editor opening values and never changes s
   assert.deepEqual(vm.rule.value.config, saved.config); assert.equal(vm.formError.value, ''); assert.deepEqual(vm.fields, {});
   assert.equal(writes.length, 0); assert.equal(confirmations.length, 1); assert.deepEqual(saved, original);
   assert.equal(vm.redoSource.value.id, saved.id);
+});
+
+test('new material drawer carries in its company and month and refuses to save a wholly different month', async t => {
+  const approved = rule();
+  const { vm, writes } = await view(t, { rules: [approved], usage: verifiedUsage(approved) });
+  vm.edit('rule'); await flush();
+  assert.equal(vm.rule.value.subjectId, 'subject'); assert.equal(vm.rule.value.effectiveFrom, '2037-01-01');
+  assert.equal(vm.prefill.value.version, approved.version);
+  assert.deepEqual(vm.rule.value.config.approvers, ['p']);
+  vm.rule.value.effectiveFrom = '2037-02-01'; await flush();
+  await vm.save();
+  assert.match(vm.fields.effectiveFrom, /晚于 2037-01 月末/);
+  assert.equal(vm.open.value, true);
+  assert.equal(writes.length, 0);
 });
 
 test('redo passes optimistic replacement only for own editable drafts and failed saves keep the editor and original intact', async t => {

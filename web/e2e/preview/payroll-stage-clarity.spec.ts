@@ -260,7 +260,7 @@ test('准备完成后显示简短状态，清单末尾突出下一步', async ({
   }
   await expect(guide.getByText('保存草稿', { exact: false })).toHaveCount(0);
   await guide.getByTestId('preparation-step-roster').getByRole('button', { name: /办理说明/ }).click();
-  const instructions = page.getByRole('dialog', { name: /工资规则与发薪名单/ });
+  const instructions = page.getByRole('dialog', { name: /核对发薪名单/ });
   await expect(instructions).toBeVisible();
   await expect(instructions.getByText(/保存草稿/).first()).toBeVisible();
   await page.screenshot({ path: info.outputPath('preparation-instructions.png'), animations: 'disabled' });
@@ -361,29 +361,30 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   const footer = await nextStep.boundingBox();
   expect(footer!.y).toBeGreaterThanOrEqual(review!.y + review!.height);
   const flow = page.getByTestId('payroll-flow-panel'), data = page.getByTestId('payroll-month-data');
-  await expect(data.locator('summary')).toHaveText('查看本月发薪名单');
-  await data.locator('summary').click();
-  await data.getByRole('button', { name: `${company!.name} · 查看名单`, exact: true }).click();
-  const roster = data.getByTestId('monthly-roster'); await expect(roster).toHaveAttribute('aria-busy', 'false');
-  await roster.locator('.roster-filter .el-select__wrapper').click();
-  await page.getByRole('option', { name: '已纳入', exact: true }).click(); await expect(roster).toHaveAttribute('aria-busy', 'false');
   const originalURL = page.url();
   await flow.getByRole('button', { name: '收起事项', exact: true }).click();
   await expect(page.getByTestId('workspace-flow-body')).toBeHidden(); await expect(nextStep).toBeHidden();
-  await expect(roster).toBeVisible(); await expect(data).toHaveJSProperty('open', true);
-  await expect(roster.locator('.roster-filter')).toContainText('已纳入');
-  await roster.locator('.roster-filter .el-select__wrapper').click();
+  await data.getByRole('button', { name: '查看本月发薪名单', exact: true }).click();
+  const drawer = page.getByRole('dialog', { name: '本月发薪名单', exact: true });
+  const roster = drawer.getByTestId('monthly-roster');
+  await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await roster.locator('.roster-filter').nth(1).locator('.el-select__wrapper').click();
   const unfilteredRoster = page.waitForResponse(response => {
     const url = new URL(response.url());
     return response.ok() && url.pathname.endsWith('/payroll/monthly/roster')
       && url.searchParams.get('subjectId') === company!.id && !url.searchParams.has('status');
   });
-  await page.getByRole('option', { name: '全部状态', exact: true }).click(); await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await page.getByRole('option', { name: '完整当月名单', exact: true }).click();
   await unfilteredRoster;
-  await expect(roster.locator('.roster-filter')).not.toContainText('已纳入');
+  await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await expect(roster.locator('.roster-filter').nth(1)).toContainText('完整当月名单');
+  await drawer.getByRole('button', { name: '关闭此对话框' }).click();
+  await expect(drawer).toBeHidden();
   await expect(page).toHaveURL(originalURL);
+  await flow.getByRole('heading', { name: '办理流程', exact: true }).hover();
   await flow.getByRole('button', { name: '展开事项', exact: true }).click();
-  await expect(guide).toBeVisible(); await expect(roster).toBeVisible(); await expect(data).toHaveJSProperty('open', true);
+  await expect(guide).toBeVisible();
+  await expect(data.getByRole('button', { name: '查看本月发薪名单' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('prepare-one-company.png'), fullPage: true, animations: 'disabled' });
 });
 

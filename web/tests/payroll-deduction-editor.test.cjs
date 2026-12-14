@@ -39,8 +39,8 @@ async function mount(t, file, props = {}, api = {}) {
     if (id === './usePayrollScope') return { usePayrollScope: () => ({ subjectId: vue.ref('subject'), month: vue.ref('2037-02'), subjects: vue.ref([]), error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} }) };
     if (id === '@/api/payroll.api') return { payrollApi: defaultApi, payrollError: async error => error.message ?? error.response?.data?.message ?? 'request failed' };
     if (id === './payroll-deduction-form') return formHelpers();
-    if (id === './payroll-deduction-context') {
-      const helperFile = path.join(directory, 'payroll-deduction-context.ts'), helper = new Module(helperFile, module);
+    if (id === './payroll-deduction-context' || id === './payroll-monthly-presentation') {
+      const helperFile = path.join(directory, `${id}.ts`), helper = new Module(helperFile, module);
       helper._compile(ts.transpileModule(fs.readFileSync(helperFile, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, helperFile);
       return helper.exports;
     }
