@@ -77,6 +77,7 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     deps['./PayrollWorkspaceResults.vue'] = { default: empty };
     deps['./PayrollCompanySelect.vue'] = { default: empty };
     deps['./PayrollPreparationGuide.vue'] = { default: empty };
+    deps['./PayrollStageTasks.vue'] = { default: empty };
     deps['./PayrollScope.vue'] = { default: { render: () => null } };
     const child = loader(deps)(file('PayrollMonthlyRoster.vue')).default; child.render = () => null;
     deps['./PayrollMonthlyRoster.vue'] = { default: child };
@@ -132,7 +133,8 @@ test('monthly initial access refresh issues only one request and follows any nat
   assert.equal(f.state.rows.value.length, 1);
   assert.equal(f.state.rows.value[0].summary.month, '2025-04');
   assert.equal(f.route.query.month, '2025-04');
-  f.state.openTask(f.state.taskGroups.value[0].items[0]);
+  const item = loader()(file('payroll-workspace.ts')).workspaceItems(f.state.rows.value, 'prepare', false)[0];
+  f.state.openTask(item);
   assert.deepEqual(f.pushes[0], { path: '/payroll/standards', query: { tab: 'rules', subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04' } });
 });
 

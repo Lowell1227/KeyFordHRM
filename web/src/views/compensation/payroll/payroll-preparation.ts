@@ -28,10 +28,14 @@ export const preparationTopics: Array<{
 ];
 const preparationKeys = [...preparationTopics.map(topic => topic.key), 'parameters'];
 const statuses: PayrollMonthlyStatus[] = ['complete', 'pending', 'blocked', 'waiting', 'unavailable'];
-const labels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办理', blocked: '需先补齐', waiting: '等待办理', unavailable: '待核实' };
+const auditedDeductions = '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初';
+const undatedDeductions = '先核实实际发放日，再维护对应扣缴及期初资料';
+const undatedParameters = '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成';
+export type PreparationDecision = 'you' | 'waiting' | 'complete' | 'authorized-person' | 'verify';
 export interface PreparationCompanyState {
   subjectId: string; companyName: string; status: PayrollMonthlyStatus | 'loading' | 'restricted';
   statusLabel: string; detail: string; handler: string; countText: string; contact: string; item: PreparationTaskItem | null;
+  decision: PreparationDecision; canAct: boolean; actionLabel: string;
 }
 function validSummary(company: WorkspaceCompany) {
   return company.state === 'ready' && company.summary?.subjectId === company.subject.id && Array.isArray(company.summary.steps);
@@ -43,41 +47,78 @@ function validLink(link: PayrollMonthlyLink | null | undefined, company: Workspa
     && (!link.query.subjectId || link.query.subjectId === company.subject.id)
     && (!link.query.month || link.query.month === company.summary?.month);
 }
+function sourceStep(company: WorkspaceCompany, key: string): PayrollMonthlyStep | undefined {
+  if (!validSummary(company)) return undefined;
+  const steps = company.summary!.steps.filter(step => step.key === key);
+  return steps.length === 1 && statuses.includes(steps[0]!.status) ? steps[0] : undefined;
+}
+function availableTask(company: WorkspaceCompany, step: PayrollMonthlyStep): PreparationTaskItem {
+  return { ...step, to: validLink(step.to, company) ? step.to : null, id: `${company.subject.id}:${step.key}`,
+    subjectId: company.subject.id, companyName: company.subject.name, handler: step.handler?.trim() || '', countText: '' };
+}
+function has(company: WorkspaceCompany, capability: string) { return company.subject.capabilities.includes(capability); }
+function nonblockingCandidates(company: WorkspaceCompany, step: PayrollMonthlyStep) {
+  const included = company.summary?.roster?.included;
+  return step.key === 'roster' && step.status === 'pending' && Number.isInteger(included) && included! > 0
+    && /^\d+名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪$/.test(step.detail);
+}
+function auditedAwaitingCalculation(step: PayrollMonthlyStep) {
+  return step.key === 'deductions' && step.status === 'blocked' && step.count === 0 && step.detail === auditedDeductions;
+}
+function canHandle(company: WorkspaceCompany, step: PayrollMonthlyStep): boolean {
+  if (!validLink(step.to, company) || !['pending', 'blocked'].includes(step.status)) return false;
+  if (step.key === 'attendance') return has(company, step.status === 'pending' ? 'attendance_seal' : 'attendance_edit');
+  if (step.key === 'parameters') return step.status === 'pending' && has(company, 'payroll_parameter_review');
+  return ['roster', 'standards', 'deductions'].includes(step.key) && has(company, 'payroll_edit');
+}
+function viewLabel(key: string) {
+  return ({ roster: '查看工资规则与名单', standards: '查看工资资料', deductions: '查看扣缴资料', attendance: '查看考勤记录', parameters: '查看资料审核' } as Record<string, string>)[key] || '查看资料';
+}
 export function preparationCompanyState(company: WorkspaceCompany, key: string): PreparationCompanyState {
-  const base = { subjectId: company.subject.id, companyName: company.subject.name, handler: '', countText: '', contact: '', item: null };
+  const base = { subjectId: company.subject.id, companyName: company.subject.name, handler: '', countText: '', contact: '', item: null, decision: 'verify' as PreparationDecision, canAct: false, actionLabel: '' };
   if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在核对本公司的本月资料，请稍候。' };
   if (company.state === 'error') return { ...base, status: 'unavailable', statusLabel: '读取失败', detail: company.error || '本公司状态未读到，请重试读取后再办理。' };
   if (!validSummary(company)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '本公司资料状态尚未核实，请重新读取。' };
   const steps = company.summary!.steps.filter(step => step.key === key);
-  if (!steps.length) return { ...base, status: 'restricted', statusLabel: '按授权查看', detail: '当前授权摘要未提供此项状态，请联系已授权人员核对。' };
+  if (!steps.length) return { ...base, status: 'restricted', decision: 'authorized-person', statusLabel: '需有权人员处理', detail: '当前授权摘要未提供此项状态，请联系已授权人员核对。' };
   if (steps.length !== 1 || !statuses.includes(steps[0]!.status)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '此项状态尚未核实，请重新读取。' };
   const step = steps[0]!;
+  const candidatesOptional = nonblockingCandidates(company, step), awaitingCalculation = auditedAwaitingCalculation(step);
   const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
   const countText = step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0
     ? `待处理 ${step.count}${['roster', 'standards', 'deductions'].includes(key) ? '人' : key === 'parameters' ? '份' : '项'}` : '';
   const to = validLink(step.to, company) ? step.to : null;
-  const item: PreparationTaskItem = { ...step, to, id: `${company.subject.id}:${key}`, subjectId: company.subject.id, companyName: company.subject.name, handler, countText };
-  return { ...base, status: step.status, statusLabel: key === 'parameters' && step.status === 'complete' ? '当前无待审' : labels[step.status],
-    detail: step.detail, handler, countText, item,
-    contact: !to && step.status !== 'complete' ? '当前没有可用办理入口，请联系已授权的经办人或当前办理人。' : '' };
+  const item: PreparationTaskItem = { ...availableTask(company, step), handler, countText };
+  const canAct = !candidatesOptional && !awaitingCalculation && canHandle(company, step);
+  const decision: PreparationDecision = step.status === 'complete' || candidatesOptional ? 'complete'
+    : step.status === 'waiting' || awaitingCalculation ? 'waiting' : step.status === 'unavailable' ? 'verify' : canAct ? 'you' : 'authorized-person';
+  const statusLabel = step.status === 'complete' ? key === 'parameters' ? '当前无待审' : '已完成，无需重复'
+    : candidatesOptional ? '已审名单可计算，候选可另行核对'
+    : awaitingCalculation ? '等待税后核算，无需重填'
+    : decision === 'waiting' ? handler ? `等待${handler}` : '等待当前办理人'
+    : decision === 'you' ? '需要你处理' : decision === 'authorized-person' ? '需有权人员处理' : '待核实';
+  return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
+    detail: step.detail, handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
+    contact: decision === 'authorized-person' ? '请联系已授权的经办人或当前办理人；查看入口不代表你有办理权限。' : '' };
 }
 export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTaskItem | undefined {
   for (const key of preparationKeys) {
     for (const company of companies) {
-      const { item } = preparationCompanyState(company, key);
-      if (item?.to && ['pending', 'blocked'].includes(item.status)) return item;
+      const { item, canAct } = preparationCompanyState(company, key);
+      if (item?.to && canAct) return item;
     }
   }
   return undefined;
 }
 export function preparationOverview(companies: WorkspaceCompany[], key: string) {
   const rows = companies.map(company => preparationCompanyState(company, key));
-  const complete = rows.filter(row => row.status === 'complete').length;
-  const waiting = rows.filter(row => row.status === 'waiting').length;
-  const todo = rows.filter(row => row.status === 'pending' || row.status === 'blocked').length;
-  const restricted = rows.filter(row => row.status === 'restricted').length;
-  const unknown = rows.filter(row => row.status === 'unavailable' || row.status === 'loading').length;
-  const label = rows.length ? [todo && `${todo}家待办`, waiting && `${waiting}家等待`, complete && `${complete}家${key === 'parameters' ? '当前无待审' : '已完成'}`, unknown && `${unknown}家待核实`, restricted && `${restricted}家按授权查看`].filter(Boolean).join(' · ') : '暂无公司范围';
+  const complete = rows.filter(row => row.decision === 'complete').length;
+  const waiting = rows.filter(row => row.decision === 'waiting').length;
+  const todo = rows.filter(row => row.decision === 'you').length;
+  const restricted = rows.filter(row => row.decision === 'authorized-person').length;
+  const unknown = rows.filter(row => row.decision === 'verify').length;
+  const optionalCandidates = rows.some(row => row.status === 'pending' && row.decision === 'complete');
+  const label = rows.length ? [todo && `${todo}家需要你处理`, waiting && `${waiting}家等待办理`, complete && `${complete}家${key === 'parameters' ? '当前无待审' : optionalCandidates ? '已审名单可用' : '已完成，无需重复'}`, unknown && `${unknown}家待核实`, restricted && `${restricted}家需有权人员处理`].filter(Boolean).join(' · ') : '暂无公司范围';
   return { complete, waiting, todo, unknown, restricted, label };
 }
 function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink) {
@@ -85,12 +126,38 @@ function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink) {
   return left.path === right.path && JSON.stringify(entries(left.query)) === JSON.stringify(entries(right.query));
 }
 export function currentPreparationTask(companies: WorkspaceCompany[], candidate: PreparationTaskItem, suspended: boolean): PreparationTaskItem | undefined {
-  if (suspended || !candidate.to || !preparationKeys.includes(candidate.key)) return undefined;
+  if (suspended || !candidate.to) return undefined;
   const company = companies.find(row => row.subject.id === candidate.subjectId);
-  if (!company) return undefined;
-  const current = preparationCompanyState(company, candidate.key).item;
+  if (!company || !company.subject.capabilities.length) return undefined;
+  const current = candidate.key === 'calculation' ? preparationDateTask(company)
+    : preparationKeys.includes(candidate.key) ? preparationCompanyState(company, candidate.key).item : undefined;
   return current?.to && sameLink(current.to, candidate.to) ? current : undefined;
 }
+function baseReady(company: WorkspaceCompany): boolean {
+  const roster = sourceStep(company, 'roster'), included = company.summary?.roster?.included;
+  return !!roster && Number.isInteger(included) && included! > 0 && (roster.status === 'complete' || nonblockingCandidates(company, roster))
+    && ['standards', 'attendance'].every(key => sourceStep(company, key)?.status === 'complete');
+}
+export function preparationDateTask(company: WorkspaceCompany): PreparationTaskItem | undefined {
+  if (!baseReady(company) || !has(company, 'payroll_edit')) return undefined;
+  const deduction = sourceStep(company, 'deductions'), review = sourceStep(company, 'parameters'), calculation = sourceStep(company, 'calculation');
+  if (deduction?.status !== 'pending' || deduction.count !== null || deduction.detail !== undatedDeductions
+    || review?.status !== 'unavailable' || review.count !== null || review.detail !== undatedParameters
+    || calculation?.status !== 'pending' || !validLink(calculation.to, company)) return undefined;
+  return availableTask(company, calculation);
+}
+export function preparationNextState(companies: WorkspaceCompany[]): { ready: boolean; kind: 'ready' | 'incomplete' | 'unknown' | 'empty'; detail: string } {
+  if (!companies.length) return { ready: false, kind: 'empty', detail: '先选择需要办理的发薪公司。' };
+  if (companies.some(company => !validSummary(company))) return { ready: false, kind: 'unknown', detail: '部分公司状态未核实，请先重试读取。' };
+  const ready = companies.every(company => {
+    const review = sourceStep(company, 'parameters'), deduction = sourceStep(company, 'deductions'), calculation = sourceStep(company, 'calculation');
+    return baseReady(company) && has(company, 'payroll_edit') && review?.status === 'complete' && review.count === 0
+      && !!deduction && (deduction.status === 'complete' && deduction.count === 0 || auditedAwaitingCalculation(deduction))
+      && !!calculation && ['pending', 'complete'].includes(calculation.status) && validLink(calculation.to, company);
+  });
+  return ready ? { ready: true, kind: 'ready', detail: '所选公司的已审名单、个人工资和考勤已就绪，当前无待审资料；税后核算时继续校验扣缴与累计期初。' }
+    : { ready: false, kind: 'incomplete', detail: '先处理本页标明的缺项、发薪日或待审资料；已完成的事项无需重复操作。' };
+}
 export function preparationHasCalculation(companies: WorkspaceCompany[]): boolean {
-  return companies.some(company => validSummary(company) && company.summary!.steps.some(step => step.key === 'calculation' && validLink(step.to, company)));
+  return preparationNextState(companies).ready;
 }

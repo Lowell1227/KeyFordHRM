@@ -13,7 +13,7 @@ function load() {
   return m.exports;
 }
 const step = (key, status = 'blocked', extra = {}) => ({ key, label: key, status, detail: '虚构资料尚需核对', count: 2, handler: '虚构经办人', to: { path: key === 'attendance' ? '/payroll/attendance' : key === 'parameters' ? '/payroll/parameter-reviews' : '/payroll/standards', query: {}, label: '打开原办理入口' }, ...extra });
-const company = (id, steps = []) => ({ subject: { id, name: `虚构公司${id}`, capabilities: ['payroll_edit'] }, state: 'ready', summary: { subjectId: id, month: '2026-10', steps } });
+const company = (id, steps = []) => ({ subject: { id, name: `虚构公司${id}`, capabilities: ['payroll_edit', 'attendance_edit', 'attendance_seal'] }, state: 'ready', summary: { subjectId: id, month: '2026-10', roster: { included: 2 }, steps } });
 
 test('guidance has four ordered preparation topics and treats supervisor review separately', () => {
   const { preparationTopics } = load();
@@ -94,6 +94,70 @@ test('invalid link origin, unknown status and duplicate source steps never creat
   assert.equal(preparationPrimary([company('a', [step('roster'), step('roster')])]), undefined);
 });
 
+const preparationReady = (id = 'a', deductions = step('deductions', 'complete', { count: 0 }), parameters = step('parameters', 'complete', { count: 0 })) => company(id, [
+  step('roster', 'complete', { count: 0 }), step('standards', 'complete', { count: 0 }), step('attendance', 'complete', { count: 0 }),
+  deductions, parameters, step('calculation', 'pending', { to: { path: '/payroll/batches', query: {}, label: '建立核算批次' } }),
+]);
+test('an existing navigation link never grants a preparation responsibility', () => {
+  const { preparationCompanyState, preparationPrimary } = load();
+  const readonly = { ...company('a', [step('standards')]), subject: { id: 'a', name: '虚构只读公司', capabilities: ['payroll_view'] } };
+  const row = preparationCompanyState(readonly, 'standards');
+  assert.equal(row.decision, 'authorized-person'); assert.equal(row.statusLabel, '需有权人员处理'); assert.equal(row.canAct, false);
+  assert.equal(preparationPrimary([readonly]), undefined); assert.match(row.actionLabel, /^查看/);
+});
+test('completed work is an optional view, and a known supervisor wait remains a wait', () => {
+  const { preparationCompanyState, preparationPrimary } = load();
+  const complete = preparationCompanyState(company('a', [step('roster', 'complete')]), 'roster');
+  assert.equal(complete.statusLabel, '已完成，无需重复'); assert.equal(complete.canAct, false); assert.match(complete.actionLabel, /^查看/);
+  const waiting = preparationCompanyState(company('a', [step('parameters', 'waiting', { handler: '虚构主管' })]), 'parameters');
+  assert.equal(waiting.statusLabel, '等待虚构主管'); assert.equal(waiting.canAct, false);
+  assert.equal(preparationPrimary([company('a', [step('parameters', 'waiting')])]), undefined);
+});
+test('attendance sealing and source collection require their own existing capabilities', () => {
+  const { preparationCompanyState } = load();
+  const row = (capabilities, status) => preparationCompanyState({ ...company('a', [step('attendance', status)]), subject: { id: 'a', name: '虚构公司', capabilities } }, 'attendance');
+  assert.equal(row(['attendance_edit'], 'pending').canAct, false);
+  assert.equal(row(['attendance_seal'], 'pending').canAct, true);
+  assert.equal(row(['attendance_seal'], 'blocked').canAct, false);
+  assert.equal(row(['attendance_edit'], 'blocked').canAct, true);
+});
+test('the next step requires complete base evidence, no pending review and an audited deduction state for every company', () => {
+  const { preparationNextState } = load();
+  assert.equal(preparationNextState([preparationReady()]).ready, true);
+  const audited = step('deductions', 'blocked', { count: 0, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' });
+  assert.equal(preparationNextState([preparationReady('a', audited)]).ready, true);
+  assert.equal(preparationNextState([preparationReady('a', step('deductions', 'blocked', { count: 0, detail: '未知口径' }))]).ready, false);
+  assert.equal(preparationNextState([preparationReady('a', audited, step('parameters', 'waiting', { count: 1 }))]).ready, false);
+  assert.equal(preparationNextState([preparationReady(), { ...preparationReady('b'), state: 'error' }]).ready, false);
+  assert.equal(preparationNextState([preparationReady('a', step('deductions', 'blocked', { count: 1 }))]).ready, false);
+});
+test('missing actual pay date is a distinct setup action and never a claim that payroll preparation is ready', () => {
+  const { preparationNextState, preparationDateTask } = load();
+  const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料' }), step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
+  const next = preparationNextState([undated]);
+  assert.equal(preparationDateTask(undated).key, 'calculation'); assert.equal(next.ready, false);
+  assert.doesNotMatch(next.detail, /准备完成|资料已齐/);
+  assert.equal(preparationDateTask({ ...undated, state: 'loading' }), undefined);
+  const blocked = preparationReady('a', undated.summary.steps.find(row => row.key === 'deductions'), step('parameters', 'waiting', { count: null, detail: '资料等待审核' }));
+  assert.equal(preparationDateTask(blocked), undefined);
+});
+
+test('cross-company unassigned candidates do not block a known approved roster or become required repeat work', () => {
+  const { preparationNextState, preparationCompanyState, preparationPrimary } = load();
+  const ready = preparationReady(), candidate = step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
+  ready.summary.steps[0] = candidate;
+  assert.equal(preparationNextState([ready]).ready, true); assert.equal(preparationPrimary([ready]), undefined);
+  const row = preparationCompanyState(ready, 'roster'); assert.equal(row.canAct, false); assert.match(row.statusLabel, /已审名单可计算.*候选可另行核对/);
+  for (const included of [0, null, undefined]) assert.equal(preparationNextState([{ ...ready, summary: { ...ready.summary, roster: { included } } }]).ready, false);
+  candidate.status = 'blocked'; assert.equal(preparationNextState([ready]).ready, false);
+  candidate.status = 'pending'; candidate.detail = '候选归属未知'; assert.equal(preparationNextState([ready]).ready, false);
+});
+test('pending supervisor responsibility uses the explicit parameter-review capability', () => {
+  const { preparationCompanyState } = load(), source = company('a', [step('parameters', 'pending')]);
+  assert.equal(preparationCompanyState(source, 'parameters').canAct, false);
+  source.subject.capabilities.push('payroll_parameter_review'); assert.equal(preparationCompanyState(source, 'parameters').canAct, true);
+});
+
 const vue = require('vue');
 const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc');
 const flush = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); };
@@ -141,10 +205,28 @@ test('source task events are rechecked after link removal and suspension', async
   original.props.onClick(); assert.equal(f.events.length, 1); assert.doesNotMatch(textOf(f.host), /虚构经办人/);
 });
 
-test('calculation can be viewed while deductions still await net validation, only with a real calculation entry', async t => {
-  const f = mountGuide(t, [company('a', [step('deductions', 'blocked', { count: 0, detail: '仍须完成税后核算' }), step('calculation', 'pending', { to: { path: '/payroll/batches', query: {}, label: '建立核算批次' } })])]); await flush();
-  assert.ok(button(f.host, '查看工资总表')); button(f.host, '查看工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
-  f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '查看工资总表'), undefined);
+test('the only next-stage button appears after the selected companies meet the actual preparation conditions', async t => {
+  const f = mountGuide(t, [preparationReady('a', step('deductions', 'blocked', { count: 0, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' }))]); await flush();
+  assert.ok(button(f.host, '下一步：工资总表')); button(f.host, '下一步：工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
+  f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '下一步：工资总表'), undefined);
+});
+
+test('two fully prepared companies start folded and completed entries only offer views', async t => {
+  const f = mountGuide(t, [preparationReady('c'), preparationReady('d')]); await flush();
+  assert.match(textOf(f.host), /无需重复/); assert.equal(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).length, 0);
+  f.props.includeComplete = true; await flush(); button(f.host, '工资规则与发薪名单').props.onClick(); await flush();
+  const body = walk(f.host).find(node => node.props.id === 'preparation-body-roster'); assert.ok(body);
+  assert.match(textOf(body), /已完成，无需重复/); assert.equal(button(body, '打开原办理入口'), undefined); assert.ok(button(body, '查看工资规则与名单'));
+  assert.doesNotMatch(textOf(body), /需要你处理|保存草稿后点|准备什么：/); assert.match(textOf(body), /无需重复填写或提交/);
+});
+test('an undated company receives only its row-level real record action, never a next-stage event', async t => {
+  const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料' }), step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
+  const f = mountGuide(t, [undated]); await flush();
+  const action = button(f.host, '打开核算记录，核实发薪日'); assert.ok(action); assert.equal(button(f.host, '下一步：工资总表'), undefined);
+  action.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][0], 'open'); assert.equal(f.events[0][1].key, 'calculation');
+  assert.match(textOf(f.host), /系统仍可能提示扣缴缺项/);
+  f.props.companies[0].summary.steps.find(row => row.key === 'attendance').status = 'blocked'; await flush(); action.props.onClick();
+  assert.equal(f.events.length, 1); assert.equal(button(f.host, '打开核算记录，核实发薪日'), undefined);
 });
 
 test('supervisor wait names remain accurate and completed review does not claim materials are ready', async t => {

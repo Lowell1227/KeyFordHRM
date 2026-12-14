@@ -57,8 +57,8 @@ test('准备资料给出第一步和规则入口，返回保留两家公司', as
   for (const key of ['roster', 'standards', 'deductions', 'attendance']) await expect(guide.getByTestId(`preparation-step-${key}`)).toBeVisible();
   await expect(guide).not.toContainText('待处理 0人');
   await page.screenshot({ path: info.outputPath('preparation-guide.png'), fullPage: true, animations: 'disabled' });
-  const action = page.locator('.workspace-section-heading').getByRole('button', { name: '设置工资规则与核对名单', exact: true });
-  await expect(action).toBeVisible(); await expect(action).toBeInViewport({ ratio: 1 }); await action.click();
+  const action = guide.getByTestId('preparation-step-roster').getByRole('button', { name: '核对发薪范围', exact: true }).first();
+  await expect(action).toBeVisible(); await action.scrollIntoViewIfNeeded(); await expect(action).toBeInViewport({ ratio: 1 }); await action.click();
   await expect(page).toHaveURL(/\/payroll\/standards\?/);
   expect(new URL(page.url()).searchParams.get('tab')).toBe('rules');
   await expect(page.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');

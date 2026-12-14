@@ -1,0 +1,98 @@
+import type { PayrollMonthlyLink, PayrollMonthlyStatus, PayrollMonthlyStep } from '@/types/payroll-monthly.types';
+import type { WorkspaceCompany } from './payroll-workspace';
+
+export type PayrollTaskStage = 'calculate' | 'check' | 'approve' | 'finish';
+export type StageTaskItem = PayrollMonthlyStep & { id: string; subjectId: string; companyName: string; handler: string; countText: string };
+type StageCompanyStatus = PayrollMonthlyStatus | 'loading' | 'restricted' | 'no_task';
+export interface StageCompanyRow {
+  id: string; companyName: string; status: StageCompanyStatus; statusLabel: string; detail: string;
+  handler: string; roleHelp: string; actionLabel: string; item: StageTaskItem | null;
+}
+const statusLabels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办理', blocked: '待核对', waiting: '等待办理', unavailable: '待核实' };
+const definitions = {
+  calculate: { heading: '各公司工资计算', whatToDo: '按公司打开原工资计算记录，计算或重算本月工资；人员和金额在本步工资总表统一核对。', completionSignal: '各公司有完整的税后核算版本，待核问题已处理；原记录办理时仍会重验来源。' },
+  check: { heading: '各公司对账与核对', whatToDo: '核对待核人员和计算来源；历史对账还须补齐实付、实际扣缴及差异依据，再提交独立首月签收。', completionSignal: '待核问题已处理；历史对账以当前有效的首月签收记录为准，无待办不代表全部已核对。' },
+  approve: { heading: '各公司工资审批', whatToDo: '查看各公司的提交和审批事项；只有当前分配给你的节点，才在原工资流程办理审批。', completionSignal: '各公司当前工资版本明确显示已批准；暂无待我审批不等于工资已批准。' },
+  finish: { heading: '各公司结果办理', whatToDo: '按公司打开原工资结果详情，按授权下载工资表、发布工资条或登记实际付款；历史对账仅查看签收与归档记录。', completionSignal: '以原结果的实际办理记录和历史签收状态为准；批准、下载和工资条发布分别记录，实际付款须据实登记。' },
+};
+function validSummary(company: WorkspaceCompany): boolean {
+  const summary = company.summary;
+  return company.state === 'ready' && !!summary && summary.subjectId === company.subject.id
+    && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(summary.month) && Array.isArray(summary.steps);
+}
+function stepKey(company: WorkspaceCompany, stage: PayrollTaskStage): string {
+  return stage === 'calculate' ? 'calculation' : stage === 'approve' ? 'approval'
+    : stage === 'check' || company.summary?.purpose === 'reconciliation' ? 'reconciliation' : 'results';
+}
+function validLink(to: PayrollMonthlyLink | null, company: WorkspaceCompany, key: string): to is PayrollMonthlyLink {
+  const sections = key === 'results' ? ['results'] : key === 'calculation' ? ['batches'] : ['batches', 'approvals'];
+  return !!to && typeof to.label === 'string' && !!to.label.trim() && typeof to.path === 'string'
+    && sections.some(section => to.path === `/payroll/${section}` || new RegExp(`^/payroll/${section}/[^/?#]+$`).test(to.path))
+    && !!to.query && typeof to.query === 'object' && !Array.isArray(to.query) && Object.values(to.query).every(value => typeof value === 'string')
+    && to.query.subjectIds === undefined && (to.query.subjectId === undefined || to.query.subjectId === company.subject.id)
+    && (to.query.month === undefined || to.query.month === company.summary?.month);
+}
+function completionLabel(key: string) {
+  return key === 'calculation' ? '已有核算版本' : key === 'reconciliation' ? '已签收' : key === 'approval' ? '已批准' : '本批已办结';
+}
+function roleHelp(company: WorkspaceCompany, step: PayrollMonthlyStep, to: PayrollMonthlyLink | null): string {
+  if (step.status === 'complete') return step.key === 'calculation' ? '已有核算版本；原记录仍会重验来源，可回看计算依据。' : '本步已有完成记录，可回看原办理依据。';
+  if (step.status === 'waiting') return step.handler ? `等待${step.handler}办理；当前可查看进度。` : '等待当前指定人员办理；办理资格以原记录为准。';
+  if (step.status === 'unavailable') return '当前状态尚未核实，请先核对原记录。';
+  if (!to) return '当前没有可用办理入口，请联系已授权经办人或当前办理人。';
+  if (step.status === 'pending' && step.detail.includes('待我办理')) return company.subject.capabilities.some(capability => ['payroll_review', 'payroll_approve'].includes(capability))
+    ? '当前节点待你办理，请打开原记录核对后操作。' : '当前审批授权需核对，请由指定且有权的办理人在原记录操作。';
+  if (step.key === 'calculation' && !company.subject.capabilities.includes('payroll_edit')) return '核算由已授权经办人办理；当前可查看计算记录。';
+  return step.status === 'blocked' ? '先按来源提示核对问题；原记录会校验当前可办理的动作。' : '按当前经办分工进入原记录，查看本步可办理的动作。';
+}
+export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskStage): StageCompanyRow {
+  const base: StageCompanyRow = { id: company.subject.id, companyName: company.subject.name, status: 'unavailable', statusLabel: '待核实', detail: '', handler: '', roleHelp: '', actionLabel: '', item: null };
+  if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在读取本公司当前阶段状态。' };
+  if (company.state === 'error') return { ...base, detail: company.error || '本公司状态读取失败，请刷新后核实。' };
+  if (!validSummary(company)) return { ...base, detail: '本公司当前阶段状态尚未核实，请刷新后核对。' };
+  const key = stepKey(company, stage), steps = company.summary!.steps.filter(step => step.key === key);
+  if (!steps.length) {
+    if (stage === 'approve' && company.summary!.purpose === 'reconciliation') return { ...base, status: 'no_task', statusLabel: '历史对账', detail: '历史对账批次不进入工资审批；请在“核对结果”办理历史实付与首月签收。' };
+    if (stage === 'check' && company.summary!.purpose !== 'reconciliation') return { ...base, status: 'no_task', statusLabel: '按人员核对', detail: '请核对下方待核人员和计算依据；没有待核人员时可回看原工资记录，空表不代表人工核对已经完成。' };
+    return { ...base, status: 'restricted', statusLabel: '暂无可见事项', detail: '当前没有可供你查看的本步事项。需要确认公司整体进度时，请联系已授权经办人；暂无事项不代表已经完成。' };
+  }
+  if (steps.length !== 1 || !Object.prototype.hasOwnProperty.call(statusLabels, steps[0]!.status)) return { ...base, detail: '本步来源状态不明确，请刷新并核对原记录。' };
+  const step = steps[0]!, to = validLink(step.to, company, key) ? step.to : null;
+  const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
+  const countText = step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0 ? `待处理 ${step.count}${key === 'approval' ? '份' : '项'}` : '';
+  const item: StageTaskItem = { ...step, to, id: `${company.subject.id}:${key}`, subjectId: company.subject.id, companyName: company.subject.name, handler, countText };
+  return { ...base, status: step.status, statusLabel: step.status === 'complete' ? completionLabel(key) : statusLabels[step.status], detail: step.detail,
+    handler, roleHelp: roleHelp(company, step, to), actionLabel: to?.label || '', item };
+}
+export function payrollStagePresentation(companies: WorkspaceCompany[], stage: PayrollTaskStage, includeComplete = false) {
+  const allRows = companies.map(company => stageCompanyState(company, stage)), rows = allRows.filter(row => includeComplete || row.status !== 'complete');
+  const completeCount = allRows.filter(row => row.status === 'complete').length;
+  const waiting = allRows.filter(row => row.status === 'waiting').length, todo = allRows.filter(row => row.status === 'pending' || row.status === 'blocked').length;
+  const unknown = allRows.filter(row => ['unavailable', 'loading', 'restricted'].includes(row.status)).length, noTask = allRows.filter(row => row.status === 'no_task').length;
+  const historical = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose === 'reconciliation');
+  const formal = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose !== 'reconciliation');
+  const definition = definitions[stage];
+  const whatToDo = historical && stage === 'approve' ? '本月仅作历史对账，不进行工资批次审批；独立首月签收在“核对结果”办理。'
+    : historical && stage === 'check' ? '逐人补齐历史实付、实际扣缴及差异依据，再按公司提交独立首月签收。'
+      : historical && stage === 'finish' ? '查看各公司历史实付对账与首月签收记录后归档；本月不重复付款、不发布正式工资条。'
+        : formal && stage === 'check' ? '逐人处理待核问题，核对计算来源和本批结果；需要更改时返回原工资计算记录办理。'
+          : formal && stage === 'finish' ? '按公司打开原工资结果详情，按授权下载工资表、发布工资条或登记实际付款。' : definition.whatToDo;
+  const completionSignal = historical && (stage === 'check' || stage === 'finish') ? '各公司当前有效的历史实付对账已完成独立首月签收，原记录与依据保留。'
+    : historical && stage === 'approve' ? '历史对账在“核对结果”完成独立首月签收，不以工资审批空列表代替签收。'
+      : formal && stage === 'check' ? '本批待核问题已处理，计算来源和差异依据已核对；不能只凭空列表认定核对完成。'
+        : formal && stage === 'finish' ? '以原工资结果的实际办理记录为准；批准、下载和工资条发布分别记录，实际付款须据实登记。' : definition.completionSignal;
+  const overview = allRows.length ? [todo && `${todo}家待办理`, waiting && `${waiting}家等待`, completeCount && `${completeCount}家${stage === 'calculate' ? '已有核算版本' : '已有完成记录'}`, unknown && `${unknown}家待核实或按授权查看`, noTask && `${noTask}家暂无本步独立事项`].filter(Boolean).join(' · ') : '暂无公司范围';
+  return { ...definition, whatToDo, completionSignal, rows, completeCount, overview,
+    emptyText: !companies.length ? '请选择发薪公司后查看本步事项。' : completeCount === allRows.length ? '所选公司本步已有完成记录，可勾选“显示已完成的事项”回看。' : '当前没有可展示的本步事项，请核对公司范围和授权。' };
+}
+function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink): boolean {
+  const query = (value: Record<string, string>) => Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
+  return left.path === right.path && left.label === right.label && JSON.stringify(query(left.query)) === JSON.stringify(query(right.query));
+}
+export function currentStageTask(companies: WorkspaceCompany[], stage: PayrollTaskStage, candidate: StageTaskItem, suspended: boolean): StageTaskItem | undefined {
+  if (suspended || !candidate.to) return undefined;
+  const company = companies.find(row => row.subject.id === candidate.subjectId);
+  if (!company) return undefined;
+  const current = stageCompanyState(company, stage).item;
+  return current?.key === candidate.key && current.to && sameLink(current.to, candidate.to) ? current : undefined;
+}

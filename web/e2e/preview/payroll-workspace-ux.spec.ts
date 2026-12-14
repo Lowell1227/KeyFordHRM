@@ -31,9 +31,8 @@ test('工资总表默认四家公司并清楚显示五个办理阶段', async ({
   for (const name of ['准备资料', '工资总表', '核对结果', '工资审批', '归档与发放'])
     await expect(stages.getByRole('button', { name: new RegExp(name) })).toBeVisible();
   await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
-  // The dedicated missing-profile fixture makes one company pending, so its handling links initially expand.
-  const companyRecords = page.getByRole('region', { name: '各公司核算办理' }).locator('details');
-  if (await companyRecords.getAttribute('open') !== null) await companyRecords.locator('summary').click();
+  // Company handling now precedes the personnel table; search remains available in its own table section.
+  await page.getByRole('textbox', { name: '搜索工资人员' }).scrollIntoViewIfNeeded();
   await expect(page.getByRole('textbox', { name: '搜索工资人员' })).toBeInViewport({ ratio: 1 });
   await expect(workspace).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
@@ -77,17 +76,19 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await page.goto('/payroll/monthly?month=2026-11&stage=prepare');
   const tasks = page.getByTestId('workspace-tasks');
   await expect(tasks).toBeVisible();
-  const primary = page.locator('.workspace-section-heading .el-button--primary:not(.is-link)');
-  await expect(primary).toHaveText('设置工资规则与核对名单');
+  const primary = page.getByTestId('preparation-step-roster').getByRole('button', { name: '核对发薪范围', exact: true }).first();
+  await expect(primary).toHaveText('核对发薪范围');
+  await primary.scrollIntoViewIfNeeded();
   await expect(primary).toBeInViewport({ ratio: 1 });
   await expect(tasks).not.toContainText('待处理 0人');
   await expect(tasks).not.toContainText('待处理 0项');
   const standards = page.getByTestId('preparation-step-standards');
   await standards.getByRole('button', { expanded: false }).click();
-  await expect(standards.getByText('需先补齐', { exact: true }).first()).toBeVisible();
+  await expect(standards.getByText('需要你处理', { exact: true }).first()).toBeVisible();
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
+  await page.getByTestId('preparation-step-roster').getByRole('button', { expanded: false }).click();
   await primary.click();
   await expect(page).toHaveURL(/\/payroll\/standards\?/);
   expect(new URL(page.url()).searchParams.get('month')).toBe('2026-11');
@@ -104,7 +105,7 @@ test('没有薪酬授权的员工不能进入工资工作区', async ({ page }) 
 test('未生成工资结果时保留每家公司的开始核算入口', async ({ page }) => {
   await login(page);
   await page.goto('/payroll/monthly?month=2026-11&stage=calculate');
-  await expect(page.getByRole('region', { name: '各公司核算办理' }).getByRole('button', { name: '开始核算', exact: true })).toHaveCount(4);
+  await expect(page.getByTestId('payroll-stage-tasks').getByRole('button', { name: '建立核算批次', exact: true })).toHaveCount(4);
   await noOverflow(page);
 });
 

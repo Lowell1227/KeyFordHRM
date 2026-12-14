@@ -10,7 +10,7 @@ const { parse } = require('@vue/compiler-sfc');
 const { chromium } = require('playwright');
 const { expect } = require('@playwright/test');
 const web = path.resolve(__dirname, '..');
-let server, browser, origin;
+let server, browser, origin, cacheDir;
 
 function batch(more = {}) {
   return { id: 'batch', subjectId: 'subject', month: '2035-11', payMonth: '2035-12', purpose: 'validation', version: 7, status: 'calculated', events: [], versions: [{
@@ -26,7 +26,8 @@ function response(body, more = {}) {
 
 before(async () => {
   const { createServer } = await import('vite'), vue = await import('@vitejs/plugin-vue');
-  server = await createServer({ configFile: false, root: web, plugins: [vue.default(), { name: 'deductions-test-harness', configureServer(vite) {
+  cacheDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hrm-payroll-deductions-vite-'));
+  server = await createServer({ configFile: false, cacheDir, root: web, plugins: [vue.default(), { name: 'deductions-test-harness', configureServer(vite) {
     vite.middlewares.use('/__deductions-harness', async (req, res, next) => {
       if (req.url.includes('html-proxy')) { next(); return; }
       res.setHeader('Content-Type', 'text/html');
@@ -44,7 +45,11 @@ before(async () => {
   await server.listen(); origin = server.resolvedUrls.local[0];
   browser = await chromium.launch({ headless: true });
 });
-after(async () => { await browser?.close(); await server?.close(); });
+after(async () => {
+  await browser?.close(); await server?.close();
+  const allowed = path.join(os.tmpdir(), 'hrm-payroll-deductions-vite-');
+  if (cacheDir && path.dirname(path.resolve(cacheDir)) === path.resolve(os.tmpdir()) && path.resolve(cacheDir).startsWith(allowed)) fs.rmSync(cacheDir, { recursive: true, force: true });
+});
 
 async function pageFor(t, options = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1440, height: 900 } });
