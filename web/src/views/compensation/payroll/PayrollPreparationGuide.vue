@@ -67,7 +67,7 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
         </PayrollTaskSection>
       </li>
     </ol>
-    <PayrollTaskSection title="提交资料与主管审核" :has-rows="reviews.length > 0" guide-label="提交资料与主管审核办理说明" :guide-disabled="suspended" data-testid="preparation-review" @guide="showGuide('parameters')">
+    <PayrollTaskSection title="提交资料与主管审核" :number="5" :has-rows="reviews.length > 0" guide-label="提交资料与主管审核办理说明" :guide-disabled="suspended" data-testid="preparation-review" @guide="showGuide('parameters')">
       <template #summary><template v-if="countsKnown"><el-tag v-if="reviewsClear" type="info" size="small">当前无待审 {{ reviews.length }}</el-tag><PayrollTaskCounts v-else :pending="reviewCounts.pending" :complete="reviewCounts.complete" :other="reviewCounts.other" /></template><span v-else-if="!checking && companies.length" class="task-meta">{{ countFeedback }}</span></template>
       <div v-for="row in reviews" :key="row.subjectId" class="company-task payroll-task-row">
         <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>

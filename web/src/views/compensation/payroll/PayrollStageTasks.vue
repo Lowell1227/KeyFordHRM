@@ -21,7 +21,7 @@ function tone(status: string, canAct: boolean) { return status === 'complete' ? 
 
 <template>
   <div class="stage-tasks" data-testid="payroll-stage-tasks" :data-stage="stage" :aria-busy="suspended">
-    <PayrollTaskSection :title="presentation.heading" :has-rows="presentation.rows.length > 0" guide-label="办理说明" :guide-disabled="suspended" @guide="openGuide">
+    <PayrollTaskSection :title="presentation.heading" :number="1" :has-rows="presentation.rows.length > 0" guide-label="办理说明" :guide-disabled="suspended" @guide="openGuide">
       <template #summary>
         <span v-if="presentation.rows.length" class="stage-company-count">{{ presentation.rows.length }} 家公司</span>
         <PayrollTaskCounts v-if="presentation.hasKnownTasks" :pending="presentation.pendingCount" :complete="presentation.completeCount" :other="presentation.other" />

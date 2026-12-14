@@ -32,14 +32,33 @@ async function openInNewTab(page: Page, click: () => Promise<void>) {
   return target;
 }
 
-async function expectTaskSection(section: Locator, mobile: boolean) {
+async function expectTaskSection(section: Locator, mobile: boolean, number = 1) {
   const heading = section.locator('.payroll-task-heading');
-  await expect(heading.getByRole('heading', { level: 3 })).toBeVisible();
+  const title = heading.getByRole('heading', { level: 3 });
+  await expect(title).toBeVisible();
+  const badge = title.locator('.payroll-task-number');
+  await expect(badge).toHaveText(String(number));
   const guide = heading.getByRole('button', { name: /办理说明/ });
   await expect(guide).toBeVisible();
   const columns = section.locator('.payroll-task-columns');
   const row = section.locator('.payroll-task-row').first();
   await expect(row).toBeVisible();
+  const companyBox = (await row.locator('> :first-child').boundingBox())!;
+  const titleStart = await title.evaluate(element => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      if (!node.textContent?.trim() || node.parentElement?.closest('.payroll-task-number')) continue;
+      const range = document.createRange(); range.selectNodeContents(node);
+      const box = range.getClientRects()[0];
+      if (box?.width) return box.x;
+    }
+    return null;
+  });
+  expect(titleStart).not.toBeNull();
+  expect(titleStart!).toBeCloseTo(companyBox.x, 0);
+  const badgeBox = (await badge.boundingBox())!;
+  expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(titleStart!);
   if (mobile) {
     await expect(columns).toBeHidden();
     expect((await guide.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -60,14 +79,17 @@ async function expectTaskSection(section: Locator, mobile: boolean) {
 
 async function expectStageHeading(section: Locator, title: string) {
   const heading = section.locator('.payroll-task-heading');
-  await expect(heading.getByRole('heading', { level: 3 })).toHaveText(title);
+  await expect(heading.getByRole('heading', { level: 3, name: title, exact: true })).toBeVisible();
   await expect(section.locator('.stage-company-count')).toHaveText('2 家公司');
   await expect(heading).not.toContainText(/按授权查看\s*\d+\s*家/);
 }
 
 test('准备页没有提前跳步按钮，清单明确本月需要本人办理的事项', async ({ page }, info) => {
   await login(page); await page.goto('/payroll/monthly?month=2026-11&stage=prepare'); await settled(page);
-  await expect(page.locator('.workspace-section-heading').getByRole('button')).toHaveCount(0);
+  const flow = page.getByTestId('payroll-flow-panel');
+  const flowHeading = flow.getByRole('heading', { name: '办理流程', level: 2, exact: true }).locator('xpath=ancestor::header[1]');
+  await expect(flowHeading.getByRole('button', { name: /下一步|查看工资总表/ })).toHaveCount(0);
+  await expect(flow.getByRole('button', { name: '收起事项', exact: true })).toHaveAttribute('aria-expanded', 'true');
   const guide = page.getByTestId('payroll-preparation-guide'); await expect(guide).toBeVisible();
   await expect(guide.getByTestId('preparation-step-roster').locator('.company-status').getByText('待办', { exact: true }).first()).toBeVisible();
   await expect(guide.getByRole('button', { name: /下一步/ })).toHaveCount(0);
@@ -89,7 +111,8 @@ test('准备完成后显示简短状态，清单末尾突出下一步', async ({
   await expect(prepareStep.locator('.process-status')).toHaveCSS('background-color', 'rgb(237, 248, 241)');
   await expect(guide).not.toContainText('无需重复');
   await expect(guide.locator('.company-status').getByText('待办', { exact: true })).toHaveCount(0);
-  await expect(page.locator('.workspace-section-heading').getByRole('button')).toHaveCount(0);
+  const flowHeading = page.getByTestId('payroll-flow-panel').getByRole('heading', { name: '办理流程', level: 2, exact: true }).locator('xpath=ancestor::header[1]');
+  await expect(flowHeading.getByRole('button', { name: /下一步|查看工资总表/ })).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: '显示已完成的事项' })).toHaveCount(0);
   for (const key of ['roster', 'standards', 'deductions', 'attendance']) {
     const item = guide.getByTestId(`preparation-step-${key}`);
@@ -105,7 +128,7 @@ test('准备完成后显示简短状态，清单末尾突出下一步', async ({
   await page.screenshot({ path: info.outputPath('preparation-instructions.png'), animations: 'disabled' });
   await instructions.getByRole('button', { name: '关闭此对话框' }).click();
   await expect(instructions).toBeHidden();
-  await page.getByRole('heading', { name: '准备资料', exact: true }).hover();
+  await page.getByTestId('payroll-flow-panel').getByRole('heading', { name: '办理流程', level: 2, exact: true }).hover();
   await page.screenshot({ path: info.outputPath('prepare-completed.png'), fullPage: true, animations: 'disabled' });
   const next = guide.getByRole('button', { name: /下一步.*工资总表/ });
   await expect(next).toHaveClass(/\bel-button--primary\b/);
@@ -147,6 +170,33 @@ test('同一步并排显示待办与已完成，公司事项全部可见', async
   await instructions.getByRole('button', { name: '关闭此对话框' }).click();
   await expect(instructions).toBeHidden();
   await expect(tasks.locator('.stage-company')).toHaveCount(2);
+  const flow = page.getByTestId('payroll-flow-panel'), body = page.getByTestId('workspace-flow-body');
+  const data = page.getByTestId('payroll-month-data');
+  await expect(data.getByRole('heading', { level: 2, name: '本月工资总表', exact: true })).toBeVisible();
+  const results = data.getByTestId('payroll-workspace-results'); await expect(results).toBeVisible();
+  await expect(results).toHaveAttribute('aria-busy', 'false');
+  const name = (await results.locator('[data-testid="workspace-payroll-row"]:visible').first().innerText()).split('\n')[0]!.trim();
+  const search = results.getByRole('textbox', { name: '搜索工资人员' }), issues = results.getByRole('checkbox', { name: '只看待核对', exact: true });
+  await search.fill(name);
+  await expect.poll(() => new URL(page.url()).searchParams.get('payrollKeyword')).toBe(name);
+  await expect(results).toHaveAttribute('aria-busy', 'false');
+  await results.getByText('只看待核对', { exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('payrollIssues')).toBe('1');
+  await expect(results).toHaveAttribute('aria-busy', 'false'); await expect(issues).toBeChecked();
+  const originalURL = page.url();
+  await flow.getByRole('button', { name: '收起事项', exact: true }).click();
+  await expect(flow.getByRole('button', { name: '展开事项', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  await expect(body).toBeHidden(); await expect(tasks).toBeHidden();
+  await expect(page.getByTestId('workspace-next-step')).toBeHidden();
+  await expect(flow.getByRole('navigation', { name: '工资办理步骤' })).toBeVisible();
+  await expect(flow.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /核对结果/ })).toBeEnabled();
+  await expect(results).toBeVisible(); await expect(search).toHaveValue(name); await expect(issues).toBeChecked();
+  await expect(page).toHaveURL(originalURL);
+  expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
+  if (info.project.name === 'desktop') await page.screenshot({ path: info.outputPath('flow-collapsed.png'), fullPage: true, animations: 'disabled' });
+  await flow.getByRole('button', { name: '展开事项', exact: true }).click();
+  await expect(body).toBeVisible(); await expect(tasks.locator('.stage-company')).toHaveCount(2);
+  await expect(search).toHaveValue(name); await expect(issues).toBeChecked(); await expect(page).toHaveURL(originalURL);
   await page.screenshot({ path: info.outputPath('paired-statuses.png'), fullPage: false, animations: 'disabled' });
 });
 
@@ -168,10 +218,34 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   await expect(nextStep.getByRole('button', { name: /下一步.*工资总表/ })).toHaveClass(/\bel-button--primary\b/);
   const sections = guide.locator('.payroll-task-section');
   await expect(sections).toHaveCount(5);
-  for (const section of await sections.all()) await expectTaskSection(section, info.project.name === 'mobile');
+  for (const [index, section] of (await sections.all()).entries()) await expectTaskSection(section, info.project.name === 'mobile', index + 1);
   const review = await guide.getByTestId('preparation-review').boundingBox();
   const footer = await nextStep.boundingBox();
   expect(footer!.y).toBeGreaterThanOrEqual(review!.y + review!.height);
+  const flow = page.getByTestId('payroll-flow-panel'), data = page.getByTestId('payroll-month-data');
+  await expect(data.locator('summary')).toHaveText('查看本月发薪名单');
+  await data.locator('summary').click();
+  await data.getByRole('button', { name: `${company!.name} · 查看名单`, exact: true }).click();
+  const roster = data.getByTestId('monthly-roster'); await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await roster.locator('.roster-filter .el-select__wrapper').click();
+  await page.getByRole('option', { name: '已纳入', exact: true }).click(); await expect(roster).toHaveAttribute('aria-busy', 'false');
+  const originalURL = page.url();
+  await flow.getByRole('button', { name: '收起事项', exact: true }).click();
+  await expect(page.getByTestId('workspace-flow-body')).toBeHidden(); await expect(nextStep).toBeHidden();
+  await expect(roster).toBeVisible(); await expect(data).toHaveJSProperty('open', true);
+  await expect(roster.locator('.roster-filter')).toContainText('已纳入');
+  await roster.locator('.roster-filter .el-select__wrapper').click();
+  const unfilteredRoster = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname.endsWith('/payroll/monthly/roster')
+      && url.searchParams.get('subjectId') === company!.id && !url.searchParams.has('status');
+  });
+  await page.getByRole('option', { name: '全部状态', exact: true }).click(); await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await unfilteredRoster;
+  await expect(roster.locator('.roster-filter')).not.toContainText('已纳入');
+  await expect(page).toHaveURL(originalURL);
+  await flow.getByRole('button', { name: '展开事项', exact: true }).click();
+  await expect(guide).toBeVisible(); await expect(roster).toBeVisible(); await expect(data).toHaveJSProperty('open', true);
   await page.screenshot({ path: info.outputPath('prepare-one-company.png'), fullPage: true, animations: 'disabled' });
 });
 

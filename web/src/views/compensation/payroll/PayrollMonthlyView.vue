@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { Check, RefreshRight } from '@element-plus/icons-vue';
+import { ArrowDown, ArrowUp, Check, RefreshRight } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
@@ -16,6 +16,7 @@ import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } 
 
 const route = useRoute(), router = useRouter();
 const { subjects, month, selectedCompanyIds, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
+const flowExpanded = ref(true);
 const rosterCompanyId = ref('');
 const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail');
 const period = computed(() => month.value.slice(0, 4) + '年' + Number(month.value.slice(5)) + '月');
@@ -83,61 +84,70 @@ function detailContext(value: { subjectId: string; month: string }) {
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="detailOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
           </div>
           <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
-          <nav class="workspace-process" aria-label="工资办理步骤">
-            <button
-              v-for="(item, index) in stages"
-              :key="item.key"
-              type="button"
-              :data-status="item.status.tone"
-              :aria-current="stage === item.key ? 'step' : undefined"
-              :disabled="detailOpen"
-              @click="selectStage(item.key)"
-            >
-              <span class="process-number" aria-hidden="true">
-                <el-icon v-if="item.status.tone === 'complete'"><Check /></el-icon>
-                <template v-else>{{ index + 1 }}</template>
-              </span>
-              <span class="process-copy">
-                <strong>{{ item.label }}</strong>
-                <small class="process-status">{{ item.status.label }}</small>
-              </span>
-            </button>
-          </nav>
         </header>
 
         <div v-if="error" class="workspace-feedback is-error" role="alert"><span>{{ error }}</span><el-button :disabled="refreshing" @click="refresh">重新核对授权</el-button></div>
         <div v-if="failures.length" class="workspace-feedback is-error" role="alert"><span v-for="company in failures" :key="company.subject.id">{{ company.subject.name }}：{{ company.error }}</span><el-button :disabled="refreshing" @click="refresh">重试读取</el-button></div>
 
-        <section class="workspace-content" :aria-label="activeStage.label">
-          <header class="workspace-section-heading"><h2>{{ activeStage.label }}</h2></header>
+        <section class="workspace-flow" data-testid="payroll-flow-panel" aria-labelledby="payroll-flow-title">
+          <header class="workspace-flow-header">
+            <div class="workspace-flow-heading">
+              <h2 id="payroll-flow-title">办理流程</h2>
+              <el-button
+                :icon="flowExpanded ? ArrowUp : ArrowDown"
+                :aria-expanded="flowExpanded"
+                aria-controls="payroll-flow-body"
+                :disabled="detailOpen"
+                @click="flowExpanded = !flowExpanded"
+              >{{ flowExpanded ? '收起事项' : '展开事项' }}</el-button>
+            </div>
+            <nav class="workspace-process" aria-label="工资办理步骤">
+              <button
+                v-for="(item, index) in stages"
+                :key="item.key"
+                type="button"
+                :data-status="item.status.tone"
+                :aria-current="stage === item.key ? 'step' : undefined"
+                :disabled="detailOpen"
+                @click="selectStage(item.key)"
+              >
+                <span class="process-number" aria-hidden="true">
+                  <el-icon v-if="item.status.tone === 'complete'"><Check /></el-icon>
+                  <template v-else>{{ index + 1 }}</template>
+                </span>
+                <span class="process-copy">
+                  <strong>{{ item.label }}</strong>
+                  <small class="process-status">{{ item.status.label }}</small>
+                </span>
+              </button>
+            </nav>
+          </header>
 
-          <section v-if="stage === 'prepare' && !error" class="workspace-task-section" data-testid="workspace-tasks" aria-label="本月资料准备">
-            <PayrollPreparationGuide :companies="rows" :suspended="suspended || detailOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
+          <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!flowExpanded" :aria-label="activeStage.label">
+            <div v-if="!error" data-testid="workspace-tasks">
+              <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || detailOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
+              <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen" @open-task="openTask" />
+            </div>
+            <PayrollNextStep
+              v-if="nextStep"
+              data-testid="workspace-next-step"
+              :message="nextStep.message"
+              :label="`下一步：${nextStep.label}`"
+              :disabled="nextStep.disabled"
+              @advance="advanceStage"
+            />
           </section>
-          <section v-else-if="stage !== 'prepare' && !error" class="workspace-task-section" data-testid="workspace-tasks" :aria-label="activeStage.label + '办理事项'">
-            <PayrollStageTasks :companies="rows" :stage="stage" :suspended="suspended || detailOpen" @open-task="openTask" />
-          </section>
-
-          <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-results-section" :aria-label="stage === 'check' ? '待核对人员' : '本月工资总表'">
-            <h3>{{ stage === 'check' ? '待核对人员' : '本月工资总表' }}</h3>
-            <PayrollWorkspaceResults :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
-          </section>
-
-          <PayrollNextStep
-            v-if="nextStep"
-            data-testid="workspace-next-step"
-            :message="nextStep.message"
-            :label="`下一步：${nextStep.label}`"
-            :disabled="nextStep.disabled"
-            @advance="advanceStage"
-          />
-
-          <details v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-roster">
-            <summary>查看本月发薪名单</summary>
-            <div class="workspace-roster-companies"><el-button v-for="company in rosterCompanies" :key="company.subject.id" :type="rosterCompanyId === company.subject.id ? 'primary' : 'default'" plain @click="rosterCompanyId = rosterCompanyId === company.subject.id ? '' : company.subject.id">{{ company.subject.name }} · 查看名单</el-button></div>
-            <PayrollMonthlyRoster v-if="rosterCompany && rosterCompany.summary?.canReadRoster && rosterCompany.summary.roster.canRead" :key="rosterCompany.subject.id + ':' + month" :subject-id="rosterCompany.subject.id" :month="month" :can-read="true" />
-          </details>
         </section>
+
+        <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-data workspace-results-section" data-testid="payroll-month-data" aria-labelledby="payroll-data-title">
+          <h2 id="payroll-data-title">{{ stage === 'check' ? '待核对人员' : '本月工资总表' }}</h2>
+          <PayrollWorkspaceResults :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
+        </section>
+        <details v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-data workspace-roster" data-testid="payroll-month-data">
+          <summary>查看本月发薪名单</summary>
+          <div class="workspace-roster-companies"><el-button v-for="company in rosterCompanies" :key="company.subject.id" :type="rosterCompanyId === company.subject.id ? 'primary' : 'default'" plain @click="rosterCompanyId = rosterCompanyId === company.subject.id ? '' : company.subject.id">{{ company.subject.name }} · 查看名单</el-button></div>
+          <PayrollMonthlyRoster v-if="rosterCompany && rosterCompany.summary?.canReadRoster && rosterCompany.summary.roster.canRead" :key="rosterCompany.subject.id + ':' + month" :subject-id="rosterCompany.subject.id" :month="month" :can-read="true" />
+        </details>
       </main>
       <BusinessDetailDrawer :model-value="detailOpen" title="个人工资明细" variant="workflow" :loading="suspended" @update:model-value="closeDetail">
         <RouterView v-slot="{ Component }"><component :is="Component" v-if="!suspended" @context="detailContext" /></RouterView>
@@ -147,14 +157,41 @@ function detailContext(value: { subjectId: string; month: string }) {
 </template>
 
 <style scoped>
-.payroll-workspace { min-width: 0; background: var(--el-bg-color); }
-.workspace-header { padding: 16px 18px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
+.payroll-workspace {
+  --workspace-inline-padding: 18px;
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.workspace-header, .workspace-flow, .workspace-data {
+  min-width: 0;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 8px;
+  background: var(--el-bg-color);
+}
+.workspace-header { padding: 14px var(--workspace-inline-padding) 12px; }
 .workspace-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .workspace-field { display: grid; gap: 6px; width: 240px; font-size: 13px; }
 .workspace-field:first-child { width: 180px; }
 .workspace-field :deep(.el-date-editor.el-input), .workspace-field :deep(.el-select) { width: 100%; }
-.workspace-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 14px 0; font-size: 13px; }
+.workspace-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; font-size: 13px; }
 .workspace-context strong { font-size: 15px; }.workspace-context > span { color: var(--el-text-color-regular); }
+.workspace-flow { border-color: var(--el-color-primary-light-8); }
+.workspace-flow-header {
+  padding-inline: var(--workspace-inline-padding);
+  border-radius: 7px;
+  background: var(--el-fill-color-light);
+}
+.workspace-flow-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+}
+.workspace-flow-heading .el-button { min-height: 36px; }
+.workspace-flow-body { min-width: 0; padding: 0 var(--workspace-inline-padding) 14px; }
+.workspace-flow-body:empty { display: none; }
 .workspace-process { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px; overflow-x: auto; }
 .workspace-process button { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 12px 8px 14px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--el-text-color-regular); text-align: left; cursor: pointer; font: inherit; }
 .workspace-process button:hover { background: var(--el-fill-color-light); }.workspace-process button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -3px; }
@@ -209,17 +246,18 @@ function detailContext(value: { subjectId: string; month: string }) {
   --step-status-background: #fff1ef;
   --step-status-border: #f2ccc7;
 }
-.workspace-content { padding: 18px; min-width: 0; }.workspace-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-.workspace-results-section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
-.workspace-results-section > h3 { margin-bottom: 12px; }
-.workspace-roster > summary { cursor: pointer; font-size: 13px; line-height: 24px; color: var(--el-text-color-regular); }
-h2 { font-size: 16px; margin: 0; line-height: 24px; }h3 { font-size: 14px; margin: 0; line-height: 22px; }
-.workspace-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 18px; font-size: 13px; line-height: 22px; border-bottom: 1px solid var(--el-border-color-lighter); }.workspace-feedback.is-error { color: var(--el-color-danger-dark-2); background: var(--el-color-danger-light-9); }
-.workspace-task-section { margin-top: 18px; }
-.workspace-roster { margin-top: 22px; border-top: 1px solid var(--el-border-color-lighter); padding-top: 16px; }.workspace-roster-companies { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }.workspace-roster-companies :deep(.el-button + .el-button) { margin-left: 0; }
+.workspace-data { padding: 14px var(--workspace-inline-padding); }
+.workspace-results-section > h2 { margin-bottom: 12px; }
+.workspace-roster > summary { cursor: pointer; font-size: 15px; font-weight: 600; line-height: 24px; }
+h2 { font-size: 16px; margin: 0; line-height: 24px; }
+.workspace-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px var(--workspace-inline-padding); font-size: 13px; line-height: 22px; border: 1px solid var(--el-color-danger-light-8); border-radius: 8px; }.workspace-feedback.is-error { color: var(--el-color-danger-dark-2); background: var(--el-color-danger-light-9); }
+.workspace-roster-companies { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }.workspace-roster-companies :deep(.el-button + .el-button) { margin-left: 0; }
 .payroll-workspace p, .payroll-workspace strong, .payroll-workspace span { min-width: 0; overflow-wrap: anywhere; }.payroll-workspace :deep(.el-button > span) { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 768px) {
-  .workspace-header { padding: 14px 14px 0; }.workspace-content { padding: 14px; }.workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
+  .payroll-workspace { --workspace-inline-padding: 14px; }
+  .workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
+  .workspace-flow-heading { min-height: 52px; }
+  .workspace-flow-heading .el-button { min-height: 44px; }
   .workspace-process { grid-template-columns: repeat(3,minmax(0,1fr)); }.workspace-process button { min-height: 64px; padding: 10px 4px; }.process-copy strong { font-size: 13px; }
   .workspace-roster-companies :deep(.el-button) { min-height: 44px; max-width: 100%; }
 }

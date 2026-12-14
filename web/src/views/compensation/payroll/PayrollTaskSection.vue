@@ -11,7 +11,7 @@ defineEmits<{ guide: [] }>();
 </script>
 
 <template>
-  <section class="payroll-task-section" :aria-label="title">
+  <section class="payroll-task-section" :class="{ 'is-numbered': number !== undefined }" :aria-label="title">
     <header class="payroll-task-heading">
       <div class="payroll-task-heading-main">
         <h3><span v-if="number !== undefined" class="payroll-task-number" aria-hidden="true">{{ number }}</span>{{ title }}</h3>
@@ -26,24 +26,32 @@ defineEmits<{ guide: [] }>();
         @click="$emit('guide')"
       >办理说明</el-button>
     </header>
-    <div v-if="hasRows" class="payroll-task-columns" aria-hidden="true">
-      <span>发薪公司</span>
-      <span>状态</span>
-      <span>事项</span>
-      <span>操作</span>
+    <div class="payroll-task-content">
+      <div v-if="hasRows" class="payroll-task-columns" aria-hidden="true">
+        <span>发薪公司</span>
+        <span>状态</span>
+        <span>事项</span>
+        <span>操作</span>
+      </div>
+      <slot />
     </div>
-    <slot />
   </section>
 </template>
 
 <style scoped>
 .payroll-task-section {
-  container: payroll-task / inline-size;
+  --payroll-task-indent: 0px;
   --payroll-task-columns: minmax(110px, 1.05fr) minmax(100px, .9fr) minmax(0, 2.4fr) minmax(108px, 1fr);
   border-top: 1px solid var(--el-border-color-lighter);
   color: var(--el-text-color-primary);
   font-size: 13px;
   line-height: 1.65;
+}
+.payroll-task-section.is-numbered { --payroll-task-indent: 32px; }
+.payroll-task-content {
+  container: payroll-task-content / inline-size;
+  min-width: 0;
+  padding-inline-start: var(--payroll-task-indent);
 }
 .payroll-task-heading {
   display: flex;
@@ -103,7 +111,7 @@ defineEmits<{ guide: [] }>();
   text-align: left;
 }
 
-@container payroll-task (min-width: 570px) {
+@container payroll-task-content (min-width: 570px) {
   .payroll-task-columns,
   :deep(.payroll-task-row) {
     display: grid;

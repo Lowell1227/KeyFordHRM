@@ -174,7 +174,7 @@ function mountGuide(t, companies) {
   const m = new Module(filename, module); m.paths = Module._nodeModulePaths(root);
   const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
   const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
-  const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section' }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
+  const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section', 'data-number': props.number }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
   const nextStub = { props: ['message', 'label', 'disabled'], emits: ['advance'], setup: (props, { emit }) => () => vue.h('footer', [vue.h('p', props.message), vue.h('button', { type: 'primary', disabled: props.disabled, onClick: () => emit('advance') }, props.label)]) };
   const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : id === './PayrollNextStep.vue' ? { default: nextStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
@@ -203,6 +203,7 @@ test('all four preparation sections are open and pending and complete company ro
   assert.deepEqual(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).map(node => node.props.id), ['preparation-body-roster', 'preparation-body-standards', 'preparation-body-deductions', 'preparation-body-attendance']);
   assert.match(textOf(f.host), /接着核对第2步/);
   assert.equal(walk(f.host).filter(node => node.props['data-testid']?.startsWith('preparation-step-')).length, 4);
+  assert.deepEqual(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('unit-task-section')).map(node => node.props['data-number']), [1, 2, 3, 4, 5]);
   for (const body of walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-'))) { assert.match(textOf(body), /虚构公司a/); assert.match(textOf(body), /虚构公司b/); }
   assert.equal(walk(f.host).filter(node => Object.hasOwn(node.props, 'aria-expanded')).length, 0);
   assert.doesNotMatch(textOf(f.host), /显示已完成的事项/);
