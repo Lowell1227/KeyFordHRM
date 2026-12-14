@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 
 async function login(page: Page) {
   const identity = (await (await page.request.get('/api/v1/__payroll-gaps/identity')).json()).data;
@@ -22,6 +22,32 @@ async function settled(page: Page) {
 async function stage(page: Page, label: string) {
   await page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: new RegExp(label) }).click();
   await settled(page);
+}
+
+async function expectTaskSection(section: Locator, mobile: boolean) {
+  const heading = section.locator('.payroll-task-heading');
+  await expect(heading.getByRole('heading', { level: 3 })).toBeVisible();
+  const guide = heading.getByRole('button', { name: /办理说明/ });
+  await expect(guide).toBeVisible();
+  const columns = section.locator('.payroll-task-columns');
+  const row = section.locator('.payroll-task-row').first();
+  await expect(row).toBeVisible();
+  if (mobile) {
+    await expect(columns).toBeHidden();
+    expect((await guide.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const company = (await row.locator('> :first-child').boundingBox())!;
+    const detail = (await row.locator('> :nth-child(3)').boundingBox())!;
+    expect(detail.x).toBeCloseTo(company.x, 0);
+    expect(detail.y).toBeGreaterThan(company.y);
+  } else {
+    await expect(columns).toBeVisible();
+    await expect(columns.locator('span')).toHaveText(['发薪公司', '状态', '事项', '操作']);
+    for (let index = 0; index < 4; index++) {
+      const column = (await columns.locator('span').nth(index).boundingBox())!;
+      const cell = (await row.locator('> *').nth(index).boundingBox())!;
+      expect(cell.x).toBeCloseTo(column.x, 0);
+    }
+  }
 }
 
 test('准备页没有提前跳步按钮，清单明确本月需要本人办理的事项', async ({ page }, info) => {
@@ -109,19 +135,45 @@ test('同一步并排显示待办与已完成，公司事项全部可见', async
   await page.screenshot({ path: info.outputPath('paired-statuses.png'), fullPage: false, animations: 'disabled' });
 });
 
+test('单公司资料就绪只在清单底部提示，与下一步同区', async ({ page }, info) => {
+  const subjects = await login(page);
+  const company = subjects.find(subject => subject.name.endsWith('甲'));
+  expect(company).toBeDefined();
+  await page.goto(`/payroll/monthly?month=2026-10&stage=prepare&subjectId=${company!.id}`);
+  await settled(page);
+  const guide = page.getByTestId('payroll-preparation-guide');
+  const nextStep = guide.getByTestId('preparation-next-step');
+  const prepareTab = page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /准备资料/ });
+  await expect(prepareTab.locator('.process-status')).toHaveText('已就绪');
+  await expect(guide.getByText('待税后核算', { exact: true })).toBeVisible();
+  await expect(guide.getByText(/资料已就绪/)).toHaveCount(1, { timeout: 3000 });
+  await expect(nextStep.getByText(/资料已就绪/)).toBeVisible();
+  await expect(nextStep).toContainText(/税后核算.*期初/);
+  await expect(nextStep.getByRole('button', { name: /下一步.*工资总表/ })).toHaveClass(/\bel-button--primary\b/);
+  const sections = guide.locator('.payroll-task-section');
+  await expect(sections).toHaveCount(5);
+  for (const section of await sections.all()) await expectTaskSection(section, info.project.name === 'mobile');
+  const review = await guide.getByTestId('preparation-review').boundingBox();
+  const footer = await nextStep.boundingBox();
+  expect(footer!.y).toBeGreaterThanOrEqual(review!.y + review!.height);
+  await page.screenshot({ path: info.outputPath('prepare-one-company.png'), fullPage: true, animations: 'disabled' });
+});
+
 test('五阶段内容独立，审批与归档不重复人员总表', async ({ page }, info) => {
   const subjects = await login(page), ids = subjects.filter(s => /[丙丁]$/.test(s.name)).map(s => s.id);
   await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
+  const section = page.getByTestId('payroll-stage-tasks').locator('.payroll-task-section');
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
-  await expect(page.getByTestId('payroll-stage-tasks')).toBeVisible();
+  await expectTaskSection(section, info.project.name === 'mobile');
   await stage(page, '核对结果');
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
+  await expectTaskSection(section, info.project.name === 'mobile');
   await stage(page, '工资审批');
-  await expect(page.getByTestId('payroll-stage-tasks')).toBeVisible();
+  await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('approval-tasks.png'), fullPage: true, animations: 'disabled' });
   await stage(page, '归档与发放');
-  await expect(page.getByTestId('payroll-stage-tasks')).toBeVisible();
+  await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('finish-tasks.png'), fullPage: true, animations: 'disabled' });

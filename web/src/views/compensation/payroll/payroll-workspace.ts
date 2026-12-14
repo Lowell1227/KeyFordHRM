@@ -1,5 +1,6 @@
 import type { PayrollSubject } from '@/types/payroll.types';
 import type { PayrollMonthlyStep, PayrollMonthlySummary } from '@/types/payroll-monthly.types';
+import { preparationHasCalculation } from './payroll-preparation';
 
 export type WorkspaceStage = 'prepare' | 'calculate' | 'check' | 'approve' | 'finish';
 export type WorkspaceSubject = PayrollSubject;
@@ -29,6 +30,9 @@ export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceS
   if (rows.some(row => row.state === 'error')) return { label: '待核实', tone: 'attention' };
   const steps = workspaceSteps(rows, stage).map(row => row.step);
   if (!steps.length) return { label: stage === 'check' ? '查看核对' : '按授权查看', tone: 'neutral' };
+  if (stage === 'prepare' && steps.some(step => step.status !== 'complete') && preparationHasCalculation(rows)) {
+    return { label: '已就绪', tone: 'complete' };
+  }
   if (steps.some(step => step.status === 'unavailable')) return { label: '待核实', tone: 'attention' };
   if (steps.some(step => step.status === 'blocked')) return { label: '待补齐', tone: 'attention' };
   if (steps.some(step => step.status === 'pending')) return { label: '待办', tone: 'pending' };

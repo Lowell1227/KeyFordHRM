@@ -172,7 +172,8 @@ function mountGuide(t, companies) {
   const m = new Module(filename, module); m.paths = Module._nodeModulePaths(root);
   const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
   const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
-  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : original(id);
+  const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section' }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
+  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   const component = m.exports.default; component.render = m.exports.render;
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -216,6 +217,9 @@ test('source task events are rechecked after link removal and suspension', async
 test('the only next-stage button appears after the selected companies meet the actual preparation conditions', async t => {
   const f = mountGuide(t, [preparationReady('a', step('deductions', 'blocked', { count: 0, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' }))]); await flush();
   assert.ok(button(f.host, '下一步：工资总表')); assert.equal(button(f.host, '下一步：工资总表').props.type, 'primary'); button(f.host, '下一步：工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
+  assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('guide-start')).length, 0);
+  assert.equal(walk(f.host).filter(node => node.props['data-testid'] === 'preparation-next-step').length, 1);
+  assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('unit-task-section')).length, 5);
   f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '下一步：工资总表'), undefined);
 });
 
@@ -239,7 +243,9 @@ test('an undated company receives only its row-level real record action, never a
 test('supervisor wait names remain accurate and completed review does not claim materials are ready', async t => {
   const f = mountGuide(t, [company('a', [step('parameters', 'waiting', { handler: '虚构直属主管', detail: '2份资料等待主管审核' })]), company('b', [step('parameters', 'complete', { count: 0, handler: null })])]); await flush();
   assert.match(textOf(f.host), /等待：虚构直属主管/); assert.match(textOf(f.host), /当前无待审/);
-  assert.match(textOf(f.host), /不代表草稿已提交或其他资料已齐全/);
+  const guide = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '提交资料与主管审核办理说明'); assert.ok(guide); guide.props.onClick(); await flush();
+  const dialog = walk(f.host).find(node => node.props.role === 'dialog'); assert.ok(dialog);
+  assert.match(textOf(dialog), /当前无待审仅表示没有待审单/); assert.match(textOf(dialog), /资料是否齐全看清单.*工资最终审批另行办理/);
 });
 
 test('extended preparation instructions open in one guide drawer and close when the scope is suspended', async t => {

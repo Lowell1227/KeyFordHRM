@@ -3,18 +3,20 @@ import { computed, ref, watch } from 'vue';
 import type { WorkspaceCompany } from './payroll-workspace';
 import PayrollTaskCounts from './PayrollTaskCounts.vue';
 import PayrollTaskGuideDrawer from './PayrollTaskGuideDrawer.vue';
+import PayrollTaskSection from './PayrollTaskSection.vue';
 import { currentPreparationTask, preparationCompanyState, preparationDateTask, preparationNextState, preparationPrimary, preparationTaskCounts, preparationTopics } from './payroll-preparation';
 import type { PreparationTaskItem } from './payroll-preparation';
 
 const props = defineProps<{ companies: WorkspaceCompany[]; suspended: boolean }>();
 const emit = defineEmits<{ 'open-task': [item: PreparationTaskItem]; 'show-calculation': [] }>();
-const primary = computed(() => props.suspended ? undefined : preparationPrimary(props.companies));
+const checking = computed(() => props.suspended || props.companies.some(company => company.state === 'loading'));
+const primary = computed(() => checking.value ? undefined : preparationPrimary(props.companies));
 const groups = computed(() => preparationTopics.map(topic => {
-  const rows = props.suspended ? [] : props.companies.map(company => ({ ...preparationCompanyState(company, topic.key), dateTask: topic.key === 'deductions' ? preparationDateTask(company) : undefined }));
+  const rows = checking.value ? [] : props.companies.map(company => ({ ...preparationCompanyState(company, topic.key), dateTask: topic.key === 'deductions' ? preparationDateTask(company) : undefined }));
   return { ...topic, rows,
     counts: props.suspended ? { pending: 0, complete: 0, other: ['正在核对范围'] } : preparationTaskCounts(props.companies, topic.key) };
 }));
-const reviews = computed(() => props.suspended ? [] : props.companies.map(company => preparationCompanyState(company, 'parameters')));
+const reviews = computed(() => checking.value ? [] : props.companies.map(company => preparationCompanyState(company, 'parameters')));
 const reviewCounts = computed(() => props.suspended ? { pending: 0, complete: 0, other: ['正在核对范围'] } : preparationTaskCounts(props.companies, 'parameters'));
 const reviewsClear = computed(() => reviews.value.length > 0 && reviews.value.every(row => row.decision === 'complete'));
 const countsKnown = computed(() => !props.suspended && props.companies.length > 0 && props.companies.some(company => company.state === 'ready') && !props.companies.some(company => company.state === 'loading'));
@@ -28,8 +30,8 @@ const guideActionable = computed(() => !props.suspended && props.companies.some(
 watch(() => [props.suspended, props.companies.map(row => `${row.subject.id}:${row.summary?.month ?? ''}`).join('|')], () => { guideOpen.value = false; guideKey.value = ''; });
 const instruction = computed(() => {
   if (props.suspended) return '正在核对当前公司范围，请稍候。';
+  if (checking.value) return '正在读取本月资料。';
   if (!props.companies.length) return '请先选择已获授权的发薪公司和工资归属月。';
-  if (nextState.value.ready) return '准备资料已就绪，可进入第2步。';
   if (primary.value?.key === 'parameters') return '先处理待你审核的资料，再继续核对本月准备项。';
   const index = preparationTopics.findIndex(topic => topic.key === primary.value?.key);
   return index >= 0 ? index === 0 ? '先完成第1步：设置或核对工资规则与发薪名单。' : `接着核对第${index + 1}步：${preparationTopics[index]!.title}。`
@@ -48,35 +50,30 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
 
 <template>
   <section class="preparation-guide" aria-label="本月工资资料准备清单" data-testid="payroll-preparation-guide">
-    <header class="guide-start" aria-live="polite">
+    <header v-if="!canCalculate" class="guide-start" aria-live="polite">
       <strong>{{ instruction }}</strong>
       <span v-if="primary">{{ primary.companyName }} · {{ primary.to!.label }}</span>
     </header>
     <ol class="preparation-steps">
       <li v-for="(group, index) in groups" :key="group.key" :data-testid="`preparation-step-${group.key}`">
-        <header class="step-heading"><span class="step-number">{{ index + 1 }}</span><h3>{{ group.title }}</h3><PayrollTaskCounts v-if="countsKnown" :pending="group.counts.pending" :complete="group.counts.complete" :other="group.counts.other" /><span v-else class="task-meta">{{ countFeedback }}</span><el-button class="guide-link" link type="primary" :aria-label="group.title + '办理说明'" :disabled="suspended" @click="showGuide(group.key)">办理说明</el-button></header>
-        <div :id="`preparation-body-${group.key}`" class="step-body">
-          <p v-if="suspended" class="preparation-empty" role="status">正在核对当前办理范围，完成后显示各公司状态。</p>
-          <p v-else-if="!companies.length" class="preparation-empty">暂无可核对的公司范围。</p>
-          <div v-else class="company-columns" aria-hidden="true"><span>发薪公司</span><span>状态</span><span>事项</span><span>操作</span></div>
-          <div v-for="row in group.rows" :key="row.subjectId" class="company-task">
+        <PayrollTaskSection :id="`preparation-body-${group.key}`" :title="group.title" :number="index + 1" :has-rows="group.rows.length > 0" :guide-label="group.title + '办理说明'" :guide-disabled="suspended" @guide="showGuide(group.key)">
+          <template #summary><PayrollTaskCounts v-if="countsKnown" :pending="group.counts.pending" :complete="group.counts.complete" :other="group.counts.other" /><span v-else-if="!checking && companies.length" class="task-meta">{{ countFeedback }}</span></template>
+          <div v-for="row in group.rows" :key="row.subjectId" class="company-task payroll-task-row">
             <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
             <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.dateTask" class="task-meta">在核算时填写实际发薪日；扣缴缺项回本步补齐送审。</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
-            <div class="company-actions"><el-button v-if="row.dateTask" type="primary" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录</el-button><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
+            <div class="company-actions payroll-task-action"><el-button v-if="row.dateTask" type="primary" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录</el-button><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
           </div>
-        </div>
+        </PayrollTaskSection>
       </li>
     </ol>
-    <section class="preparation-review" aria-label="提交资料与主管审核" data-testid="preparation-review">
-      <header><h3>提交资料与主管审核</h3><template v-if="countsKnown"><el-tag v-if="reviewsClear" type="info" size="small">当前无待审 {{ reviews.length }}</el-tag><PayrollTaskCounts v-else :pending="reviewCounts.pending" :complete="reviewCounts.complete" :other="reviewCounts.other" /></template><span v-else class="task-meta">{{ countFeedback }}</span><el-button class="guide-link" link type="primary" aria-label="提交资料与主管审核办理说明" :disabled="suspended" @click="showGuide('parameters')">办理说明</el-button></header>
-      <p class="review-explanation">{{ reviewsClear ? '当前无待审；资料是否齐全仍看上方清单。' : '无待审不代表草稿已提交或其他资料已齐全。' }}</p>
-      <div v-if="reviews.length" class="company-columns" aria-hidden="true"><span>发薪公司</span><span>状态</span><span>事项</span><span>操作</span></div>
-      <div v-for="row in reviews" :key="row.subjectId" class="company-task">
+    <PayrollTaskSection title="提交资料与主管审核" :has-rows="reviews.length > 0" guide-label="提交资料与主管审核办理说明" :guide-disabled="suspended" data-testid="preparation-review" @guide="showGuide('parameters')">
+      <template #summary><template v-if="countsKnown"><el-tag v-if="reviewsClear" type="info" size="small">当前无待审 {{ reviews.length }}</el-tag><PayrollTaskCounts v-else :pending="reviewCounts.pending" :complete="reviewCounts.complete" :other="reviewCounts.other" /></template><span v-else-if="!checking && companies.length" class="task-meta">{{ countFeedback }}</span></template>
+      <div v-for="row in reviews" :key="row.subjectId" class="company-task payroll-task-row">
         <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
         <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
-        <div class="company-actions"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="task-meta no-action">—</span></div>
+        <div class="company-actions payroll-task-action"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="task-meta no-action">—</span></div>
       </div>
-    </section>
+    </PayrollTaskSection>
     <footer v-if="canCalculate" class="calculation-note" data-testid="preparation-next-step"><p>{{ nextState.detail }}</p><el-button type="primary" :disabled="suspended" @click="showCalculation">下一步：工资总表</el-button></footer>
     <PayrollTaskGuideDrawer v-model="guideOpen" :title="guideTitle">
       <template v-if="guideTopic">
@@ -95,21 +92,13 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
 <style scoped>
 .preparation-guide { min-width: 0; font-size: 13px; line-height: 21px; }
 .guide-start { display: grid; gap: 3px; padding: 0 0 10px; }.guide-start > span { color: var(--el-text-color-regular); font-size: 12px; }
-.preparation-steps { padding: 0; margin: 0; list-style: none; border-top: 1px solid var(--el-border-color-lighter); }
-.preparation-steps > li { border-bottom: 1px solid var(--el-border-color-lighter); }
-.step-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 9px; min-height: 42px; padding: 9px 0 5px; }.step-heading h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.guide-link { margin-left: auto; }.guide-details { margin: 12px 0; }.guide-details dt { margin-top: 12px; font-weight: 600; }.guide-details dd { margin: 4px 0 0; line-height: 22px; }
-.step-number { flex: 0 0 22px; width: 22px; height: 22px; line-height: 22px; border-radius: 50%; background: var(--el-fill-color); text-align: center; font-size: 12px; }
-.step-body { padding: 0 0 8px; }.company-detail p, .calculation-note p { margin: 0; }
-.company-task, .company-columns { display: grid; grid-template-columns: minmax(105px,.9fr) minmax(120px,1fr) minmax(180px,2fr) minmax(115px,.9fr); gap: 12px; align-items: start; }.company-task { padding: 9px 0; border-bottom: 1px solid var(--el-border-color-extra-light); }.company-columns { padding: 6px 0 2px; font-size: 12px; color: var(--el-text-color-secondary); }
-.company-task:last-child { border-bottom: 0; }.company-name { font-weight: 500; }.company-status { min-width: 0; }.company-status :deep(.el-tag) { height: auto; min-height: 22px; white-space: normal; }.task-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; color: var(--el-text-color-regular); }
-.company-actions { display: grid; justify-items: start; gap: 6px; }
-.company-task :deep(.el-button) { margin: 0; height: auto; min-height: 24px; white-space: normal; text-align: left; justify-self: start; }.preparation-empty { margin: 8px 0 0; color: var(--el-text-color-regular); }
-.preparation-review { margin-top: 16px; }.preparation-review header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }.preparation-review h3 { margin: 0; font-size: 13px; font-weight: 600; }.preparation-review header > span { font-size: 12px; color: var(--el-text-color-regular); }.review-explanation { margin: 5px 0; color: var(--el-text-color-regular); }
+.preparation-steps { padding: 0; margin: 0; list-style: none; }
+.guide-details { margin: 12px 0; }.guide-details dt { margin-top: 12px; font-weight: 600; }.guide-details dd { margin: 4px 0 0; line-height: 22px; }
+.company-detail p, .calculation-note p { margin: 0; }
+.task-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; color: var(--el-text-color-regular); }
 .calculation-note { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--el-color-primary-light-7); border-radius: 6px; background: var(--el-color-primary-light-9); color: var(--el-text-color-regular); }.calculation-note :deep(.el-button) { min-height: 40px; margin: 0; flex-shrink: 0; font-weight: 600; }
 .preparation-guide p, .preparation-guide strong, .preparation-guide span, .company-detail { min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 1100px) { .company-columns { display: none; }.company-task { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px 12px; }.company-detail { grid-column: 1 / -1; }.company-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; } }
 @media (max-width: 768px) {
-  .guide-link { min-height: 44px; }.company-task { padding: 9px 0; }.company-task :deep(.el-button) { min-height: 44px; max-width: 100%; }.company-actions .no-action { display: none; }.calculation-note { align-items: stretch; flex-direction: column; gap: 10px; }.calculation-note :deep(.el-button) { width: 100%; min-height: 44px; }
+  .calculation-note { align-items: stretch; flex-direction: column; gap: 10px; }.calculation-note :deep(.el-button) { width: 100%; min-height: 44px; }
 }
 </style>
