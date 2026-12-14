@@ -51,7 +51,7 @@ function openTask(item: ReturnType<typeof workspaceItems>[number]) {
   const target = workspaceLink(step, item.subjectId, month.value);
   if (target) {
     const query: Record<string, string> = { ...target.query };
-    if (step.key === 'roster' && target.path === '/payroll/standards') query.tab = 'rules';
+    if (target.path === '/payroll/standards' && (step.key === 'roster' || step.key === 'deductions')) query.tab = 'rules';
     window.open(router.resolve({ ...target, query }).href, '_blank', 'noopener,noreferrer');
   }
 }

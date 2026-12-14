@@ -104,7 +104,18 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await expect(target.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(new URL(page.url()).searchParams.get('stage')).toBe('prepare');
   await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
+  const targetCompany = new URL(target.url()).searchParams.get('subjectId');
   await target.close();
+
+  const prerequisite = tasks.getByTestId('preparation-step-deductions').getByRole('button', { name: '核对发薪范围', exact: true }).first();
+  const deductionTarget = await openInNewTab(page, () => prerequisite.click());
+  await expect(deductionTarget).toHaveURL(/\/payroll\/standards\?/);
+  const deductionQuery = new URL(deductionTarget.url()).searchParams;
+  expect(deductionQuery.get('month')).toBe('2026-11');
+  expect(deductionQuery.get('subjectId')).toBe(targetCompany);
+  await expect(deductionTarget.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
+  await deductionTarget.close();
 });
 
 test('没有薪酬授权的员工不能进入工资工作区', async ({ page }) => {
