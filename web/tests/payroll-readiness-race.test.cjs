@@ -61,6 +61,7 @@ function fixture(t, integrated = false) {
       const pending = deferred(); confirmations.push(pending); return pending.promise;
     } } },
     '@element-plus/icons-vue': {}, '@/api/payroll.api': { payrollApi: api, payrollError: async error => error.message },
+    '@/api/payroll-monthly.api': { payrollMonthlyApi: { monthly: async () => undefined } },
     '@/stores/auth.store': { useAuthStore: () => auth },
     '@/utils/preview-mode': { isLocalPreview: true },
   };

@@ -64,6 +64,8 @@ async function standards(t, options = {}) {
     'vue-router': { useRoute: () => ({ query: { subjectId: 'subject', month: '2037-01' } }), useRouter: () => ({ push: async value => navigations.push(value) }), onBeforeRouteLeave() {} },
     'element-plus': { ElMessageBox: {} }, '@element-plus/icons-vue': {},
     '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'operator' } }) },
+    '@/api/payroll-monthly.api': { payrollMonthlyApi: { monthly: async () => undefined } },
     '@/api/payroll.api': { payrollApi: {
       standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (_, month) => options.employees?.(month) ?? [],
       operators: async () => [{ id: 'p', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [], employeeScopeCandidates: async () => people,
@@ -314,15 +316,22 @@ test('deduction review compares changed field values, pay date and evidence with
   assert.equal(JSON.stringify(previous).includes('3500'), false);
 });
 
-test('standard applicability includes mid-month and actionable outside-period drafts; all versions stay available', async t => {
+test('standards separate published rows from my in-month drafts and keep every revision available', async t => {
   const { vm } = await standards(t, { standards: [
     { id: 'current', status: 'active', effectiveFrom: '2037-01-15', effectiveTo: null },
     { id: 'past', status: 'active', effectiveFrom: '2036-12-01', effectiveTo: '2036-12-31' },
-    { id: 'draft', status: 'draft', effectiveFrom: '2037-03-01' },
+    { id: 'draft', status: 'draft', createdById: 'operator', effectiveFrom: '2037-01-01' },
+    { id: 'returned', status: 'returned', createdById: 'operator', effectiveFrom: '2037-01-01' },
+    { id: 'other-owner', status: 'draft', createdById: 'other', effectiveFrom: '2037-01-01' },
+    { id: 'later', status: 'draft', createdById: 'operator', effectiveFrom: '2037-03-01' },
+    { id: 'waiting', status: 'pending', createdById: 'operator', effectiveFrom: '2037-01-01' },
   ] });
   vm.open.value = false; await vm.load();
-  assert.deepEqual(vm.rows.value.map(row => row.id), ['current', 'draft']);
-  vm.versionRange.value = 'all'; assert.deepEqual(vm.rows.value.map(row => row.id), ['current', 'past', 'draft']);
+  assert.deepEqual(vm.rows.value.map(row => row.id), ['current']);
+  vm.versionRange.value = 'mine'; assert.deepEqual(vm.rows.value.map(row => row.id), ['draft', 'returned']);
+  assert.equal(vm.waiting.value, 1);
+  assert.equal(vm.canSubmitDraft(vm.standards.value.find(row => row.id === 'other-owner')), false);
+  vm.versionRange.value = 'all'; assert.equal(vm.rows.value.length, 7);
 });
 
 test('deduction applicability uses an explicitly chosen actual pay date, never the attribution month', async t => {

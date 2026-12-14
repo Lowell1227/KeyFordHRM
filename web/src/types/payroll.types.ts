@@ -48,7 +48,7 @@ export interface PayrollAttendanceSyncJob {
   createdAt: string; updatedAt: string; finishedAt: string | null; canCancel: boolean; canRetry: boolean;
 }
 export interface PayrollStandardInput { subjectId: string; employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: 'included' | 'included_fixed' | 'additional' | 'none' | null; evidence: string }
-export interface PayrollStandard extends PayrollStandardInput { id: string; version: number; status: string; employee?: {name: string; employeeNo: string | null} }
+export interface PayrollStandard extends PayrollStandardInput { id: string; version: number; status: string; createdById?: string | null; employee?: {name: string; employeeNo: string | null} }
 export interface PayrollPerformanceMapping { cycleIds: string[]; coefficients: Partial<Record<'A' | 'B' | 'C' | 'D', string>>; sourceKind?: 'manual' | 'official' | 'fictional' | null; manualAmounts?: Record<string, string>; coefficientVersion?: string | null; evidenceRef?: string | null }
 export interface PayrollWorkCalendar { sourceVersion: string; evidenceRef: string; days: Array<{ workDate: string; units: string }> }
 export interface PayrollRuleConfig {
@@ -67,7 +67,7 @@ export interface PayrollRuleConfig {
   performance: Record<string, PayrollPerformanceMapping>;
 }
 export interface PayrollRuleInput { subjectId: string; effectiveFrom: string; effectiveTo?: string; config: PayrollRuleConfig }
-export interface PayrollRule extends PayrollRuleInput { id: string; version: number; status: string }
+export interface PayrollRule extends PayrollRuleInput { id: string; version: number; status: string; createdById?: string | null }
 export interface PayrollContributionSettings { status: string; ruleVersion: string; evidenceRef: string; contributionDate: string; effectiveFrom: string; effectiveTo: string | null; items: Array<{code: string; base: string; rate: string}> }
 export type PayrollTaxAmount = 'exemptIncome' | 'standardDeduction' | 'specialDeduction' | 'additionalDeduction' | 'otherDeduction' | 'taxRelief';
 export interface PayrollDeductionLedgerSettings {

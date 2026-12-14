@@ -7,7 +7,10 @@ import BusinessListPage from '@/components/common/business-list/BusinessListPage
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import { payrollApi, payrollError } from '@/api/payroll.api';
+import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
+import { useAuthStore } from '@/stores/auth.store';
 import type { PayrollStandard, PayrollStandardInput, PayrollRule, PayrollRuleInput, PayrollEmployee, PayrollScopeCandidate, PayrollOperator, PayrollCycle, PayrollPerformanceMapping } from '@/types/payroll.types';
+import type { PayrollMonthlySummary } from '@/types/payroll-monthly.types';
 import PayrollScope from './PayrollScope.vue';
 import PayrollWorkCalendarEditor from './PayrollWorkCalendarEditor.vue';
 import PayrollManualPerformanceEditor from './PayrollManualPerformanceEditor.vue';
@@ -20,12 +23,13 @@ import { isLocalPreview } from '@/utils/preview-mode';
 import { newPerformanceMapping, manualPerformanceErrors, performanceMappingsPayload } from './payroll-manual-performance-form';
 import { usePayrollScope } from './usePayrollScope';
 import { isDecimal, parameterAppliesInMonth } from './payroll-state';
+import { preparationCompanyState } from './payroll-preparation';
 
 const { subjects, subjectId, month, has, error, loading, refreshAccess } = usePayrollScope(['payroll_edit'], { persistQuery: true });
 const tab = ref(useRoute().query.tab === 'rules' ? 'rules' : 'standards');
 const employeeFilter = ref(typeof useRoute().query.employeeId === 'string' ? String(useRoute().query.employeeId) : '');
-const versionRange = ref('applicable');
-const router = useRouter();
+const versionRange = ref('published');
+const router = useRouter(), auth = useAuthStore();
 const parameterStatus = (value: string) => ({ active: '已发布', draft: '草稿', pending: '待主管审核', returned: '已退回', disabled: '历史' }[value] ?? value);
 const standards = ref<PayrollStandard[]>([]), rules = ref<PayrollRule[]>([]);
 const employees = ref<PayrollEmployee[]>([]), operators = ref<PayrollOperator[]>([]), cycles = ref<PayrollCycle[]>([]);
@@ -39,11 +43,37 @@ const directApproval = computed(() => rule.value.config.approvalMode === 'approv
 function useDirectApproval() { rule.value.config.approvalMode = 'approval_only'; rule.value.config.reviewers = []; }
 const history = ref<PayrollStandard | PayrollRule>();
 const savedDraft = ref<{ kind: 'standard' | 'rule'; row: PayrollStandard | PayrollRule }>();
-const activeRule = computed(() => rules.value.find(row => row.status === 'active' && parameterAppliesInMonth(row, month.value)));
+const monthSummary = ref<PayrollMonthlySummary>();
 const historyPresentation = computed(() => history.value ? { kind: 'config' in history.value ? 'rule' as const : 'standard' as const, snapshot: { ...history.value, effectiveTo: history.value.effectiveTo ?? null }, previousParameterId: null, scopeEmployees: employees.value, manualEmployees: employees.value } : undefined);
-const rows = computed<Array<PayrollStandard | PayrollRule>>(() => (tab.value === 'standards' ? standards.value : rules.value).filter(row =>
-  (versionRange.value === 'all' || parameterAppliesInMonth(row, month.value) || ['draft', 'pending', 'returned'].includes(row.status))
-  && (tab.value !== 'standards' || !employeeFilter.value || 'employeeId' in row && row.employeeId === employeeFilter.value)));
+const tabRecords = computed<Array<PayrollStandard | PayrollRule>>(() => tab.value === 'standards' ? standards.value : rules.value);
+function canSubmitDraft(row: PayrollStandard | PayrollRule) {
+  return has('payroll_edit') && !!auth.user?.id && row.createdById === auth.user.id && ['draft', 'returned'].includes(row.status);
+}
+const mine = computed(() => tabRecords.value.filter(row => parameterAppliesInMonth(row, month.value) && canSubmitDraft(row)));
+const waiting = computed(() => tabRecords.value.filter(row => row.status === 'pending' && parameterAppliesInMonth(row, month.value)).length);
+const rows = computed(() => {
+  const records = versionRange.value === 'all' ? tabRecords.value : versionRange.value === 'mine' ? mine.value
+    : tabRecords.value.filter(row => row.status === 'active' && parameterAppliesInMonth(row, month.value));
+  return records.filter(row => tab.value !== 'standards' || !employeeFilter.value || 'employeeId' in row && row.employeeId === employeeFilter.value);
+});
+const emptyText = computed(() => versionRange.value === 'mine' && !mine.value.length ? '本月暂无待我送审资料'
+  : employeeFilter.value ? '该员工暂无符合条件的资料'
+    : versionRange.value === 'published' ? '本月暂无已发布资料' : '暂无资料记录');
+const monthTask = computed(() => {
+  const subject = subjects.value.find(row => row.id === subjectId.value), summary = monthSummary.value;
+  if (!subject || !summary || summary.subjectId !== subjectId.value || summary.month !== month.value) return null;
+  const company = { subject, state: 'ready' as const, summary };
+  const roster = preparationCompanyState(company, 'roster');
+  if (tab.value === 'standards' && summary.roster.included === 0 && roster.decision === 'you') {
+    return { title: '先核对发薪名单', detail: '名单和工资规则审核后，再录入个人工资标准。', ready: false, showRules: true, hasRoster: false };
+  }
+  const item = tab.value === 'rules' ? roster : preparationCompanyState(company, 'standards');
+  const ready = item.decision === 'complete';
+  const title = tab.value === 'rules'
+    ? ready ? '本月发薪名单已核对' : '本月发薪名单待核对'
+    : ready ? '本月工资标准与绩效已齐' : '本月工资标准与绩效待核对';
+  return { title, detail: item.detail, ready, showRules: false, hasRoster: roster.decision === 'complete' };
+});
 const mappings = ref<Array<PayrollPerformanceMapping & { month: string }>>([]);
 const manualPeople = reactive<Record<string, { employees: PayrollScopeCandidate[]; loading: boolean; error: string }>>({});
 const scopePeople = ref<PayrollScopeCandidate[]>([]), scopeLoading = ref(false), scopeError = ref('');
@@ -78,14 +108,22 @@ function beforeCloseForm() { void closeForm(false); }
 onBeforeRouteLeave(mayClose);
 async function load() {
   const request = ++sequence;
+  const subject = subjectId.value, period = month.value;
+  monthSummary.value = undefined;
   standards.value = []; rules.value = []; employees.value = []; operators.value = []; cycles.value = [];
-  if (!subjectId.value || !month.value) return;
+  if (!subject || !period) return;
   error.value = '';
   loading.value = true;
   try {
-    const [s, r, people] = await Promise.all([payrollApi.standards(subjectId.value), payrollApi.rules(subjectId.value), payrollApi.employees(subjectId.value, month.value)]);
+    const [s, r, people, summary] = await Promise.all([
+      payrollApi.standards(subject),
+      payrollApi.rules(subject),
+      payrollApi.employees(subject, period),
+      payrollMonthlyApi.monthly(subject, period).catch(() => undefined),
+    ]);
     if (request !== sequence) return;
     standards.value = s; rules.value = r; employees.value = people;
+    monthSummary.value = summary;
     if (has('payroll_edit')) {
       const [o, c] = await Promise.all([payrollApi.operators(subjectId.value), payrollApi.cycles(subjectId.value)]);
       if (request !== sequence) return;
@@ -294,7 +332,9 @@ async function save() {
       config.performance = performanceMappingsPayload(mappings.value);
       savedDraft.value = { kind: 'rule', row: await payrollApi.createRule({ subjectId: subjectId.value, effectiveFrom: r.effectiveFrom, effectiveTo: r.effectiveTo || undefined, config }) };
     }
-    open.value = false; await load();
+    open.value = false;
+    if (savedDraft.value?.row && parameterAppliesInMonth(savedDraft.value.row, month.value)) versionRange.value = 'mine';
+    await load();
   } catch (cause) { formError.value = await payrollError(cause); }
   finally { busy.value = false; }
 }
@@ -314,48 +354,60 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
   <BusinessListPage variant="record" :loading="loading">
     <template #filters>
       <PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy || open" @refresh="refresh">
-        <el-button v-if="has('payroll_edit')" type="primary" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">{{ tab === 'standards' ? '新增工资标准' : '新增规则' }}</el-button>
+        <el-button v-if="has('payroll_edit')" :type="monthTask?.ready ? 'default' : 'primary'" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">{{ tab === 'standards' ? '新增工资标准' : '新增规则' }}</el-button>
       </PayrollScope>
       <el-tabs v-model="tab"><el-tab-pane label="工资标准" name="standards" /><el-tab-pane label="工资规则" name="rules" /></el-tabs>
-      <div class="version-filters"><el-segmented v-model="versionRange" :options="[{label:'本月适用及待办',value:'applicable'},{label:'全部版本',value:'all'}]" /><el-select v-if="tab==='standards'" v-model="employeeFilter" aria-label="工资标准员工" placeholder="全部员工" filterable clearable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
+      <div class="version-filters">
+        <el-segmented v-model="versionRange" :options="[{label:'本月已发布',value:'published'},{label:'待我送审',value:'mine'},{label:'全部记录',value:'all'}]" />
+        <el-select v-if="tab==='standards'" v-model="employeeFilter" aria-label="工资标准员工" placeholder="全部员工" filterable clearable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select>
+      </div>
+      <p class="revision-note">每次保存新草稿会增加一版。算薪按已审核资料和生效日期取用。</p>
     </template>
     <template #feedback>
       <el-alert v-if="error" :title="error" type="error" :closable="false" />
-      <el-alert v-else-if="savedDraft" title="草稿已保存，尚未生效" type="success" :closable="false">
-        <p>下一步：提交经办人的直属主管审核。名单与规则发布后，录入个人工资标准；人工绩效可随规则草稿一并填写。</p>
+      <el-alert v-else-if="savedDraft" title="草稿已保存，待送审" type="success" :closable="false">
+        <p>请提交直属主管审核。</p>
         <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy || open" @click="submit(savedDraft.kind, savedDraft.row)">提交主管审核</el-button>
       </el-alert>
-      <el-alert v-else-if="!isLocalPreview && subjectId && !loading && !rules.length" title="尚未配置工资规则" type="info" :closable="false">
-        <p>先维护发薪人员、工作日日历及计薪规则，提交经办人的直属主管审核。</p>
-        <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy || open" @click="tab = 'rules'; edit('rule')">新建工资规则</el-button>
+      <el-alert v-else-if="subjectId && !loading" :title="monthTask?.title || '本月办理状态待核实'" :type="monthTask?.ready ? 'success' : 'info'" :closable="false">
+        <p v-if="monthTask">{{ monthTask.detail }}</p>
+        <div v-if="monthTask?.showRules || mine.length || waiting" class="month-task-actions">
+          <el-button v-if="monthTask?.showRules" link type="primary" @click="tab = 'rules'; versionRange = 'published'">查看工资规则</el-button>
+          <el-button v-if="mine.length && versionRange !== 'mine'" link type="primary" @click="versionRange = 'mine'">待我送审 {{ mine.length }} 份</el-button>
+          <span v-if="waiting">待主管审核 {{ waiting }} 份</span>
+        </div>
       </el-alert>
-      <el-alert v-else-if="!isLocalPreview && subjectId && !loading && rules.length && !activeRule" title="本月发薪名单与规则尚未发布" type="info" :closable="false">
-        <p>先提交名单及规则，由经办人的直属主管审核；发布后再录个人工资标准。工资批次另按已配置的审批流程办理。</p>
-        <el-button link type="primary" @click="tab = 'rules'">查看规则草稿</el-button><el-button link type="primary" @click="nextPage('/payroll/parameter-reviews')">查看主管审核进度</el-button>
-      </el-alert>
-      <div v-if="activeRule && !loading" class="month-next" role="status"><span>{{ month }} 名单与规则已发布 · 下一步：{{ standards.some(row => row.status === 'active') ? '核对个人标准、扣缴资料及考勤' : '录入个人工资标准' }}</span><el-button v-if="has('payroll_edit')" link type="primary" :disabled="open || busy" @click="tab = 'standards'; edit('standard')">录入工资标准</el-button><el-button link type="primary" @click="nextPage('/payroll/deductions')">社保、公积金与个税</el-button><el-button v-if="has('attendance_edit') || has('attendance_seal')" link type="primary" @click="nextPage('/payroll/attendance')">考勤核对</el-button><el-button link type="primary" @click="nextPage('/payroll/batches')">工资计算记录</el-button></div>
+      <details v-if="!error && !loading && !savedDraft && monthTask?.hasRoster" class="related-tasks">
+        <summary>相关办理</summary>
+        <div class="month-task-actions">
+          <el-button v-if="tab === 'rules'" link type="primary" @click="tab = 'standards'; versionRange = 'published'">查看工资标准</el-button>
+          <el-button link type="primary" @click="nextPage('/payroll/deductions')">社保、公积金与个税</el-button>
+          <el-button v-if="has('attendance_edit') || has('attendance_seal')" link type="primary" @click="nextPage('/payroll/attendance')">考勤核对</el-button>
+          <el-button link type="primary" @click="nextPage('/payroll/batches')">工资计算记录</el-button>
+        </div>
+      </details>
     </template>
     <template #desktop-list>
-      <el-table :data="rows" height="100%" empty-text="尚未配置">
+      <el-table :data="rows" height="100%" :empty-text="emptyText">
         <el-table-column v-if="tab === 'standards'" label="员工" min-width="140"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column>
-        <el-table-column prop="version" label="版本" width="70" /><el-table-column label="状态" width="120"><template #default="{ row }">{{ parameterStatus(row.status) }}</template></el-table-column>
+        <el-table-column label="修订版本" width="100"><template #default="{ row }">第 {{ row.version }} 版</template></el-table-column><el-table-column label="状态" width="120"><template #default="{ row }">{{ parameterStatus(row.status) }}</template></el-table-column>
         <el-table-column label="适用期间" min-width="150"><template #default="{ row }">{{ parameterAppliesInMonth(row as PayrollStandard | PayrollRule,month) ? `${month} 期间内` : '其他期间' }}</template></el-table-column>
         <el-table-column label="生效日期" min-width="120"><template #default="{ row }">{{ row.effectiveFrom.slice(0, 10) }}</template></el-table-column><el-table-column label="结束日期" min-width="120"><template #default="{ row }">{{ row.effectiveTo?.slice(0, 10) || '长期' }}</template></el-table-column>
         <el-table-column v-if="tab === 'standards'" label="月标准" min-width="120"><template #default="{ row }">{{ row.fixedMonthly ?? '待配置' }}</template></el-table-column>
         <el-table-column label="操作" min-width="250" fixed="right"><template #default="{ row }">
-          <el-button link type="primary" @click="showHistory(row)">版本依据</el-button>
+          <el-button link type="primary" @click="showHistory(row)">查看依据</el-button>
           <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy" @click="edit(tab === 'standards' ? 'standard' : 'rule', row)">复制草稿</el-button>
-          <el-button v-if="has('payroll_edit') && ['draft', 'returned'].includes(row.status)" link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
+          <el-button v-if="canSubmitDraft(row as PayrollStandard | PayrollRule)" link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
         </template></el-table-column>
       </el-table>
     </template>
     <template #mobile-list>
-      <MobileResultCard v-for="row in rows" :key="row.id"><template #title>{{ 'employeeId' in row ? employeeName(row.employeeId) : '工资规则' }} · V{{ row.version }}</template><template #status>{{ parameterStatus(row.status) }}</template><div>{{ parameterAppliesInMonth(row,month) ? `${month} 期间内` : '其他期间' }}</div><div>{{ row.effectiveFrom.slice(0, 10) }} 至 {{ row.effectiveTo?.slice(0, 10) || '长期' }}</div><div v-if="'fixedMonthly' in row">月标准：{{ row.fixedMonthly ?? '待配置' }}</div><template #actions>
-        <el-button link type="primary" @click="history = row">版本依据</el-button>
+      <MobileResultCard v-for="row in rows" :key="row.id"><template #title>{{ 'employeeId' in row ? employeeName(row.employeeId) : '工资规则' }} · 第 {{ row.version }} 版</template><template #status>{{ parameterStatus(row.status) }}</template><div>{{ parameterAppliesInMonth(row,month) ? `${month} 期间内` : '其他期间' }}</div><div>{{ row.effectiveFrom.slice(0, 10) }} 至 {{ row.effectiveTo?.slice(0, 10) || '长期' }}</div><div v-if="'fixedMonthly' in row">月标准：{{ row.fixedMonthly ?? '待配置' }}</div><template #actions>
+        <el-button link type="primary" @click="showHistory(row)">查看依据</el-button>
         <el-button v-if="has('payroll_edit')" link type="primary" :disabled="busy" @click="edit(tab === 'standards' ? 'standard' : 'rule', row)">复制草稿</el-button>
-        <el-button v-if="has('payroll_edit') && ['draft', 'returned'].includes(row.status)" link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
+        <el-button v-if="canSubmitDraft(row)" link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
       </template></MobileResultCard>
-      <el-empty v-if="!rows.length" description="暂无对应配置" />
+      <el-empty v-if="!rows.length" :description="emptyText" />
     </template>
     <template #detail>
       <BusinessDetailDrawer :model-value="open" :title="kind === 'standard' ? '工资标准草稿' : '工资规则草稿'" variant="wide" :saving="busy" :before-close="beforeCloseForm" @update:model-value="closeForm">
@@ -439,10 +491,19 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
 h3 { font-size: 15px; margin: 22px 0 14px; }
 .mapping-row { border-top: 1px solid var(--el-border-color-lighter); padding-top: 14px; }
 .form-feedback { margin-top: 16px; }
-.month-next {display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:13px;line-height:1.6;}
+.month-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.month-task-actions .el-button { margin-left: 0; }
+.related-tasks { padding: 6px 12px; color: var(--el-text-color-regular); font-size: 13px; }
+.related-tasks summary { min-height: 32px; line-height: 32px; cursor: pointer; }
+.revision-note { margin: 8px 0 0; color: var(--el-text-color-regular); font-size: 12px; line-height: 1.6; }
 .form-note {font-size:13px;color:var(--el-text-color-secondary);line-height:1.6;overflow-wrap:anywhere;}
 :deep(.el-form-item__error) {position:static;line-height:1.5;overflow-wrap:anywhere;}
 :deep(.el-form-item__label) {height:auto;line-height:1.5;overflow-wrap:anywhere;}
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-@media(max-width:768px) { .form-grid { grid-template-columns: minmax(0,1fr); } .coefficient-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+@media(max-width:768px) {
+  .form-grid { grid-template-columns: minmax(0,1fr); }
+  .coefficient-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .related-tasks summary, .related-tasks .el-button { min-height: 44px; }
+  .related-tasks summary { line-height: 44px; }
+}
 </style>

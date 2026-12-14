@@ -92,11 +92,14 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     has: () => true, error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} };
   loaded.require = id => {
     if (id === '@/utils/preview-mode') return { isLocalPreview: true };
+    if (id === '@/stores/auth.store') return { useAuthStore: () => ({ user: { id: 'operator' } }) };
+    if (id === '@/api/payroll-monthly.api') return { payrollMonthlyApi: { monthly: async () => undefined } };
     if (id === 'vue-router') return { onBeforeRouteLeave() {}, useRoute: () => ({ query: {} }), useRouter: () => ({ push: async () => {} }) };
     if (id === 'element-plus') return { ElMessageBox: { confirm: async message => { confirmations.push(message); throw Error('keep editing'); } } };
     if (id === '@element-plus/icons-vue' || id.endsWith('.vue')) return {};
     if (id === './usePayrollScope') return { usePayrollScope: () => scope };
     if (id === './payroll-manual-performance-form') return load();
+    if (id === './payroll-preparation') return { preparationCompanyState() {} };
     if (id === './payroll-state') return { isDecimal: value => /^\d+(\.\d+)?$/.test(value) };
     if (id === '@/api/payroll.api') return { payrollError: async error => error.message, payrollApi: {
       standards: async () => standards, rules: async () => [], operators: async () => [{ id: '44444444-4444-4444-8444-444444444444', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [],

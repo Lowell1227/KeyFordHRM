@@ -123,3 +123,51 @@ test('多选总表查看个人明细，刷新和返回保留公司范围', async
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids.split(',')));
   await expect(rows).toHaveCount(4);
 });
+
+test('工资资料区分本月发布和待我送审，并说明修订版本及历史记录', async ({ page }, info) => {
+  const companies = await login(page), company = companies.find(subject => subject.name.endsWith('甲'));
+  expect(company).toBeDefined();
+  const writes: string[] = [];
+  await page.route('**/api/v1/**', route => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(route.request().method())) return route.continue();
+    writes.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
+    return route.abort('blockedbyclient');
+  });
+  await page.goto(`/payroll/standards?month=2026-10&subjectId=${company!.id}&tab=standards`);
+  await expect(page.getByRole('heading', { name: '工资资料', exact: true })).toBeVisible();
+  await expect(page.getByTestId('business-list-page')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByRole('tab', { name: '工资标准', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const filters = page.locator('.version-filters');
+  await expect(filters.getByRole('radio', { name: '本月已发布', exact: true })).toBeChecked();
+  await expect(page.getByText('本月工资标准与绩效已齐', { exact: true })).toBeVisible();
+  const records = info.project.name === 'mobile'
+    ? page.locator('.mobile-result-list .mobile-result-card:visible')
+    : page.locator('.desktop-result-table .el-table__body tr.el-table__row:visible');
+  await expect(records).toHaveCount(2);
+  for (const row of await records.all()) {
+    await expect(row).toContainText('已发布');
+    await expect(row).toContainText('第 1 版');
+  }
+  if (info.project.name !== 'mobile') await expect(page.getByRole('columnheader', { name: '修订版本', exact: true })).toBeVisible();
+  await expect(page.getByText(/每次保存新草稿会增加一版/)).toBeVisible();
+  const evidence = page.getByRole('button', { name: '查看依据', exact: true }).filter({ visible: true }).first();
+  await evidence.click();
+  const detail = page.getByRole('dialog', { name: '版本依据', exact: true });
+  await expect(detail).toBeVisible(); await expect(detail.getByText('高级追溯 · 完整版本', { exact: true })).toBeVisible();
+  await detail.getByRole('button', { name: '关闭此对话框', exact: true }).click(); await expect(detail).toBeHidden();
+  await filters.getByText('待我送审', { exact: true }).click();
+  await expect(filters.getByRole('radio', { name: '待我送审', exact: true })).toBeChecked();
+  await expect(page.getByText('本月暂无待我送审资料', { exact: true }).filter({ visible: true })).toBeVisible(); await expect(records).toHaveCount(0);
+  await filters.getByText('全部记录', { exact: true }).click(); await expect(records).toHaveCount(2);
+  await page.screenshot({ path: info.outputPath('salary-standard-revisions.png'), fullPage: true, animations: 'disabled' });
+  await page.goto(`/payroll/standards?month=2026-11&subjectId=${company!.id}&tab=standards`);
+  await expect(page.getByTestId('business-list-page')).toHaveAttribute('aria-busy', 'false');
+  await expect(page.getByText('先核对发薪名单', { exact: true })).toBeVisible();
+  await expect(filters.getByRole('radio', { name: '本月已发布', exact: true })).toBeChecked();
+  await filters.getByText('全部记录', { exact: true }).click(); await expect(records).toHaveCount(2);
+  for (const row of await records.all()) await expect(row).toContainText('2026-10');
+  expect(new URL(page.url()).searchParams.get('subjectId')).toBe(company!.id);
+  expect(new URL(page.url()).searchParams.get('month')).toBe('2026-11');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(writes).toEqual([]);
+});
