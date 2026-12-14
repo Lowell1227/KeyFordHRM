@@ -75,6 +75,16 @@ function prepare() {
   });
   rowErrors.value = drafts.value.map(() => ({})); phase.value = 'entry';
 }
+async function restartPreparation() {
+  if (busy.value || !['entry', 'preview'].includes(phase.value)) return;
+  try {
+    await ElMessageBox.confirm('返回人员与日期，已填写的个人资料会清除。', '重做本次草稿',
+      { confirmButtonText: '返回重做', cancelButtonText: '继续填写' });
+  } catch { return; }
+  if (!props.modelValue || busy.value || !['entry', 'preview'].includes(phase.value)) return;
+  drafts.value = []; rowErrors.value = []; error.value = ''; paste.value = ''; pasteOpen.value = false; pasteErrors.value = [];
+  phase.value = 'people';
+}
 function cell(index: number, key: string, value: string) {
   try { drafts.value[index]!.settings = withDeductionAmount(drafts.value[index]!.settings, key, value); rowErrors.value[index] = {}; }
   catch (cause) { error.value = (cause as Error).message; }
@@ -102,6 +112,11 @@ function keepRow() {
   drafts.value[activeIndex.value] = clone(activeDraft.value);
   rowErrors.value[activeIndex.value] = deductionDraftErrors(activeDraft.value);
   activeDraft.value = undefined; activeIndex.value = -1;
+}
+const rowChanged = computed(() => !!activeDraft.value && JSON.stringify(activeDraft.value) !== rowBaseline);
+function resetRow() {
+  if (rowReadonly.value || !rowChanged.value) return;
+  activeDraft.value = JSON.parse(rowBaseline) as PayrollDeductionProfileInput;
 }
 function validate(existing = props.profiles) {
   rowErrors.value = drafts.value.map(input => {
@@ -151,10 +166,10 @@ async function saveAll() {
         <div class="preview-rows"><section v-for="(draft, index) in drafts" :key="draft.employeeId" class="preview-row"><strong>{{ name(draft.employeeId) }}</strong><span>发薪日：{{ draft.payDate }}</span><span>个税规则：{{ draft.settings.tax.ruleVersion || '待配置' }}</span><span>累计收入：{{ draft.settings.tax.opening.income || '待核对' }} · 已扣个税：{{ draft.settings.tax.opening.taxPaid || '待核对' }}</span><template v-if="phase === 'result'"><strong>{{ outcomeLabels[results[index]?.status ?? 'not_sent'] }}</strong><span>{{ results[index]?.message ?? '尚未发送' }}</span></template><template v-else><span>{{ issueSummary(index) || '资料已校验' }}</span></template><el-button link type="primary" @click="editRow(index)">查看本次资料</el-button></section></div>
       </template>
     </div>
-    <template #footer><el-button :disabled="busy" @click="close(false)">{{ phase === 'result' ? '返回列表核对' : '关闭' }}</el-button><el-button v-if="phase === 'preview'" :icon="ArrowLeft" :disabled="busy" @click="phase = 'entry'">返回修改</el-button><el-button v-if="phase === 'people'" type="primary" :icon="ArrowRight" @click="prepare">准备个人草稿</el-button><el-button v-if="phase === 'entry'" type="primary" :icon="Check" @click="preview">校验并预览</el-button><el-button v-if="phase === 'preview'" type="primary" :disabled="!!issueCount" :loading="busy" @click="saveAll">逐条保存草稿</el-button></template>
+    <template #footer><el-button :disabled="busy" @click="close(false)">{{ phase === 'result' ? '返回列表核对' : '关闭' }}</el-button><el-button v-if="phase === 'entry' || phase === 'preview'" :disabled="busy" @click="restartPreparation">重做本次草稿</el-button><el-button v-if="phase === 'preview'" :icon="ArrowLeft" :disabled="busy" @click="phase = 'entry'">返回修改</el-button><el-button v-if="phase === 'people'" type="primary" :icon="ArrowRight" @click="prepare">准备个人草稿</el-button><el-button v-if="phase === 'entry'" type="primary" :icon="Check" @click="preview">校验并预览</el-button><el-button v-if="phase === 'preview'" type="primary" :disabled="!!issueCount" :loading="busy" @click="saveAll">逐条保存草稿</el-button></template>
     <BusinessDetailDrawer :model-value="!!activeDraft" :title="activeDraft ? name(activeDraft.employeeId) : '个人资料'" variant="wide" :before-close="() => closeRow(false)" @update:model-value="closeRow">
       <div v-if="activeDraft" ref="rowRoot" class="row-editor"><el-form label-position="top" :disabled="rowReadonly"><el-form-item label="目标发薪日" :error="activeErrors.payDate"><el-date-picker v-model="activeDraft.payDate" type="date" value-format="YYYY-MM-DD" /></el-form-item></el-form><el-segmented v-model="rowSection" :options="[{ value: 'contributions', label: '个人缴费' }, { value: 'tax', label: '个税与累计' }]" /><PayrollDeductionSettingsForm v-model="activeDraft.settings" :section="rowSection" :disabled="rowReadonly" :errors="activeErrors" /></div>
-      <template #footer><el-button @click="closeRow(false)">关闭</el-button><el-button v-if="!rowReadonly" type="primary" @click="keepRow">应用到本次草稿</el-button></template>
+      <template #footer><el-button @click="closeRow(false)">关闭</el-button><el-button v-if="!rowReadonly && rowChanged" @click="resetRow">撤销填写</el-button><el-button v-if="!rowReadonly" type="primary" @click="keepRow">应用到本次草稿</el-button></template>
     </BusinessDetailDrawer>
   </BusinessDetailDrawer>
 </template>

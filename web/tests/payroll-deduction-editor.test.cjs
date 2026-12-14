@@ -35,6 +35,7 @@ async function mount(t, file, props = {}, api = {}) {
     if (id === 'element-plus') return { ElMessageBox: { confirm: async (...args) => { messages.push(args); if (confirm.reject) throw new Error('cancel'); } } };
     if (id === '@element-plus/icons-vue') return {};
     if (id === 'vue-router') return { useRoute: () => ({query:{}}), useRouter: () => ({ push: async () => {} }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} };
+    if (id === '@/stores/auth.store') return { useAuthStore: () => ({ user: { id: 'fictional-editor' } }) };
     if (id === './usePayrollScope') return { usePayrollScope: () => ({ subjectId: vue.ref('subject'), month: vue.ref('2037-02'), subjects: vue.ref([]), error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} }) };
     if (id === '@/api/payroll.api') return { payrollApi: defaultApi, payrollError: async error => error.message ?? error.response?.data?.message ?? 'request failed' };
     if (id === './payroll-deduction-form') return formHelpers();

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue';
 import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
+import { useAuthStore } from '@/stores/auth.store';
 import { ElMessageBox } from 'element-plus';
 import { Plus, ArrowLeft, ArrowRight, DocumentCopy } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
@@ -14,7 +15,8 @@ import { emptyDeductionSettings, deductionDraftErrors, deductionErrorStep, copyD
 import { payrollApi, payrollError } from '@/api/payroll.api';
 import type { PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollEmployee } from '@/types/payroll.types';
 
-const route = useRoute();
+const route = useRoute(), auth = useAuthStore();
+const draftLink = computed(() => typeof route.query.draftId === 'string' ? route.query.draftId : '');
 const personalLink = computed(() => route.query.employeeId !== undefined || route.query.payDate !== undefined);
 const linkError = computed(() => {
   if (!personalLink.value) return '';
@@ -25,8 +27,11 @@ const linkError = computed(() => {
   if (typeof route.query.payDate !== 'string' || !validDeductionDate(route.query.payDate)) return '个人资料链接的发薪日期无效，请返回月度工资重新选择';
   return '';
 });
-const {subjects,subjectId,month,error,loading,refreshAccess} = usePayrollScope(['payroll_edit'], { persistQuery: true, strictRequestedSubject: personalLink });
+const {subjects,subjectId,month,error,loading,refreshAccess} = usePayrollScope(['payroll_edit'], {
+  persistQuery: true, strictRequestedSubject: () => personalLink.value || !!draftLink.value,
+});
 const router = useRouter(), rows = ref<PayrollDeductionProfile[]>([]), employees = ref<PayrollEmployee[]>([]);
+const draftLinkError = ref('');
 const personalScopeVerified = ref(false);
 const loadedFor = ref(''), actualPayDate = ref(typeof route.query.payDate === 'string' ? route.query.payDate : ''), versionRange = ref(actualPayDate.value ? 'applicable' : 'all');
 const employeeFilter = ref(typeof route.query.employeeId === 'string' ? route.query.employeeId : '');
@@ -43,6 +48,7 @@ const filterEmployees = computed(() => {
 const open = ref(false), readonly = ref(false), busy = ref(false), formError = ref(''), fields = ref<Record<string,string>>({});
 const bulkOpen = ref(false), bulkBusy = ref(false), unknownSave = ref(false);
 const copySource = ref<PayrollDeductionProfile>(), commonSourceId = ref(''), carryReference = ref(''), copyDate = ref('');
+const redoSource = ref<PayrollDeductionProfile>();
 const payDateConfirmed = ref(false), step = ref<DeductionStep>('identity'), editorRoot = ref<HTMLElement>();
 const viewedEmployee = ref('');
 const approvedSources = computed(() => rows.value.filter(row => row.subjectId === subjectId.value && row.status === 'active'));
@@ -50,9 +56,12 @@ const mayCarry = computed(() => !!copySource.value && canCarryDeductionOpening(c
 const steps: Array<{ value: DeductionStep; label: string }> = [{ value: 'identity', label: '人员与发薪日' }, { value: 'contributions', label: '个人缴费' }, { value: 'tax', label: '个税与累计' }];
 const stepOptions = computed(() => steps.map(item => { const count = Object.keys(fields.value).filter(key => deductionErrorStep(key) === item.value).length; return { value: item.value, label: count ? `${item.label} · ${count}` : item.label }; }));
 const blank = (): PayrollDeductionProfileInput => ({subjectId:subjectId.value,employeeId:'',payDate:'',settings:emptyDeductionSettings()});
-const form = ref(blank()); let baseline = '', sequence = 0, personalSequence = 0, editorContext = '';
+const form = ref(blank()), baseline = ref('');
+const hasChanges = computed(() => baseline.value !== JSON.stringify(form.value) ||
+  !!(commonSourceId.value || carryReference.value || payDateConfirmed.value));
+let sequence = 0, personalSequence = 0, editorContext = '';
 onScopeDispose(() => { ++sequence; ++personalSequence; });
-const status = (value: string) => ({draft:'草稿',pending:'待主管审核',returned:'已退回',active:'已发布'}[value] ?? value);
+const status = (value: string) => ({draft:'草稿',pending:'待主管审核',returned:'已退回',active:'已发布',disabled:'历史'}[value] ?? value);
 async function load() {
   const request = ++sequence, subject = subjectId.value, period = month.value, context = contextKey();
   const current = () => request === sequence && context === contextKey();
@@ -76,7 +85,7 @@ async function refresh() {
   if (!personalLink.value) { const before=subjectId.value;await refreshAccess();if(before===subjectId.value)await load();return; }
   const request = ++personalSequence;
   personalScopeVerified.value = false; sequence++; rows.value=[]; employees.value=[]; loadedFor.value='';
-  open.value=false; bulkOpen.value=false; copySource.value=undefined; form.value=blank(); editorContext='';actualPayDate.value='';employeeFilter.value='';
+  open.value=false; bulkOpen.value=false; copySource.value=undefined; redoSource.value=undefined; form.value=blank(); editorContext='';actualPayDate.value='';employeeFilter.value='';
   if (linkError.value) { subjectId.value=''; error.value=linkError.value; loading.value=false; return; }
   await refreshAccess();
   if (request !== personalSequence || !personalLink.value) {
@@ -92,30 +101,63 @@ watch([() => route.query.subjectId, () => route.query.month, () => route.query.e
   if (personalLink.value) void refresh();
 }, { flush: 'sync' });
 watch([subjectId,month],()=>{
-  open.value=false;bulkOpen.value=false;copySource.value=undefined;form.value=blank();editorContext='';actualPayDate.value='';employeeFilter.value='';
+  open.value=false;bulkOpen.value=false;copySource.value=undefined;redoSource.value=undefined;form.value=blank();editorContext='';actualPayDate.value='';employeeFilter.value='';
   void load();
 },{flush:'sync'}); onMounted(refresh);
 function validRow(row: PayrollDeductionProfile) {
   return ready.value && row.subjectId === subjectId.value && rows.value.some(current => current.id === row.id
     && current.subjectId === row.subjectId && current.version === row.version && current.status === row.status && current.employeeId === row.employeeId && current.payDate === row.payDate);
 }
-function edit(value?: unknown, viewOnly=false) {
+const owns = (row: unknown) => !!auth.user?.id && (row as PayrollDeductionProfile).createdById === auth.user.id;
+const canRedo = (row: unknown) => owns(row) && ['draft', 'returned'].includes((row as PayrollDeductionProfile).status);
+function edit(value?: unknown, viewOnly=false, redo=false) {
   const row = value as PayrollDeductionProfile | undefined;
   if(busy.value || !ready.value || row && !validRow(row)){error.value='公司、月份或资料已变化，请刷新后再办理';return;}
+  if (redo && (!row || !canRedo(row))) return;
   editorContext=contextKey();
-  copySource.value = !viewOnly ? row : undefined;
+  copySource.value = viewOnly || redo ? undefined : row;
+  redoSource.value = redo ? row : undefined;
   viewedEmployee.value = row ? `${row.employee.name} ${row.employee.employeeNo ?? ''}` : '';
-  form.value = row ? viewOnly ? {subjectId:row.subjectId,employeeId:row.employeeId,payDate:row.payDate.slice(0,10),settings:JSON.parse(JSON.stringify(row.settings))} : copyDeductionForPayDate(row, '') : blank();
+  if (row && (viewOnly || redo)) {
+    form.value = { subjectId: row.subjectId, employeeId: row.employeeId, payDate: row.payDate.slice(0, 10),
+      settings: JSON.parse(JSON.stringify(row.settings)) };
+  } else {
+    form.value = row ? copyDeductionForPayDate(row, '') : blank();
+  }
   if(!row){if(employees.value.some(person=>person.id===employeeFilter.value))form.value.employeeId=employeeFilter.value;form.value.payDate=actualPayDate.value;}
   readonly.value=viewOnly;fields.value={};formError.value='';unknownSave.value=false;step.value='identity';
   commonSourceId.value='';carryReference.value='';copyDate.value='';payDateConfirmed.value=false;
-  baseline=JSON.stringify(form.value);open.value=true;
+  baseline.value=JSON.stringify(form.value);open.value=true;
+}
+watch([ready, draftLink], async ([loaded, id]) => {
+  draftLinkError.value = '';
+  if (!loaded || !id || open.value || personalLink.value || route.query.subjectId !== subjectId.value) return;
+  const row = rows.value.find(item => item.id === id);
+  if (!row || !canRedo(row)) {
+    draftLinkError.value = '原草稿已变化，请在扣缴资料记录中核对';
+    return;
+  }
+  edit(row, false, true);
+  const { draftId: _, ...query } = route.query;
+  await router.replace({ query });
+});
+async function resetFilling() {
+  if (!hasChanges.value || busy.value || readonly.value || unknownSave.value) return;
+  const context = editorContext;
+  try {
+    await ElMessageBox.confirm('恢复打开时的内容？本次未保存的填写将清除。', '撤销填写',
+      { confirmButtonText: '恢复内容', cancelButtonText: '继续填写' });
+  } catch { return; }
+  if (!open.value || busy.value || context !== contextKey() || context !== editorContext) return;
+  form.value = JSON.parse(baseline.value) as PayrollDeductionProfileInput;
+  commonSourceId.value = ''; carryReference.value = ''; copyDate.value = ''; payDateConfirmed.value = false;
+  fields.value = {}; formError.value = ''; step.value = 'identity';
 }
 async function mayClose() {
   if(busy.value)return false;
   if(!open.value)return true;
   if(unknownSave.value){try{await ElMessageBox.confirm('保存结果待核实。关闭后请先在列表核对该员工和发薪日，不要重复创建。','核对保存结果',{confirmButtonText:'返回列表核对',cancelButtonText:'留在此页'});return true;}catch{return false;}}
-  if(!open.value || readonly.value || baseline===JSON.stringify(form.value))return true;
+  if(readonly.value || !hasChanges.value)return true;
   try {await ElMessageBox.confirm('放弃尚未保存的修改？','离开编辑',{confirmButtonText:'放弃修改',cancelButtonText:'继续编辑'});return true;}catch{return false;}
 }
 async function close(value:boolean){if(!value&&await mayClose()){open.value=false;if(unknownSave.value)await load();}}
@@ -158,13 +200,18 @@ function applyCommonRules() {
 async function save() {
   if(busy.value||readonly.value||unknownSave.value)return;
   if(!open.value || !ready.value || editorContext!==contextKey() || form.value.subjectId!==subjectId.value
-    || copySource.value && !validRow(copySource.value)){formError.value='公司、月份或来源资料已变化，请返回列表重新核对';return;}
+    || copySource.value && !validRow(copySource.value)
+    || redoSource.value && (!validRow(redoSource.value) || !canRedo(redoSource.value))){formError.value='公司、月份或来源资料已变化，请返回列表重新核对';return;}
   validate();formError.value='';
   if(!employees.value.some(person=>person.id===form.value.employeeId))fields.value.employeeId='该员工不在本月已审核发薪范围内，请核对工资规则';
   if(copySource.value && form.value.employeeId!==copySource.value.employeeId){fields.value.employeeId='个人复制不能更换员工，请另建资料并套用公共规则';}
   if(Object.keys(fields.value).length){await focusError();return;}
   busy.value=true;
-  try {await payrollApi.createDeductionProfile(form.value);open.value=false;await load();}
+  try {
+    const redo = redoSource.value;
+    await payrollApi.createDeductionProfile(form.value, redo && { replacesDraftId: redo.id, expectedVersion: redo.version });
+    open.value=false;await load();
+  }
   catch(cause) {
     formError.value=await payrollError(cause);
     if(deductionSaveUncertain(cause)){unknownSave.value=true;formError.value='保存结果待核实，请先返回列表核对；本页不会重复创建。';}
@@ -178,12 +225,29 @@ async function save() {
 }
 async function submit(value:unknown) {
   const row=value as PayrollDeductionProfile;
-  if(busy.value || !validRow(row) || !['draft','returned'].includes(row.status)){error.value='公司、月份或资料已变化，请刷新后再提交';return;}
+  if(busy.value || !validRow(row) || !canRedo(row)){error.value='公司、月份或资料已变化，请刷新后再提交';return;}
   const subject=subjectId.value,period=month.value,context=contextKey();
   busy.value=true;error.value='';let releaseId='';
   try {releaseId=(await payrollApi.submitParameter('deduction',row.id,row.version)).id;}
   catch(cause){const message=await payrollError(cause);if(context===contextKey())error.value=message;}finally{busy.value=false;}
   if(releaseId && context===contextKey())await router.push({path:'/payroll/parameter-reviews',query:{subjectId:subject,month:period,releaseId}});
+}
+async function openPendingReview(value: unknown) {
+  const row = value as PayrollDeductionProfile;
+  if (busy.value || !owns(row) || row.status !== 'pending' || !validRow(row)) return;
+  const subject = subjectId.value, period = month.value, user = auth.user?.id, context = contextKey();
+  busy.value = true; draftLinkError.value = '';
+  try {
+    const releases = await payrollApi.parameterReleases(subject);
+    if (context !== contextKey() || user !== auth.user?.id) return;
+    const release = releases.find(item => item.kind === 'deduction' && item.status === 'pending'
+      && item.deductionId === row.id && item.parameterVersion === row.version && item.submittedById === user);
+    if (release) await router.push({ path: '/payroll/parameter-reviews', query: { subjectId: subject, month: period, releaseId: release.id } });
+    else { await load(); draftLinkError.value = '该申请状态已变化，请核对最新记录'; }
+  } catch (cause) {
+    const message = await payrollError(cause);
+    if (context === contextKey() && user === auth.user?.id) draftLinkError.value = message;
+  } finally { busy.value = false; }
 }
 </script>
 <template>
@@ -191,21 +255,45 @@ async function submit(value:unknown) {
     <template #filters><PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy||open||bulkOpen" @refresh="refresh"><el-button type="primary" :icon="Plus" :disabled="busy||open||bulkOpen||!ready" @click="edit()">新增扣缴资料</el-button><el-button :icon="DocumentCopy" :disabled="busy||open||bulkOpen||!ready||!employees.length" @click="bulkOpen=true">批量准备草稿</el-button></PayrollScope>
       <div class="deduction-filters"><el-segmented v-model="versionRange" :options="[{label:'全部版本',value:'all'},{label:'发薪日适用及待办',value:'applicable'}]" /><el-date-picker v-if="versionRange==='applicable'" v-model="actualPayDate" type="date" value-format="YYYY-MM-DD" aria-label="实际发薪日" placeholder="实际发薪日" clearable /><el-select v-model="employeeFilter" aria-label="扣缴资料员工" placeholder="全部员工" clearable filterable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
     </template>
-    <template #feedback><el-alert v-if="error" type="error" :title="error" :closable="false"/></template>
+    <template #feedback><el-alert v-if="error || draftLinkError" type="error" :title="error || draftLinkError" :closable="false"/></template>
     <template #desktop-list><el-table :data="visibleRows" height="100%" empty-text="暂无对应扣缴资料">
       <el-table-column label="员工" min-width="140"><template #default="{row}">{{row.employee.name}}</template></el-table-column>
       <el-table-column label="发薪日" width="120"><template #default="{row}">{{row.payDate.slice(0,10)}}</template></el-table-column>
       <el-table-column prop="version" label="版本" width="70"/><el-table-column label="状态" width="125"><template #default="{row}">{{status(row.status)}}</template></el-table-column>
       <el-table-column label="个税规则" min-width="150"><template #default="{row}">{{row.settings.tax.ruleVersion}}</template></el-table-column>
-      <el-table-column label="操作" min-width="260" fixed="right"><template #default="{row}"><el-button link type="primary" :disabled="busy||!ready" @click="edit(row,true)">查看</el-button><el-button link type="primary" :disabled="busy||!ready" @click="edit(row)">复制草稿</el-button><el-button v-if="['draft','returned'].includes(row.status)" link type="primary" :disabled="busy||!ready" @click="submit(row)">提交主管审核</el-button></template></el-table-column>
+      <el-table-column label="操作" min-width="260" fixed="right">
+        <template #default="{row}">
+          <el-button link type="primary" :disabled="busy || !ready" @click="edit(row, true)">查看</el-button>
+          <el-button v-if="canRedo(row)" link type="primary" :disabled="busy || !ready" @click="edit(row, false, true)">重做草稿</el-button>
+          <el-button v-else link type="primary" :disabled="busy || !ready" @click="edit(row)">复制草稿</el-button>
+          <el-button v-if="canRedo(row)" link type="primary" :disabled="busy || !ready" @click="submit(row)">提交主管审核</el-button>
+          <el-button v-else-if="owns(row) && row.status === 'pending'" link type="primary" :disabled="busy || !ready" @click="openPendingReview(row)">查看待审申请</el-button>
+        </template>
+      </el-table-column>
     </el-table></template>
-    <template #mobile-list><MobileResultCard v-for="row in visibleRows" :key="row.id"><template #title>{{row.employee.name}} · V{{row.version}}</template><template #status>{{status(row.status)}}</template><div>发薪日：{{row.payDate.slice(0,10)}}</div><div>个税规则：{{row.settings.tax.ruleVersion}}</div><template #actions><el-button link type="primary" :disabled="busy||!ready" @click="edit(row,true)">查看</el-button><el-button link type="primary" :disabled="busy||!ready" @click="edit(row)">复制草稿</el-button><el-button v-if="['draft','returned'].includes(row.status)" link type="primary" :disabled="busy||!ready" @click="submit(row)">提交主管审核</el-button></template></MobileResultCard><el-empty v-if="!visibleRows.length" description="暂无对应扣缴资料"/></template>
+    <template #mobile-list>
+      <MobileResultCard v-for="row in visibleRows" :key="row.id">
+        <template #title>{{row.employee.name}} · V{{row.version}}</template>
+        <template #status>{{status(row.status)}}</template>
+        <div>发薪日：{{row.payDate.slice(0,10)}}</div>
+        <div>个税规则：{{row.settings.tax.ruleVersion}}</div>
+        <template #actions>
+          <el-button link type="primary" :disabled="busy || !ready" @click="edit(row, true)">查看</el-button>
+          <el-button v-if="canRedo(row)" link type="primary" :disabled="busy || !ready" @click="edit(row, false, true)">重做草稿</el-button>
+          <el-button v-else link type="primary" :disabled="busy || !ready" @click="edit(row)">复制草稿</el-button>
+          <el-button v-if="canRedo(row)" link type="primary" :disabled="busy || !ready" @click="submit(row)">提交主管审核</el-button>
+          <el-button v-else-if="owns(row) && row.status === 'pending'" link type="primary" :disabled="busy || !ready" @click="openPendingReview(row)">查看待审申请</el-button>
+        </template>
+      </MobileResultCard>
+      <el-empty v-if="!visibleRows.length" description="暂无对应扣缴资料"/>
+    </template>
     <template #detail>
       <PayrollDeductionBatchEditor :key="contextKey()" v-model="bulkOpen" :subject-id="subjectId" :month="month" :employees="employees" :profiles="rows" @changed="load" @busy="bulkBusy=$event" />
-      <BusinessDetailDrawer :model-value="open" :title="readonly?'扣缴资料':copySource?'复制本员工扣缴草稿':'扣缴资料草稿'" variant="wide" :saving="busy" :before-close="()=>close(false)" @update:model-value="close">
+      <BusinessDetailDrawer :model-value="open" :title="readonly?'扣缴资料':redoSource?'重做扣缴草稿':copySource?'复制本员工扣缴草稿':'扣缴资料草稿'" variant="wide" :saving="busy" :before-close="()=>close(false)" @update:model-value="close">
         <div ref="editorRoot" class="deduction-editor">
           <el-segmented v-model="step" :options="stepOptions" :disabled="busy||unknownSave" class="deduction-steps" />
           <el-alert v-if="formError" :title="formError" type="error" :closable="false" />
+          <p v-if="redoSource" class="deduction-note">新草稿保存后，原草稿转为历史记录。</p>
           <el-form v-if="step==='identity'" label-position="top" :disabled="busy||readonly||unknownSave">
             <el-form-item label="员工" :error="fields.employeeId"><span v-if="copySource||readonly" data-testid="deduction-copy-employee">{{viewedEmployee}}{{copySource?' · 仅复制本员工':''}}</span><el-select v-else v-model="form.employeeId" filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`"/></el-select></el-form-item>
             <el-form-item label="目标发薪日" :error="fields.payDate"><el-date-picker v-model="form.payDate" type="date" value-format="YYYY-MM-DD" @change="targetDateChanged" /></el-form-item>
@@ -223,7 +311,7 @@ async function submit(value:unknown) {
           </el-form>
           <PayrollDeductionSettingsForm v-else v-model="form.settings" :section="step==='contributions'?'contributions':'tax'" :disabled="busy||readonly||unknownSave" :errors="fields" />
         </div>
-        <template #footer><el-button :disabled="busy" @click="close(false)">{{unknownSave?'返回列表核对':'关闭'}}</el-button><el-button v-if="step!=='identity'" :icon="ArrowLeft" :disabled="busy||unknownSave" @click="step=step==='tax'?'contributions':'identity'">上一步</el-button><el-button v-if="step!=='tax'" :icon="ArrowRight" :disabled="busy||unknownSave" @click="readonly?(step=step==='identity'?'contributions':'tax'):advance()">下一步</el-button><el-button v-if="!readonly&&step==='tax'" type="primary" :loading="busy" :disabled="unknownSave" @click="save">保存草稿</el-button></template>
+        <template #footer><el-button :disabled="busy" @click="close(false)">{{unknownSave?'返回列表核对':'关闭'}}</el-button><el-button v-if="!readonly && hasChanges && !unknownSave" :disabled="busy" @click="resetFilling">撤销填写</el-button><el-button v-if="step!=='identity'" :icon="ArrowLeft" :disabled="busy||unknownSave" @click="step=step==='tax'?'contributions':'identity'">上一步</el-button><el-button v-if="step!=='tax'" :icon="ArrowRight" :disabled="busy||unknownSave" @click="readonly?(step=step==='identity'?'contributions':'tax'):advance()">下一步</el-button><el-button v-if="!readonly&&step==='tax'" type="primary" :loading="busy" :disabled="unknownSave" @click="save">保存草稿</el-button></template>
       </BusinessDetailDrawer>
     </template>
   </BusinessListPage>

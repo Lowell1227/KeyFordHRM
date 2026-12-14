@@ -85,7 +85,7 @@ export interface PayrollDeductionSettings {
     current: Record<PayrollTaxAmount, string> };
 }
 export interface PayrollDeductionProfileInput { subjectId: string; employeeId: string; payDate: string; settings: PayrollDeductionSettings }
-export interface PayrollDeductionProfile extends PayrollDeductionProfileInput { id: string; version: number; status: string; employee: {name: string; employeeNo: string | null} }
+export interface PayrollDeductionProfile extends PayrollDeductionProfileInput { id: string; version: number; status: string; createdById?: string | null; employee: {name: string; employeeNo: string | null} }
 export interface PayrollParameterRelease {
   id: string; subjectId: string; kind: 'standard' | 'rule' | 'deduction'; standardId: string | null; ruleId: string | null; deductionId?: string | null;
   attempt: number; parameterVersion: number; previousParameterId: string | null;

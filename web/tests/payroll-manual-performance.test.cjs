@@ -100,7 +100,6 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     if (id === './usePayrollScope') return { usePayrollScope: () => scope };
     if (id === './payroll-manual-performance-form') return load();
     if (id === './payroll-preparation') return { preparationCompanyState() {} };
-    if (id === './payroll-state') return { isDecimal: value => /^\d+(\.\d+)?$/.test(value) };
     if (id === '@/api/payroll.api') return { payrollError: async error => error.message, payrollApi: {
       standards: async () => standards, rules: async () => [], operators: async () => [{ id: '44444444-4444-4444-8444-444444444444', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
       employees: async (subject, month) => { reads.push([subject, month]); return employeesForMonth(month); },
@@ -108,6 +107,7 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     } };
     if (id.startsWith('./') && fs.existsSync(path.resolve(path.dirname(viewFile), `${id}.ts`))) {
       const file = path.resolve(path.dirname(viewFile), `${id}.ts`), helper = new Module(file, module);
+      helper.require = loaded.require;
       helper._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
       return helper.exports;
     }

@@ -18,6 +18,8 @@ import { PayrollAttendanceWindowService, readAttendanceWindowSeal, resolvePayrol
 import { hasHrCapability } from '@/auth/hr-capabilities';
 import { PayrollEmploymentOverlapException, PayrollPolicyWithScope, payrollScopeEmploymentDays, payrollScopeMatches, payrollScopeSources, readFormalPayrollEmployments, readPayrollScopeCandidates, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
 
+type PayrollDraftSource = { subjectId: string; replacesDraftId?: string; expectedVersion?: number };
+
 export interface PayrollAttendanceScope { employeeIds: string[]; from: string; to: string }
 export interface PayrollAttendanceSync {
   subjectId: string; month: string; sourceKey: string; input: PayrollAttendanceInput;
@@ -470,7 +472,22 @@ export class PayrollDataService {
     return this.prisma.payrollDeductionProfile.findMany({ where: { subjectId, domain },
       include: { employee: { select: { name: true, employeeNo: true } } }, orderBy: [{ payDate: 'desc' }, { version: 'desc' }], take: 500 });
   }
-  async saveDeductions(input: { subjectId: string; employeeId: string; payDate: string; settings: unknown }, actor: AuthUser) {
+  private async archiveDraftForRedo(tx: Prisma.TransactionClient, kind: 'standard' | 'rule' | 'deduction',
+    input: PayrollDraftSource, domain: PayrollDomain, actor: AuthUser) {
+    const { replacesDraftId, expectedVersion } = input;
+    if (replacesDraftId === undefined && expectedVersion === undefined) return;
+    if (!isUUID(replacesDraftId) || typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion) || expectedVersion < 1) {
+      throw new BadRequestException('重做草稿须指定原草稿及版本');
+    }
+    const where = { id: replacesDraftId, subjectId: input.subjectId, domain, version: expectedVersion,
+      createdById: actor.id, status: { in: ['draft', 'returned'] }, activatedAt: null };
+    const data = { status: 'disabled' };
+    const { count } = kind === 'standard' ? await tx.payrollStandard.updateMany({ where, data })
+      : kind === 'rule' ? await tx.payrollPolicy.updateMany({ where, data })
+        : await tx.payrollDeductionProfile.updateMany({ where, data });
+    if (count !== 1) throw new ConflictException('原草稿已变化或不属于你，请刷新后核对');
+  }
+  async saveDeductions(input: PayrollDraftSource & { employeeId: string; payDate: string; settings: unknown }, actor: AuthUser) {
     return this.prisma.$transaction(async tx => {
       await this.access.assert(tx, actor, input.subjectId, 'payroll_edit'); const domain = await this.domain(tx);
       await lockPayrollSubject(tx, input.subjectId, domain);
@@ -478,17 +495,19 @@ export class PayrollDataService {
       await this.access.assert(tx, actor, input.subjectId, 'payroll_edit');
       const payDate = payrollDate(input.payDate), settings = normalizeDeductionSettings(input, input.settings);
       await this.employeeForWrite(tx, input.subjectId, input.employeeId, domain);
+      await this.archiveDraftForRedo(tx, 'deduction', input, domain, actor);
       const latest = await tx.payrollDeductionProfile.findFirst({ where: { subjectId: input.subjectId, domain, employeeId: input.employeeId, payDate }, orderBy: { version: 'desc' } });
       const result = await tx.payrollDeductionProfile.create({ data: { subjectId: input.subjectId, employeeId: input.employeeId, domain, payDate,
         effectiveFrom: payDate, effectiveTo: payDate, settings: payrollJson(settings), version: (latest?.version ?? 0) + 1, createdById: actor.id } });
-      await this.event(tx, input.subjectId, actor.id, 'deduction_draft', { deductionId: result.id }); return result;
+      await this.event(tx, input.subjectId, actor.id, 'deduction_draft', { deductionId: result.id,
+        ...(input.replacesDraftId ? { replacedDraftId: input.replacesDraftId } : {}) }); return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
   async rules(subjectId: string, actor: AuthUser) {
     await this.access.assert(this.prisma, actor, subjectId, 'payroll_edit'); const domain = await this.domain(this.prisma);
     return this.prisma.payrollPolicy.findMany({ where: { subjectId, domain }, orderBy: { version: 'desc' }, take: 50 });
   }
-  async saveStandard(input: { subjectId: string; employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: string | null; evidence: string }, actor: AuthUser) {
+  async saveStandard(input: PayrollDraftSource & { employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: string | null; evidence: string }, actor: AuthUser) {
     return this.prisma.$transaction(async tx => {
       await this.access.assert(tx, actor, input.subjectId, 'payroll_edit'); const domain = await this.domain(tx); await lockPayrollSubject(tx, input.subjectId, domain);
       await lockPayrollAuthorization(tx, input.subjectId);
@@ -500,14 +519,16 @@ export class PayrollDataService {
         throw new BadRequestException('含在月薪的绩效按固定标准计发，请清除另行配置的个人绩效基数');
       }
       await this.employeeForWrite(tx, input.subjectId, input.employeeId, domain);
+      await this.archiveDraftForRedo(tx, 'standard', input, domain, actor);
       const latest = await tx.payrollStandard.findFirst({ where: { subjectId: input.subjectId, employeeId: input.employeeId, domain }, orderBy: { version: 'desc' } });
       const result = await tx.payrollStandard.create({ data: { subjectId: input.subjectId, employeeId: input.employeeId, domain, version: (latest?.version ?? 0) + 1,
         effectiveFrom: from, effectiveTo: to, fixedMonthly: payrollDecimal(input.fixedMonthly, true), performanceBase: payrollDecimal(input.performanceBase, true), performanceMode: input.performanceMode,
         evidence: input.evidence.trim(), createdById: actor.id } });
-      await this.event(tx, input.subjectId, actor.id, 'standard_draft', { standardId: result.id }); return result;
+      await this.event(tx, input.subjectId, actor.id, 'standard_draft', { standardId: result.id,
+        ...(input.replacesDraftId ? { replacedDraftId: input.replacesDraftId } : {}) }); return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
-  async saveRule(input: { subjectId: string; effectiveFrom: string; effectiveTo?: string; config: unknown }, actor: AuthUser) {
+  async saveRule(input: PayrollDraftSource & { effectiveFrom: string; effectiveTo?: string; config: unknown }, actor: AuthUser) {
     return this.prisma.$transaction(async tx => {
       await this.access.assert(tx, actor, input.subjectId, 'payroll_edit'); const domain = await this.domain(tx); await lockPayrollSubject(tx, input.subjectId, domain);
       await lockPayrollAuthorization(tx, input.subjectId);
@@ -527,9 +548,11 @@ export class PayrollDataService {
             scope.affiliationCompanyIds?.length ? { from, to } : undefined).filter(row => payrollScopeMatches(scope, row.employeeId, row.employment.contractSubjectId)).map(row => row.employeeId) : []);
         if (Object.keys(mapping.manualAmounts ?? {}).some(id => !eligible.has(id))) throw new BadRequestException('人工绩效人员不在本主体当月有效任职范围');
       }
+      await this.archiveDraftForRedo(tx, 'rule', input, domain, actor);
       const latest = await tx.payrollPolicy.findFirst({ where: { subjectId: input.subjectId, domain }, orderBy: { version: 'desc' } });
       const result = await tx.payrollPolicy.create({ data: { subjectId: input.subjectId, domain, version: (latest?.version ?? 0) + 1, effectiveFrom: from, effectiveTo: to, config: payrollJson(config), createdById: actor.id } });
-      await this.event(tx, input.subjectId, actor.id, 'rule_draft', { ruleId: result.id }); return result;
+      await this.event(tx, input.subjectId, actor.id, 'rule_draft', { ruleId: result.id,
+        ...(input.replacesDraftId ? { replacedDraftId: input.replacesDraftId } : {}) }); return result;
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
   async activate(kind: 'standard' | 'rule', id: string, actor: AuthUser) {

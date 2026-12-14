@@ -10,6 +10,7 @@ const root = '/payroll';
 const localErrors = { skipErrorMessage: true };
 const get = <T>(path: string, params?: object) => http.get<never, T>(`${root}${path}`, { ...localErrors, params });
 const post = <T>(path: string, body: unknown) => http.post<never, T>(`${root}${path}`, body, localErrors);
+type PayrollDraftReplacement = { replacesDraftId: string; expectedVersion: number };
 const batchWrite = (id: string, action: string, expectedVersion: number, body: object = {}) => post<PayrollBatch>(`/batches/${encodeURIComponent(id)}/${action}`, { ...body, expectedVersion });
 
 export const payrollApi = {
@@ -24,7 +25,7 @@ export const payrollApi = {
   parameterReleases: (subjectId: string) => get<PayrollParameterRelease[]>('/parameter-releases', { subjectId }),
   submitParameter: (kind: 'standard' | 'rule' | 'deduction', id: string, expectedVersion: number) => post<PayrollParameterRelease>(`/parameters/${kind}/${encodeURIComponent(id)}/submit`, { expectedVersion }),
   deductionProfiles: (subjectId: string) => get<PayrollDeductionProfile[]>('/deduction-profiles', { subjectId }),
-  createDeductionProfile: (input: PayrollDeductionProfileInput) => post<PayrollDeductionProfile>('/deduction-profiles', input),
+  createDeductionProfile: (input: PayrollDeductionProfileInput, redo?: PayrollDraftReplacement) => post<PayrollDeductionProfile>('/deduction-profiles', { ...input, ...redo }),
   decideParameter: (id: string, expectedVersion: number, decision: 'approve' | 'return', note: string) => post<PayrollParameterRelease>(`/parameter-releases/${encodeURIComponent(id)}/decide`, { expectedVersion, decision, note }),
   withdrawParameter: (id: string, expectedVersion: number, note: string) => post<PayrollParameterRelease>(`/parameter-releases/${encodeURIComponent(id)}/withdraw`, { expectedVersion, note }),
   employees: (subjectId: string, month: string) => get<PayrollEmployee[]>('/employees', { subjectId, month }),
@@ -46,11 +47,11 @@ export const payrollApi = {
   reviewAttendance: (id: string, body: { note: string; employeeId?: string; workDate?: string }) => post<PayrollAttendance>(`/attendance/${encodeURIComponent(id)}/review`, body),
   sealAttendance: (id: string, expectedVersion: number) => post<PayrollAttendance>(`/attendance/${encodeURIComponent(id)}/seal`, { expectedVersion }),
   standards: (subjectId: string) => get<PayrollStandard[]>('/standards', { subjectId }),
-  createStandard: (body: PayrollStandardInput) => post<PayrollStandard>('/standards', body),
+  createStandard: (body: PayrollStandardInput, redo?: PayrollDraftReplacement) => post<PayrollStandard>('/standards', { ...body, ...redo }),
   activateStandard: (id: string) => post<PayrollStandard>(`/standards/${encodeURIComponent(id)}/activate`, {}),
   disableStandard: (id: string) => post<PayrollStandard>(`/standards/${encodeURIComponent(id)}/disable`, {}),
   rules: (subjectId: string) => get<PayrollRule[]>('/rules', { subjectId }),
-  createRule: (body: PayrollRuleInput) => post<PayrollRule>('/rules', body),
+  createRule: (body: PayrollRuleInput, redo?: PayrollDraftReplacement) => post<PayrollRule>('/rules', { ...body, ...redo }),
   activateRule: (id: string) => post<PayrollRule>(`/rules/${encodeURIComponent(id)}/activate`, {}),
   disableRule: (id: string) => post<PayrollRule>(`/rules/${encodeURIComponent(id)}/disable`, {}),
   batches: (subjectId: string, month?: string) => get<PayrollBatch[]>('/batches', { subjectId, ...(month ? { month } : {}) }),

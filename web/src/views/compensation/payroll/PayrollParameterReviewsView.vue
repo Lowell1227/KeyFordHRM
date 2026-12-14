@@ -23,7 +23,18 @@ const mode = ref('pending'), note = ref(''), fieldError = ref(''), actionError =
 const labels = { pending: '待主管审核', approved: '已发布', returned: '已退回', withdrawn: '已撤回' };
 const rows = computed(() => entries.value.filter(row => mode.value === 'all' || row.status === 'pending'));
 const mayDecide = computed(() => selected.value?.status === 'pending' && selected.value.reviewerId === auth.user?.id);
-const mayWithdraw = computed(() => selected.value?.status === 'pending' && selected.value.submittedById === auth.user?.id);
+const mayWithdraw = computed(() => selected.value?.status === 'pending' && selected.value.subjectId === subjectId.value
+  && selected.value.submittedById === auth.user?.id && has?.('payroll_edit'));
+const redoTarget = computed(() => {
+  const row = selected.value;
+  if (!row || !['withdrawn', 'returned'].includes(row.status) || row.subjectId !== subjectId.value
+    || row.submittedById !== auth.user?.id || !has?.('payroll_edit')) return undefined;
+  const draftId = row.kind === 'rule' ? row.ruleId : row.kind === 'standard' ? row.standardId : row.deductionId;
+  if (!draftId) return undefined;
+  return row.kind === 'deduction' ? { path: '/payroll/deductions', query: { subjectId: row.subjectId, month: month.value, draftId } }
+    : { path: '/payroll/standards', query: { subjectId: row.subjectId, month: month.value, draftId, tab: row.kind === 'rule' ? 'rules' : 'standards' } };
+});
+const redoLabel = computed(() => selected.value?.kind === 'rule' ? '修改工资规则并重送' : selected.value?.kind === 'standard' ? '修改工资标准并重送' : '修改扣缴资料并重送');
 const title = (value: unknown) => { const row = value as PayrollParameterRelease; return `${row.kind === 'standard' ? row.standard?.employee.name ?? '工资标准' : row.kind === 'deduction' ? `${row.deduction?.employee.name ?? '员工'} 扣缴资料` : '工资规则'} · V${row.parameterVersion}`; };
 let sequence = 0;
 async function load() {
@@ -49,8 +60,10 @@ async function close(value: boolean) { if (!value && await mayClose()) { note.va
 onBeforeRouteLeave(mayClose);
 onBeforeRouteUpdate(async (to, from) => to.query.releaseId === from.query.releaseId || await mayClose());
 function beforeClose() { void close(false); }
+function returnToDraft() { if (!busy.value && redoTarget.value) void router.push(redoTarget.value); }
 async function decide(action: 'approve' | 'return' | 'withdraw') {
   const row = selected.value; if (!row || busy.value) return;
+  if (action === 'withdraw' ? !mayWithdraw.value : !mayDecide.value) return;
   fieldError.value = ''; actionError.value = '';
   if (action !== 'approve' && !note.value.trim()) { fieldError.value = '请填写办理原因'; return; }
   busy.value = true;
@@ -110,6 +123,8 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
           <h3>{{ title(selected) }}</h3>
           <dl class="parameter-grid"><div><dt>状态</dt><dd>{{ labels[selected.status] }}</dd></div><div><dt>生效日期</dt><dd>{{ selected.snapshot.effectiveFrom }}</dd></div><div><dt>结束日期</dt><dd>{{ selected.snapshot.effectiveTo ?? '长期' }}</dd></div><div><dt>替代版本</dt><dd>{{ selected.previousParameterId ? '替代前一已发布版本' : '首次发布' }}</dd></div></dl>
           <p class="review-path">{{ selected.submittedBy.name }} 提交 → 直属主管 {{ selected.reviewer.name }} 审核资料；工资批次另走已配置的审批流程。</p>
+          <el-alert v-if="mayWithdraw" title="填写撤回原因后，可将本次申请撤回到草稿重做，原审核记录保留。" type="info" :closable="false" />
+          <el-alert v-else-if="redoTarget" :title="selected.status === 'withdrawn' ? '申请已撤回到草稿。请回原资料修改后重新提交主管审核。' : '资料已退回。请回原资料修改后重新提交主管审核。'" type="info" :closable="false" />
           <PayrollParameterComparison :release="selected" />
           <p v-if="selected.kind === 'standard' && selected.snapshot.performanceMode === 'included_fixed'" class="review-path">绩效已含在月薪，随固定工资折算计发。</p>
           <p v-else-if="selected.kind === 'standard' && selected.snapshot.performanceBase == null" class="review-path">个人绩效基数：未配置（人工金额不使用）</p>
@@ -154,7 +169,8 @@ function goToStandards() { void router.push({ path: '/payroll/standards', query:
         </template>
         <template #footer>
           <el-button :disabled="busy" @click="close(false)">关闭</el-button>
-          <el-button v-if="mayWithdraw" :loading="busy" @click="decide('withdraw')">撤回申请</el-button>
+          <el-button v-if="mayWithdraw" :loading="busy" @click="decide('withdraw')">撤回到草稿</el-button>
+          <el-button v-if="redoTarget" type="primary" :disabled="busy" @click="returnToDraft">{{ redoLabel }}</el-button>
           <el-button v-if="mayDecide" :disabled="busy" @click="decide('return')">退回修改</el-button>
           <el-button v-if="mayDecide" type="primary" :loading="busy" @click="decide('approve')">审核并发布</el-button>
         </template>

@@ -15,7 +15,7 @@ import { usePayrollWorkspace } from './usePayrollWorkspace';
 import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } from './payroll-workspace';
 
 const route = useRoute(), router = useRouter();
-const { subjects, month, selectedCompanyIds, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
+const { subjects, month, selectedCompanyIds, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
 const flowExpanded = ref(true);
 const rosterCompanyId = ref('');
 const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail');
@@ -80,7 +80,7 @@ function detailContext(value: { subjectId: string; month: string }) {
         <header class="workspace-header">
           <div class="workspace-filters">
             <label class="workspace-field"><span>工资月份</span><el-date-picker v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" :disabled="refreshing || authorizing || detailOpen" aria-label="工资月份" /></label>
-            <div class="workspace-field"><span>发薪公司</span><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || detailOpen" /></div>
+            <div class="workspace-field"><div class="workspace-company-heading"><span>发薪公司</span><div class="workspace-company-history" aria-label="发薪公司选择历史"><el-button link type="primary" :disabled="detailOpen || !canUndoCompanySelection" title="仅撤销公司选择，保留当前月份和环节" @click="undoCompanySelection">撤销选择</el-button><el-button link type="primary" :disabled="detailOpen || !canRedoCompanySelection" title="仅重做公司选择，保留当前月份和环节" @click="redoCompanySelection">重做选择</el-button></div></div><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || detailOpen" /></div>
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="detailOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
           </div>
           <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
@@ -173,6 +173,9 @@ function detailContext(value: { subjectId: string; month: string }) {
 .workspace-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .workspace-field { display: grid; gap: 6px; width: 240px; font-size: 13px; }
 .workspace-field:first-child { width: 180px; }
+.workspace-company-heading, .workspace-company-history { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.workspace-company-heading { justify-content: space-between; }
+.workspace-company-history :deep(.el-button) { min-height: 18px; margin: 0; padding: 0; font-size: 12px; }
 .workspace-field :deep(.el-date-editor.el-input), .workspace-field :deep(.el-select) { width: 100%; }
 .workspace-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; font-size: 13px; }
 .workspace-context strong { font-size: 15px; }.workspace-context > span { color: var(--el-text-color-regular); }
@@ -254,6 +257,7 @@ h2 { font-size: 16px; margin: 0; line-height: 24px; }
 .workspace-roster-companies { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }.workspace-roster-companies :deep(.el-button + .el-button) { margin-left: 0; }
 .payroll-workspace p, .payroll-workspace strong, .payroll-workspace span { min-width: 0; overflow-wrap: anywhere; }.payroll-workspace :deep(.el-button > span) { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 768px) {
+  .workspace-company-history :deep(.el-button) { min-height: 44px; }
   .payroll-workspace { --workspace-inline-padding: 14px; }
   .workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
   .workspace-flow-heading { min-height: 52px; }

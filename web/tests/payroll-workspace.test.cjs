@@ -112,6 +112,47 @@ test('a valid multi-company deep link reads just that subset and keeps it throug
   assert.deepEqual(f.calls.slice(count), [[ID_B, '2026-11'], [ID_D, '2026-11']]);
 });
 
+test('company selection undo and redo preserve the current month and stage and can recover an empty choice', async t => {
+  const f = fixture(t, { query: { stage: 'prepare' } }); await flush();
+  assert.equal(f.state.canUndoCompanySelection.value, false);
+  f.state.selectedCompanyIds.value = [ID_A, ID_C]; await flush();
+  f.state.selectedCompanyIds.value = []; await flush(); assert.equal(f.state.canUndoCompanySelection.value, true);
+  f.state.month.value = '2026-11'; f.state.selectStage('check'); await flush();
+  f.state.undoCompanySelection(); await flush(); assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_C]);
+  assert.equal(f.route.query.month, '2026-11'); assert.equal(f.route.query.stage, 'check'); assert.equal(f.state.canRedoCompanySelection.value, true);
+  f.state.redoCompanySelection(); await flush(); assert.deepEqual(f.state.selectedCompanyIds.value, []);
+  assert.equal(f.route.query.subjectIds, ''); assert.equal(f.route.query.month, '2026-11'); assert.equal(f.route.query.stage, 'check');
+  f.state.undoCompanySelection(); await flush(); f.state.selectedCompanyIds.value = [ID_B]; await flush(); assert.equal(f.state.canRedoCompanySelection.value, false);
+});
+
+test('authorization refresh freezes selection history and retains it only after the same scope is verified', async t => {
+  const f = fixture(t); await flush(); f.state.selectedCompanyIds.value = [ID_B]; await flush();
+  f.auth.payrollAccessSequence++; assert.equal(f.state.canUndoCompanySelection.value, false);
+  f.state.undoCompanySelection(); assert.deepEqual(f.state.selectedCompanyIds.value, [ID_B]);
+  f.auth.user.payrollAccess = { enabled: true, subjects: [ID_A, ID_B, ID_C, ID_D].map(subject) }; await flush();
+  assert.equal(f.state.canUndoCompanySelection.value, true); f.state.undoCompanySelection(); await flush();
+  assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_B, ID_C, ID_D]);
+  f.auth.user.payrollAccess = { enabled: true, subjects: [ID_A, ID_B].map(subject) }; await flush();
+  assert.equal(f.state.canUndoCompanySelection.value, false); assert.equal(f.state.canRedoCompanySelection.value, false);
+  f.state.redoCompanySelection(); assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_B, ID_C, ID_D]);
+  assert.equal(f.state.rows.value.length, 0); assert.match(f.state.error.value, /授权/);
+});
+
+test('external company navigation and identity changes do not replay the previous selection session', async t => {
+  const f = fixture(t); await flush(); f.state.selectedCompanyIds.value = [ID_A]; await flush();
+  f.route.query = { ...f.route.query, subjectIds: ID_C }; await flush(); assert.equal(f.state.canUndoCompanySelection.value, false);
+  f.state.selectedCompanyIds.value = [ID_B]; await flush(); assert.equal(f.state.canUndoCompanySelection.value, true);
+  f.auth.user.id = 'another-editor'; await flush(); assert.equal(f.state.canUndoCompanySelection.value, false);
+  f.state.selectedCompanyIds.value = [ID_C]; await flush(); f.auth.token = 'another-session'; await flush(); assert.equal(f.state.canUndoCompanySelection.value, false);
+});
+
+test('a failed authorization check discards selection history rather than restoring it after an error clears', async t => {
+  const f = fixture(t); await flush(); f.state.selectedCompanyIds.value = [ID_A]; await flush();
+  assert.equal(f.state.canUndoCompanySelection.value, true); f.scope.error.value = '授权读取失败';
+  assert.equal(f.state.canUndoCompanySelection.value, false); f.scope.error.value = ''; await flush();
+  assert.equal(f.state.canUndoCompanySelection.value, false); assert.equal(f.state.canRedoCompanySelection.value, false);
+});
+
 test('multiple selected companies limit reads and an explicitly empty selection never means all companies', async t => {
   const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
   const f = fixture(t); await flush();

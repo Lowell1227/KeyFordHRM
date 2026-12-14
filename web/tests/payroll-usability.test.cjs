@@ -253,6 +253,7 @@ function scopedView(t, file, api = {}, extra = {}) {
     'vue-router': { useRoute: () => ({ params: { id: 'batch' }, query: {} }), useRouter: () => ({ push: async () => {} }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} },
     'element-plus': { ElMessageBox: { confirm: async () => {} } }, '@element-plus/icons-vue': {},
     '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'fictional-editor' } }) },
     '@/api/payroll-absence.api': { payrollAbsenceApi: {} }, '@/api/payroll-recovery.api': { payrollRecoveryApi: {} },
     '@/api/payroll.api': { payrollApi: { employees: async () => [], ...api }, payrollError: async e => e.message }, ...extra,
   }).default;
@@ -327,7 +328,7 @@ test('standards separate published rows from my in-month drafts and keep every r
     { id: 'other-owner', status: 'draft', createdById: 'other', effectiveFrom: '2037-01-01' },
     { id: 'later', status: 'draft', createdById: 'operator', effectiveFrom: '2037-03-01' },
     { id: 'waiting', status: 'pending', createdById: 'operator', effectiveFrom: '2037-01-01' },
-  ] });
+  ].map(row => ({ ...row, subjectId: 'subject' })) });
   vm.open.value = false; await vm.load();
   assert.deepEqual(vm.rows.value.map(row => row.id), ['current']);
   vm.versionRange.value = 'mine'; assert.deepEqual(vm.rows.value.map(row => row.id), ['draft', 'returned']);

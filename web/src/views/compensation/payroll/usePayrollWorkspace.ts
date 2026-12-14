@@ -6,7 +6,7 @@ import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
 import { usePayrollScope } from './usePayrollScope';
 import { monthlyCapabilities } from './payroll-monthly-presentation';
 import { isWorkspaceStage, preferredWorkspaceStage, type WorkspaceCompany, type WorkspaceStage } from './payroll-workspace';
-import { companySelectionAllowed, companySelectionFromIds, companySelectionQuery, parseCompanySelection, type PayrollCompanySelection } from './payroll-company-selection';
+import { companySelectionAllowed, companySelectionFromIds, companySelectionQuery, parseCompanySelection, rememberCompanySelection, replayCompanySelection, type PayrollCompanySelection, type PayrollCompanySelectionHistory } from './payroll-company-selection';
 
 export function usePayrollWorkspace() {
   const auth = useAuthStore(), route = useRoute(), router = useRouter();
@@ -16,12 +16,19 @@ export function usePayrollWorkspace() {
   const subjects = computed(() => access.value?.enabled
     ? access.value.subjects.filter(subject => monthlyCapabilities.some(capability => subject.capabilities.includes(capability))) : []);
   const selection = ref<PayrollCompanySelection>(parseCompanySelection(route.query));
+  const selectionHistory = ref<PayrollCompanySelectionHistory>({ past: [], future: [] });
+  function clearSelectionHistory() { selectionHistory.value = { past: [], future: [] }; }
   function setSelection(value: PayrollCompanySelection) {
     if (JSON.stringify(value) !== JSON.stringify(selection.value)) selection.value = value;
   }
   const selectedCompanyIds = computed({
     get: () => selection.value.kind === 'all' ? subjects.value.map(subject => subject.id) : selection.value.kind === 'selected' ? selection.value.ids : [],
-    set: (ids: string[]) => setSelection(companySelectionFromIds(ids)),
+    set: (ids: string[]) => {
+      const next = companySelectionFromIds(ids);
+      if (next.kind === 'selected') selectionHistory.value = rememberCompanySelection(selectionHistory.value, selectedCompanyIds.value, next.ids, subjects.value.map(subject => subject.id));
+      else clearSelectionHistory();
+      setSelection(next);
+    },
   });
   const allCompaniesSelected = computed(() => subjects.value.length > 0 && selectedCompanyIds.value.length === subjects.value.length
     && subjects.value.every(subject => selectedCompanyIds.value.includes(subject.id)));
@@ -38,6 +45,23 @@ export function usePayrollWorkspace() {
   const visibleSubjects = computed(() => error.value || authorizing.value ? [] : subjects.value.filter(subject => selectedCompanyIds.value.includes(subject.id)));
   const loading = computed(() => scope.loading.value || busy.value || refreshing.value || authorizing.value);
   const suspended = computed(() => scope.loading.value || refreshing.value || authorizing.value || !!error.value);
+  const selectionHistoryLocked = computed(() => scope.loading.value || refreshing.value || authorizing.value || !!scope.error.value || !access.value?.enabled || route.name === 'PayrollMonthlyEmployeeDetail');
+  const undoSelection = computed(() => replayCompanySelection(selectionHistory.value, selectedCompanyIds.value, subjects.value.map(subject => subject.id), 'undo'));
+  const redoSelection = computed(() => replayCompanySelection(selectionHistory.value, selectedCompanyIds.value, subjects.value.map(subject => subject.id), 'redo'));
+  const canUndoCompanySelection = computed(() => !selectionHistoryLocked.value && !!undoSelection.value);
+  const canRedoCompanySelection = computed(() => !selectionHistoryLocked.value && !!redoSelection.value);
+  function restoreCompanySelection(direction: 'undo' | 'redo') {
+    if (selectionHistoryLocked.value) return;
+    const result = direction === 'undo' ? undoSelection.value : redoSelection.value;
+    if (!result) return;
+    selectionHistory.value = result.history;
+    setSelection({ kind: 'selected', ids: result.ids });
+  }
+  function undoCompanySelection() { restoreCompanySelection('undo'); }
+  function redoCompanySelection() { restoreCompanySelection('redo'); }
+  watch([() => auth.token, () => auth.user?.id,
+    () => JSON.stringify(subjects.value.map(subject => [subject.id, [...subject.capabilities].sort()]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))], clearSelectionHistory, { flush: 'sync' });
+  watch(scope.error, value => { if (value) clearSelectionHistory(); }, { flush: 'sync' });
   let sequence = 0, disposed = false, syncingRoute = false, flight: Promise<void> | undefined;
   function clear() { sequence++; rows.value = []; busy.value = false; }
   const range = [month, selectedCompanyIds, subjects, access, error, authorizing, () => auth.token, () => auth.user?.id] as const;
@@ -51,7 +75,9 @@ export function usePayrollWorkspace() {
   onScopeDispose(() => { disposed = true; clear(); });
   watch([() => route.query.subjectId, () => route.query.subjectIds, () => route.query.stage, () => route.query.month], ([_company, _companies, step, period]) => {
     syncingRoute = true;
-    setSelection(parseCompanySelection(route.query));
+    const incoming = parseCompanySelection(route.query);
+    if (JSON.stringify(incoming) !== JSON.stringify(selection.value)) clearSelectionHistory();
+    setSelection(incoming);
     if (isWorkspaceStage(step)) stage.value = step;
     if (typeof period === 'string' && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) month.value = period;
     syncingRoute = false;
@@ -109,6 +135,6 @@ export function usePayrollWorkspace() {
   }
   function selectStage(value: WorkspaceStage) { if (isWorkspaceStage(value)) stage.value = value; }
   onMounted(refresh);
-  return { access, subjects, month, selectedCompanyIds, allCompaniesSelected, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
+  return { access, subjects, month, selectedCompanyIds, allCompaniesSelected, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
     visibleSubjects, error, refresh, selectStage };
 }

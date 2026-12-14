@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import type { PayrollDeductionProfile } from '../../src/types/payroll.types';
 
 async function login(page: Page) {
   const identity = (await (await page.request.get('/api/v1/__payroll-gaps/identity')).json()).data;
@@ -19,6 +20,79 @@ async function settled(page: Page) {
   await expect(page.getByTestId('payroll-workspace')).toHaveAttribute('aria-busy', 'false');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
+
+test('待审扣缴资料可撤回，撤销填写后重做草稿，原记录转历史', async ({ page }, info) => {
+  test.skip(process.env.HRM_PAYROLL_REDO_ACCEPTANCE !== '1', 'Requires the isolated draft redo API');
+  const subjects = await login(page);
+  const company = subjects.find(subject => /丁$/.test(subject.name));
+  expect(company).toBeDefined();
+  const subjectId = company!.id, month = '2026-10';
+  const query = `?subjectId=${subjectId}&month=${month}`;
+  await page.goto('/payroll/deductions' + query);
+  await expect(page.getByRole('button', { name: '新增扣缴资料', exact: true })).toBeEnabled();
+  const token = await page.evaluate(() => localStorage.getItem('token'));
+  const headers = { authorization: `Bearer ${token}` };
+  const response = await page.request.get(`/api/v1/payroll/deduction-profiles?subjectId=${subjectId}`, { headers });
+  expect(response.ok()).toBe(true);
+  const { data: profiles }: { data: PayrollDeductionProfile[] } = await response.json();
+  const approved = profiles.find(profile => profile.status === 'active' && profile.settings.ledger)!;
+  expect(approved).toBeDefined();
+  const input = { subjectId, employeeId: approved.employeeId, payDate: approved.payDate.slice(0, 10), settings: approved.settings };
+  const created = await page.request.post('/api/v1/payroll/deduction-profiles', { headers, data: input });
+  expect(created.status()).toBe(201);
+  const { data: draft } = await created.json();
+  const submitted = await page.request.post(`/api/v1/payroll/parameters/deduction/${draft.id}/submit`, {
+    headers, data: { expectedVersion: draft.version },
+  });
+  expect(submitted.status()).toBe(201);
+  const { data: release } = await submitted.json();
+
+  let withdrawn = false;
+  try {
+    await page.goto('/payroll/parameter-reviews' + query + '&releaseId=' + release.id, { waitUntil: 'domcontentloaded' });
+    await page.getByLabel('办理意见', { exact: true }).fill('虚构验收撤回待审资料');
+    await page.getByRole('button', { name: '撤回到草稿', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('申请已撤回到草稿');
+    withdrawn = true;
+    await page.getByRole('button', { name: '修改扣缴资料并重送', exact: true }).click();
+    const editor = page.getByRole('dialog', { name: '重做扣缴草稿', exact: true });
+    await expect(editor).toBeVisible();
+    const selectTax = () => editor.getByText('个税与累计', { exact: true }).click();
+    const deduction = editor.getByLabel('本月累计专项扣除', { exact: true });
+    async function showDeduction() {
+      await selectTax();
+      if (!(await deduction.isVisible())) await editor.getByRole('button', { name: '本月累计扣除额度', exact: true }).click();
+      await expect(deduction).toBeVisible();
+    }
+    await showDeduction();
+    const original = await deduction.inputValue();
+    const corrected = original === '315' ? '316' : '315';
+    await deduction.fill(corrected);
+    await editor.getByRole('button', { name: '撤销填写', exact: true }).click();
+    await page.getByRole('button', { name: '恢复内容', exact: true }).click();
+    await showDeduction();
+    await expect(deduction).toHaveValue(original);
+    await deduction.fill(corrected);
+    const saving = page.waitForResponse(result => result.request().method() === 'POST' && new URL(result.url()).pathname.endsWith('/deduction-profiles'));
+    await editor.getByRole('button', { name: '保存草稿', exact: true }).click();
+    const saved = await saving;
+    expect(saved.status()).toBe(201);
+    const { data: replacement } = await saved.json();
+    expect(replacement.id).not.toBe(draft.id);
+    expect(replacement.version).toBe(draft.version + 1);
+    const current = await page.request.get(`/api/v1/payroll/deduction-profiles?subjectId=${subjectId}`, { headers });
+    expect(current.ok()).toBe(true);
+    const { data: versions }: { data: PayrollDeductionProfile[] } = await current.json();
+    expect(versions.find(row => row.id === approved.id)?.status).toBe('active');
+    expect(versions.find(row => row.id === draft.id)?.status).toBe('disabled');
+    expect(versions.find(row => row.id === replacement.id)?.status).toBe('draft');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  } finally {
+    if (!withdrawn) await page.request.post(`/api/v1/payroll/parameter-releases/${release.id}/withdraw`, {
+      headers, data: { expectedVersion: release.attempt, note: '虚构浏览器验收清理未完成申请' },
+    });
+  }
+});
 async function stage(page: Page, label: string) {
   await page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: new RegExp(label) }).click();
   await settled(page);

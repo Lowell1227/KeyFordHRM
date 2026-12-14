@@ -51,7 +51,11 @@ export class PayrollSettlementDto extends PayrollVersionDto {
 }
 export class PayrollRemainderDto extends PayrollVersionDto { @IsUUID() lineId!: string; @IsString() @Length(1, 200) reference!: string; }
 export class PayrollExportDto extends PayrollVersionDto { @IsString() @Length(4, 64) filePassword!: string; }
-export class PayrollStandardDto extends PayrollSubjectDto {
+class PayrollDraftInputDto extends PayrollSubjectDto {
+  @IsOptional() @IsUUID() replacesDraftId?: string;
+  @IsOptional() @IsInt() @Min(1) expectedVersion?: number;
+}
+export class PayrollStandardDto extends PayrollDraftInputDto {
   @IsUUID() employeeId!: string;
   @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveFrom!: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveTo?: string;
@@ -60,12 +64,12 @@ export class PayrollStandardDto extends PayrollSubjectDto {
   @IsOptional() @IsIn(['included', 'included_fixed', 'additional', 'none']) performanceMode!: 'included' | 'included_fixed' | 'additional' | 'none' | null;
   @IsString() @Length(1, 500) evidence!: string;
 }
-export class PayrollRuleDto extends PayrollSubjectDto {
+export class PayrollRuleDto extends PayrollDraftInputDto {
   @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveFrom!: string;
   @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/) effectiveTo?: string;
   @IsObject() config!: object;
 }
-export class PayrollDeductionProfileDto extends PayrollSubjectDto {
+export class PayrollDeductionProfileDto extends PayrollDraftInputDto {
   @IsUUID() employeeId!: string;
   @Matches(/^\d{4}-\d{2}-\d{2}$/) payDate!: string;
   @IsObject() settings!: object;

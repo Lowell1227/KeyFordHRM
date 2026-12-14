@@ -33,3 +33,31 @@ export function companySelectionQuery(selection: PayrollCompanySelection): Recor
 export function companySelectionAllowed(selection: PayrollCompanySelection, authorizedIds: string[]): boolean {
   return selection.kind !== 'invalid' && (selection.kind === 'all' || selection.ids.every(id => authorizedIds.includes(id)));
 }
+
+export interface PayrollCompanySelectionHistory { past: string[][]; future: string[][] }
+function sameCompanyOptions(left: string[], right: string[]) {
+  return left.length === right.length && left.every(id => right.includes(id));
+}
+function authorizedCompanyOptions(ids: string[], authorizedIds: string[]): string[] | undefined {
+  const selection = companySelectionFromIds(ids);
+  return selection.kind === 'selected' ? selection.ids.filter(id => authorizedIds.includes(id)) : undefined;
+}
+export function rememberCompanySelection(history: PayrollCompanySelectionHistory, before: string[], after: string[], authorizedIds: string[]): PayrollCompanySelectionHistory {
+  const prior = authorizedCompanyOptions(before, authorizedIds), next = authorizedCompanyOptions(after, authorizedIds);
+  if (!prior || !next || prior.length !== before.length || next.length !== after.length) return { past: [], future: [] };
+  if (sameCompanyOptions(prior, next)) return history;
+  return { past: [...history.past.slice(-19), [...prior]], future: [] };
+}
+export function replayCompanySelection(history: PayrollCompanySelectionHistory, current: string[], authorizedIds: string[], direction: 'undo' | 'redo'): { ids: string[]; history: PayrollCompanySelectionHistory } | undefined {
+  const selected = authorizedCompanyOptions(current, authorizedIds);
+  if (!selected) return undefined;
+  const source = direction === 'undo' ? history.past : history.future;
+  for (let index = source.length - 1; index >= 0; index--) {
+    const candidate = authorizedCompanyOptions(source[index]!, authorizedIds);
+    if (!candidate || sameCompanyOptions(candidate, selected)) continue;
+    return { ids: [...candidate], history: direction === 'undo'
+      ? { past: source.slice(0, index), future: [...history.future.slice(-19), [...selected]] }
+      : { past: [...history.past.slice(-19), [...selected]], future: source.slice(0, index) } };
+  }
+  return undefined;
+}
