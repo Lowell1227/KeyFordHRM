@@ -72,15 +72,15 @@ function canHandle(company: WorkspaceCompany, step: PayrollMonthlyStep): boolean
   return ['roster', 'standards', 'deductions'].includes(step.key) && has(company, 'payroll_edit');
 }
 function viewLabel(key: string) {
-  return ({ roster: '查看工资规则与名单', standards: '查看工资资料', deductions: '查看扣缴资料', attendance: '查看考勤记录', parameters: '查看资料审核' } as Record<string, string>)[key] || '查看资料';
+  return ({ roster: '查看规则与名单', standards: '查看工资资料', deductions: '查看扣缴资料', attendance: '查看考勤', parameters: '查看审核记录' } as Record<string, string>)[key] || '查看资料';
 }
 export function preparationCompanyState(company: WorkspaceCompany, key: string): PreparationCompanyState {
   const base = { subjectId: company.subject.id, companyName: company.subject.name, handler: '', countText: '', contact: '', item: null, decision: 'verify' as PreparationDecision, canAct: false, actionLabel: '' };
-  if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在核对本公司的本月资料，请稍候。' };
-  if (company.state === 'error') return { ...base, status: 'unavailable', statusLabel: '读取失败', detail: company.error || '本公司状态未读到，请重试读取后再办理。' };
-  if (!validSummary(company)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '本公司资料状态尚未核实，请重新读取。' };
+  if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在读取本月资料。' };
+  if (company.state === 'error') return { ...base, status: 'unavailable', statusLabel: '读取失败', detail: company.error || '本公司状态读取失败，请重试。' };
+  if (!validSummary(company)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '本公司资料状态待核实，请重新读取。' };
   const steps = company.summary!.steps.filter(step => step.key === key);
-  if (!steps.length) return { ...base, status: 'restricted', decision: 'authorized-person', statusLabel: '需有权人员处理', detail: '当前授权摘要未提供此项状态，请联系已授权人员核对。' };
+  if (!steps.length) return { ...base, status: 'restricted', decision: 'authorized-person', statusLabel: '待他人办理', detail: '当前授权范围未提供此项状态，请联系已授权人员。' };
   if (steps.length !== 1 || !statuses.includes(steps[0]!.status)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '此项状态尚未核实，请重新读取。' };
   const step = steps[0]!;
   const candidatesOptional = nonblockingCandidates(company, step), awaitingCalculation = auditedAwaitingCalculation(step);
@@ -92,14 +92,14 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
   const canAct = !candidatesOptional && !awaitingCalculation && canHandle(company, step);
   const decision: PreparationDecision = step.status === 'complete' || candidatesOptional ? 'complete'
     : step.status === 'waiting' || awaitingCalculation ? 'waiting' : step.status === 'unavailable' ? 'verify' : canAct ? 'you' : 'authorized-person';
-  const statusLabel = step.status === 'complete' ? key === 'parameters' ? '当前无待审' : '已完成，无需重复'
-    : candidatesOptional ? '已审名单可计算，候选可另行核对'
-    : awaitingCalculation ? '等待税后核算，无需重填'
-    : decision === 'waiting' ? handler ? `等待${handler}` : '等待当前办理人'
-    : decision === 'you' ? '需要你处理' : decision === 'authorized-person' ? '需有权人员处理' : '待核实';
+  const statusLabel = step.status === 'complete' ? key === 'parameters' ? '当前无待审' : '已完成'
+    : candidatesOptional ? '已审名单可用'
+    : awaitingCalculation ? '待税后核算'
+    : decision === 'waiting' ? '等待中'
+    : decision === 'you' ? '待办' : decision === 'authorized-person' ? '待他人办理' : '待核实';
   return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
     detail: step.detail, handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
-    contact: decision === 'authorized-person' ? '请联系已授权的经办人或当前办理人；查看入口不代表你有办理权限。' : '' };
+    contact: decision === 'authorized-person' ? '请联系已授权的经办人或当前办理人。' : '' };
 }
 export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTaskItem | undefined {
   for (const key of preparationKeys) {
@@ -115,9 +115,9 @@ export function preparationTaskCounts(companies: WorkspaceCompany[], key: string
   const pending = rows.filter(row => row.canAct).length;
   const complete = key === 'parameters' ? 0 : rows.filter(row => row.status === 'complete').length;
   const other = [
-    [rows.filter(row => row.decision === 'waiting').length, '等待办理'],
+    [rows.filter(row => row.decision === 'waiting').length, '等待中'],
     [rows.filter(row => row.decision === 'verify').length, '待核实'],
-    [rows.filter(row => row.decision === 'authorized-person').length, '需有权人员处理'],
+    [rows.filter(row => row.decision === 'authorized-person').length, '待他人办理'],
     [key === 'parameters' ? rows.filter(row => row.status === 'complete').length : 0, '当前无待审'],
   ].filter(([count]) => Number(count) > 0).map(([count, label]) => `${label} ${count}`);
   const optional = rows.filter(row => row.status === 'pending' && row.decision === 'complete').length;
@@ -159,8 +159,8 @@ export function preparationNextState(companies: WorkspaceCompany[]): { ready: bo
       && !!deduction && (deduction.status === 'complete' && deduction.count === 0 || auditedAwaitingCalculation(deduction))
       && !!calculation && ['pending', 'complete'].includes(calculation.status) && validLink(calculation.to, company);
   });
-  return ready ? { ready: true, kind: 'ready', detail: '所选公司的已审名单、个人工资和考勤已就绪，当前无待审资料；税后核算时继续校验扣缴与累计期初。' }
-    : { ready: false, kind: 'incomplete', detail: '先处理本页标明的缺项、发薪日或待审资料；已完成的事项无需重复操作。' };
+  return ready ? { ready: true, kind: 'ready', detail: '所选公司资料已就绪；税后核算时继续校验扣缴与累计期初。' }
+    : { ready: false, kind: 'incomplete', detail: '先补齐缺项、核实发薪日或处理待审资料。' };
 }
 export function preparationHasCalculation(companies: WorkspaceCompany[]): boolean {
   return preparationNextState(companies).ready;

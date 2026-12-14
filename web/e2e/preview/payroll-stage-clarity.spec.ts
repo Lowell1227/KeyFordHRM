@@ -28,7 +28,7 @@ test('准备页没有提前跳步按钮，清单明确本月需要本人办理�
   await login(page); await page.goto('/payroll/monthly?month=2026-11&stage=prepare'); await settled(page);
   await expect(page.locator('.workspace-section-heading').getByRole('button')).toHaveCount(0);
   const guide = page.getByTestId('payroll-preparation-guide'); await expect(guide).toBeVisible();
-  await expect(guide.getByText(/需要你处理/).first()).toBeVisible();
+  await expect(guide.getByTestId('preparation-step-roster').locator('.company-status').getByText('待办', { exact: true }).first()).toBeVisible();
   await expect(guide.getByRole('button', { name: /下一步/ })).toHaveCount(0);
   await expect(guide.getByTestId('preparation-step-standards').locator('.company-task').first()).toBeVisible();
   expect(new URL(page.url()).searchParams.get('stage')).toBe('prepare');
@@ -36,18 +36,24 @@ test('准备页没有提前跳步按钮，清单明确本月需要本人办理�
   await page.screenshot({ path: info.outputPath('prepare-needs-action.png'), fullPage: true, animations: 'disabled' });
 });
 
-test('两家公司准备已完成时明确无需重复填写，仅在清单末尾进入第二步', async ({ page }, info) => {
+test('准备完成后显示简短状态，清单末尾突出下一步', async ({ page }, info) => {
   const subjects = await login(page), ids = subjects.filter(s => /[丙丁]$/.test(s.name)).map(s => s.id);
   expect(ids).toHaveLength(2);
   await page.goto(`/payroll/monthly?month=2026-10&stage=prepare&subjectIds=${ids.join(',')}`); await settled(page);
   const guide = page.getByTestId('payroll-preparation-guide');
-  await expect(guide.getByText(/无需重复/).first()).toBeVisible();
-  await expect(guide.getByText('需要你处理', { exact: true })).toHaveCount(0);
+  const prepareStep = page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /准备资料/ });
+  await expect(prepareStep).toHaveAttribute('aria-current', 'step');
+  await expect(prepareStep).toHaveAttribute('data-status', 'complete');
+  await expect(prepareStep.locator('.process-status')).toHaveText('已完成');
+  await expect(prepareStep.locator('.process-status')).toHaveCSS('background-color', 'rgb(237, 248, 241)');
+  await expect(guide).not.toContainText('无需重复');
+  await expect(guide.locator('.company-status').getByText('待办', { exact: true })).toHaveCount(0);
   await expect(page.locator('.workspace-section-heading').getByRole('button')).toHaveCount(0);
   await expect(page.getByRole('checkbox', { name: '显示已完成的事项' })).toHaveCount(0);
   for (const key of ['roster', 'standards', 'deductions', 'attendance']) {
     const item = guide.getByTestId(`preparation-step-${key}`);
     await expect(item.locator('.company-task')).toHaveCount(2);
+    await expect(item.locator('.company-status').getByText('已完成', { exact: true })).toHaveCount(2);
     await expect(item.getByTestId('payroll-task-counts')).toContainText(/待办\s*0.*已完成\s*2/);
   }
   await expect(guide.getByText('保存草稿', { exact: false })).toHaveCount(0);
@@ -61,7 +67,11 @@ test('两家公司准备已完成时明确无需重复填写，仅在清单末�
   await page.getByRole('heading', { name: '准备资料', exact: true }).hover();
   await page.screenshot({ path: info.outputPath('prepare-completed.png'), fullPage: true, animations: 'disabled' });
   const next = guide.getByRole('button', { name: /下一步.*工资总表/ });
-  await expect(next).toBeVisible(); await next.click();
+  await expect(next).toHaveClass(/\bel-button--primary\b/);
+  await next.scrollIntoViewIfNeeded();
+  if (info.project.name === 'mobile') expect((await next.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await page.screenshot({ path: info.outputPath('prepare-next-step.png'), animations: 'disabled' });
+  await next.click();
   await expect(page).toHaveURL(/stage=calculate/);
   expect(new URL(page.url()).searchParams.get('stage')).toBe('calculate');
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
@@ -72,6 +82,10 @@ test('同一步并排显示待办与已完成，公司事项全部可见', async
   expect(ids).toHaveLength(2);
   await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids.join(',')}`);
   await settled(page);
+  const calculationStep = page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /工资总表/ });
+  await expect(calculationStep).toHaveAttribute('data-status', 'pending');
+  await expect(calculationStep.locator('.process-status')).toHaveText('待办');
+  await expect(calculationStep.locator('.process-status')).toHaveCSS('background-color', 'rgb(255, 246, 229)');
   const tasks = page.getByTestId('payroll-stage-tasks');
   await expect(tasks.locator('.stage-company')).toHaveCount(2);
   await expect(page.getByRole('checkbox', { name: '显示已完成的事项' })).toHaveCount(0);
@@ -109,7 +123,7 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await stage(page, '归档与发放');
   await expect(page.getByTestId('payroll-stage-tasks')).toBeVisible();
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '办理工资结果', exact: true })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('finish-tasks.png'), fullPage: true, animations: 'disabled' });
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
 });

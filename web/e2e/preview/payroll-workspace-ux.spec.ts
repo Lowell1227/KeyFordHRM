@@ -82,7 +82,7 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await expect(tasks).not.toContainText('待处理 0人');
   await expect(tasks).not.toContainText('待处理 0项');
   const standards = page.getByTestId('preparation-step-standards');
-  await expect(standards.getByText('需要你处理', { exact: true }).first()).toBeVisible();
+  await expect(standards.locator('.company-status').getByText('待办', { exact: true }).first()).toBeVisible();
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
@@ -102,7 +102,7 @@ test('没有薪酬授权的员工不能进入工资工作区', async ({ page }) 
 test('未生成工资结果时保留每家公司的开始核算入口', async ({ page }) => {
   await login(page);
   await page.goto('/payroll/monthly?month=2026-11&stage=calculate');
-  await expect(page.getByTestId('payroll-stage-tasks').getByRole('button', { name: '建立核算批次', exact: true })).toHaveCount(4);
+  await expect(page.getByTestId('payroll-stage-tasks').getByRole('button', { name: '新建批次', exact: true })).toHaveCount(4);
   await noOverflow(page);
 });
 

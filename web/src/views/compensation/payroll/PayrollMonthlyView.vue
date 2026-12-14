@@ -70,9 +70,23 @@ function detailContext(value: { subjectId: string; month: string }) {
           </div>
           <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : visibleSubjects.length + '家发薪公司 · 同月统一核对' }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
           <nav class="workspace-process" aria-label="工资办理步骤">
-            <button v-for="(item, index) in stages" :key="item.key" type="button" :aria-current="stage === item.key ? 'step' : undefined" :disabled="detailOpen" @click="selectStage(item.key)">
-              <span class="process-number" :class="{ complete: item.status.type === 'success' }"><el-icon v-if="item.status.type === 'success'"><Check /></el-icon><template v-else>{{ index + 1 }}</template></span>
-              <span class="process-copy"><strong>{{ item.label }}</strong><small>{{ item.status.label }}</small></span>
+            <button
+              v-for="(item, index) in stages"
+              :key="item.key"
+              type="button"
+              :data-status="item.status.tone"
+              :aria-current="stage === item.key ? 'step' : undefined"
+              :disabled="detailOpen"
+              @click="selectStage(item.key)"
+            >
+              <span class="process-number" aria-hidden="true">
+                <el-icon v-if="item.status.tone === 'complete'"><Check /></el-icon>
+                <template v-else>{{ index + 1 }}</template>
+              </span>
+              <span class="process-copy">
+                <strong>{{ item.label }}</strong>
+                <small class="process-status">{{ item.status.label }}</small>
+              </span>
             </button>
           </nav>
         </header>
@@ -121,10 +135,57 @@ function detailContext(value: { subjectId: string; month: string }) {
 .workspace-process { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px; overflow-x: auto; }
 .workspace-process button { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 12px 8px 14px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--el-text-color-regular); text-align: left; cursor: pointer; font: inherit; }
 .workspace-process button:hover { background: var(--el-fill-color-light); }.workspace-process button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -3px; }
-.workspace-process button[aria-current] { border-bottom-color: var(--el-color-primary); color: var(--el-color-primary); }
-.process-number { display: grid; place-items: center; flex: 0 0 25px; width: 25px; height: 25px; border: 1px solid var(--el-border-color); border-radius: 50%; font-size: 12px; font-variant-numeric: tabular-nums; }
-.process-number.complete { color: var(--el-color-success-dark-2); border-color: var(--el-color-success-light-5); background: var(--el-color-success-light-9); }
-.process-copy { display: grid; gap: 4px; }.process-copy strong { font-size: 14px; font-weight: 600; }.process-copy small { font-size: 12px; color: var(--el-text-color-regular); }
+.workspace-process button[aria-current] {
+  border-bottom-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+}
+.process-number {
+  display: grid;
+  place-items: center;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  border: 1px solid var(--step-status-border, var(--el-border-color));
+  border-radius: 50%;
+  color: var(--step-status-text, var(--el-text-color-regular));
+  background: var(--step-status-background, var(--el-bg-color));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.process-copy { display: grid; justify-items: start; gap: 4px; }
+.process-copy strong { font-size: 14px; font-weight: 600; }
+.process-status {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--step-status-border, transparent);
+  border-radius: 4px;
+  color: var(--step-status-text, var(--el-text-color-regular));
+  background: var(--step-status-background, var(--el-fill-color-light));
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+}
+.workspace-process [data-status="complete"] {
+  --step-status-text: #1b5938;
+  --step-status-background: #edf8f1;
+  --step-status-border: #c2e3ce;
+}
+.workspace-process [data-status="pending"] {
+  --step-status-text: #754313;
+  --step-status-background: #fff6e5;
+  --step-status-border: #f0d6af;
+}
+.workspace-process [data-status="waiting"] {
+  --step-status-text: #354a78;
+  --step-status-background: #eff3fb;
+  --step-status-border: #d2dcf0;
+}
+.workspace-process [data-status="attention"] {
+  --step-status-text: #8b3632;
+  --step-status-background: #fff1ef;
+  --step-status-border: #f2ccc7;
+}
 .workspace-content { padding: 18px; min-width: 0; }.workspace-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .workspace-results-section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
 .workspace-results-section > h3 { margin-bottom: 12px; }

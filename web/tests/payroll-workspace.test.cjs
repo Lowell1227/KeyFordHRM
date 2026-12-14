@@ -42,10 +42,11 @@ test('completed-only tasks are optional and a role never receives missing task a
 
 test('stage summaries distinguish completed work, missing evidence, other people and failed reads', () => {
   const { workspaceStageStatus } = load('payroll-workspace');
-  assert.equal(workspaceStageStatus([], 'prepare').label, '暂无办理范围');
-  assert.equal(workspaceStageStatus([row(ID_A)], 'prepare').label, '已完成');
-  assert.equal(workspaceStageStatus([{ subject: subject(ID_A), state: 'error', error: '读取失败' }], 'prepare').label, '待核实');
-  assert.equal(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'waiting' }])], 'approve').label, '等待办理');
+  assert.deepEqual(workspaceStageStatus([], 'prepare'), { label: '暂无范围', tone: 'neutral' });
+  assert.deepEqual(workspaceStageStatus([row(ID_A)], 'prepare'), { label: '已完成', tone: 'complete' });
+  assert.deepEqual(workspaceStageStatus([{ subject: subject(ID_A), state: 'error', error: '读取失败' }], 'prepare'), { label: '待核实', tone: 'attention' });
+  assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'waiting' }])], 'approve'), { label: '等待中', tone: 'waiting' });
+  assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'pending' }])], 'approve'), { label: '待办', tone: 'pending' });
   assert.notEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'complete' }])], 'finish').label, '已完成');
   assert.equal(workspaceStageStatus([row(ID_A, [{ key: 'calculation', status: 'complete' }])], 'check').label, '查看核对');
 });

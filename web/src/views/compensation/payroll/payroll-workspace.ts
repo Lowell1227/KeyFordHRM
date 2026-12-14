@@ -23,18 +23,18 @@ export function workspaceSteps(rows: WorkspaceCompany[], stage: WorkspaceStage) 
   const keys = workspaceStages.find(item => item.key === stage)!.keys;
   return rows.flatMap(company => (company.summary?.steps ?? []).filter(step => keys.includes(step.key)).map(step => ({ company, step })));
 }
-export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceStage): { label: string; type: 'info' | 'success' | 'warning' } {
-  if (!rows.length) return { label: '暂无办理范围', type: 'info' };
-  if (rows.some(row => row.state === 'loading')) return { label: '正在核对', type: 'info' };
-  if (rows.some(row => row.state === 'error')) return { label: '待核实', type: 'warning' };
+export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceStage): { label: string; tone: 'neutral' | 'complete' | 'pending' | 'waiting' | 'attention' } {
+  if (!rows.length) return { label: '暂无范围', tone: 'neutral' };
+  if (rows.some(row => row.state === 'loading')) return { label: '读取中', tone: 'neutral' };
+  if (rows.some(row => row.state === 'error')) return { label: '待核实', tone: 'attention' };
   const steps = workspaceSteps(rows, stage).map(row => row.step);
-  if (!steps.length) return { label: stage === 'check' ? '查看核对' : '按授权查看', type: 'info' };
-  if (steps.some(step => step.status === 'unavailable')) return { label: '待核实', type: 'warning' };
-  if (steps.some(step => step.status === 'blocked')) return { label: '需先补齐', type: 'warning' };
-  if (steps.some(step => step.status === 'pending')) return { label: '待办理', type: 'info' };
-  if (steps.some(step => step.status === 'waiting')) return { label: '等待办理', type: 'info' };
-  if (rows.some(row => !workspaceSteps([row], stage).length)) return { label: '按授权查看', type: 'info' };
-  return { label: '已完成', type: 'success' };
+  if (!steps.length) return { label: stage === 'check' ? '查看核对' : '按授权查看', tone: 'neutral' };
+  if (steps.some(step => step.status === 'unavailable')) return { label: '待核实', tone: 'attention' };
+  if (steps.some(step => step.status === 'blocked')) return { label: '待补齐', tone: 'attention' };
+  if (steps.some(step => step.status === 'pending')) return { label: '待办', tone: 'pending' };
+  if (steps.some(step => step.status === 'waiting')) return { label: '等待中', tone: 'waiting' };
+  if (rows.some(row => !workspaceSteps([row], stage).length)) return { label: '按授权查看', tone: 'neutral' };
+  return { label: '已完成', tone: 'complete' };
 }
 export function preferredWorkspaceStage(rows: WorkspaceCompany[]): WorkspaceStage {
   for (const stage of ['prepare', 'calculate', 'check', 'approve', 'finish'] as const) {

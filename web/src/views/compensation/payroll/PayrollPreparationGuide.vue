@@ -29,13 +29,13 @@ watch(() => [props.suspended, props.companies.map(row => `${row.subject.id}:${ro
 const instruction = computed(() => {
   if (props.suspended) return '正在核对当前公司范围，请稍候。';
   if (!props.companies.length) return '请先选择已获授权的发薪公司和工资归属月。';
-  if (nextState.value.ready) return '本月准备项无需重复填写，可查看已完成资料并进入第2步。';
+  if (nextState.value.ready) return '准备资料已就绪，可进入第2步。';
   if (primary.value?.key === 'parameters') return '先处理待你审核的资料，再继续核对本月准备项。';
   const index = preparationTopics.findIndex(topic => topic.key === primary.value?.key);
   return index >= 0 ? index === 0 ? '先完成第1步：设置或核对工资规则与发薪名单。' : `接着核对第${index + 1}步：${preparationTopics[index]!.title}。`
     : props.companies.every(company => preparationTopics.every(topic => preparationCompanyState(company, topic.key).decision === 'complete'))
-      ? '下列四项已完成，无需重复操作；资料审核状态单独核对。'
-      : '当前没有需要你直接办理的准备项，请查看等待人员或待核实事项。';
+      ? '各项准备状态如下，资料审核见下方。'
+      : '请查看等待人或待核实事项。';
 });
 function openTask(item: PreparationTaskItem) {
   const current = currentPreparationTask(props.companies, item, props.suspended);
@@ -61,32 +61,32 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
           <div v-else class="company-columns" aria-hidden="true"><span>发薪公司</span><span>状态</span><span>事项</span><span>操作</span></div>
           <div v-for="row in group.rows" :key="row.subjectId" class="company-task">
             <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
-            <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.dateTask" class="task-meta">先打开原核算页面，在核算时填写实际发薪日；系统仍可能提示扣缴缺项，届时回本步补齐并提交主管审核。</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '当前办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
-            <div class="company-actions"><el-button v-if="row.dateTask" type="primary" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录，核实发薪日</el-button><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
+            <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.dateTask" class="task-meta">在核算时填写实际发薪日；扣缴缺项回本步补齐送审。</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
+            <div class="company-actions"><el-button v-if="row.dateTask" type="primary" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录</el-button><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
           </div>
         </div>
       </li>
     </ol>
     <section class="preparation-review" aria-label="提交资料与主管审核" data-testid="preparation-review">
       <header><h3>提交资料与主管审核</h3><template v-if="countsKnown"><el-tag v-if="reviewsClear" type="info" size="small">当前无待审 {{ reviews.length }}</el-tag><PayrollTaskCounts v-else :pending="reviewCounts.pending" :complete="reviewCounts.complete" :other="reviewCounts.other" /></template><span v-else class="task-meta">{{ countFeedback }}</span><el-button class="guide-link" link type="primary" aria-label="提交资料与主管审核办理说明" :disabled="suspended" @click="showGuide('parameters')">办理说明</el-button></header>
-      <p class="review-explanation">{{ reviewsClear ? '当前无待审，已审资料无需重复提交；其他准备项仍看上方清单。' : '无待审不代表草稿已提交或其他资料已齐全；各公司当前办理人和状态如下。' }}</p>
+      <p class="review-explanation">{{ reviewsClear ? '当前无待审；资料是否齐全仍看上方清单。' : '无待审不代表草稿已提交或其他资料已齐全。' }}</p>
       <div v-if="reviews.length" class="company-columns" aria-hidden="true"><span>发薪公司</span><span>状态</span><span>事项</span><span>操作</span></div>
       <div v-for="row in reviews" :key="row.subjectId" class="company-task">
         <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
-        <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '当前办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
+        <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
         <div class="company-actions"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="task-meta no-action">—</span></div>
       </div>
     </section>
-    <footer v-if="canCalculate" class="calculation-note" data-testid="preparation-next-step"><p>{{ nextState.detail }}<br>下一步进入第2步：工资总表，核对并办理工资核算。</p><el-button :disabled="suspended" @click="showCalculation">下一步：工资总表</el-button></footer>
+    <footer v-if="canCalculate" class="calculation-note" data-testid="preparation-next-step"><p>{{ nextState.detail }}</p><el-button type="primary" :disabled="suspended" @click="showCalculation">下一步：工资总表</el-button></footer>
     <PayrollTaskGuideDrawer v-model="guideOpen" :title="guideTitle">
       <template v-if="guideTopic">
-        <p>{{ guideActionable ? '请处理本页标为“需要你处理”的公司；已完成资料只需查看，无需重填。' : '当前没有需要你直接填写的本项待办；以下说明供新增或修改资料时参考，已完成资料无需重填。' }}</p>
+        <p>{{ guideActionable ? '按各公司的待办进入原页面办理。' : '以下说明适用于新增或修改资料。' }}</p>
         <dl class="guide-details"><dt>准备什么</dt><dd>{{ guideTopic.prepare }}</dd><dt>在哪填写</dt><dd>{{ guideTopic.where }}</dd><dt>完成标志</dt><dd>{{ guideTopic.done }}</dd></dl>
         <p v-for="line in guideTopic.flow || []" :key="line">{{ line }}</p>
       </template>
       <template v-else>
         <p>新增或修改的工资规则、个人工资和扣缴资料，保存草稿后需在原页面点“提交主管审核”。已提交的等待当前办理人，退回后才修改并重新提交。</p>
-        <p>当前无待审不代表草稿已提交、其他资料已齐全或工资已批准。已审资料无需重复提交；资料主管审核与工资最终审批分别办理。</p>
+        <p>当前无待审仅表示没有待审单。资料是否齐全看清单；工资最终审批另行办理。</p>
       </template>
     </PayrollTaskGuideDrawer>
   </section>
@@ -106,10 +106,10 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
 .company-actions { display: grid; justify-items: start; gap: 6px; }
 .company-task :deep(.el-button) { margin: 0; height: auto; min-height: 24px; white-space: normal; text-align: left; justify-self: start; }.preparation-empty { margin: 8px 0 0; color: var(--el-text-color-regular); }
 .preparation-review { margin-top: 16px; }.preparation-review header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 14px; }.preparation-review h3 { margin: 0; font-size: 13px; font-weight: 600; }.preparation-review header > span { font-size: 12px; color: var(--el-text-color-regular); }.review-explanation { margin: 5px 0; color: var(--el-text-color-regular); }
-.calculation-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--el-border-color-lighter); color: var(--el-text-color-regular); }.calculation-note :deep(.el-button) { margin: 0; flex-shrink: 0; }
+.calculation-note { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--el-color-primary-light-7); border-radius: 6px; background: var(--el-color-primary-light-9); color: var(--el-text-color-regular); }.calculation-note :deep(.el-button) { min-height: 40px; margin: 0; flex-shrink: 0; font-weight: 600; }
 .preparation-guide p, .preparation-guide strong, .preparation-guide span, .company-detail { min-width: 0; overflow-wrap: anywhere; }
 @media (max-width: 1100px) { .company-columns { display: none; }.company-task { grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 5px 12px; }.company-detail { grid-column: 1 / -1; }.company-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; } }
 @media (max-width: 768px) {
-  .guide-link { min-height: 44px; }.company-task { padding: 9px 0; }.company-task :deep(.el-button) { min-height: 44px; max-width: 100%; }.company-actions .no-action { display: none; }.calculation-note { align-items: flex-start; flex-direction: column; gap: 8px; }.calculation-note :deep(.el-button) { min-height: 44px; }
+  .guide-link { min-height: 44px; }.company-task { padding: 9px 0; }.company-task :deep(.el-button) { min-height: 44px; max-width: 100%; }.company-actions .no-action { display: none; }.calculation-note { align-items: stretch; flex-direction: column; gap: 10px; }.calculation-note :deep(.el-button) { width: 100%; min-height: 44px; }
 }
 </style>

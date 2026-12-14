@@ -35,9 +35,9 @@ test('each stage selects only its own company action and keeps the source link w
   const before = structuredClone(rows);
   const calculate = present(rows, 'calculate');
   assert.equal(calculate.rows[0].item.to, calculation.to); assert.equal(calculate.rows[0].item.key, 'calculation');
-  assert.equal(calculate.rows[0].actionLabel, calculation.to.label); assert.match(calculate.whatToDo, /计算|核算/);
+  assert.equal(calculate.rows[0].actionLabel, '新建批次'); assert.equal(calculation.to.label, '建立核算批次'); assert.match(calculate.whatToDo, /计算|核算/);
   const approve = present(rows, 'approve');
-  assert.equal(approve.rows[0].item.to, approval.to); assert.match(approve.rows[0].roleHelp, /待你|轮到你/);
+  assert.equal(approve.rows[0].item.to, approval.to); assert.equal(approve.rows[0].actionLabel, '审批工资'); assert.match(approve.rows[0].roleHelp, /待你|轮到你/);
   assert.deepEqual(rows, before); assert.doesNotMatch(JSON.stringify(calculate), /一键|批量核算|发布给员工/);
 });
 
@@ -106,7 +106,7 @@ test('completed calculation is only an existing version and completed rows stay 
   const p = present(rows, 'calculate');
   assert.equal(p.pendingCount, 0); assert.equal(p.completeCount, 2); assert.equal(p.rows.length, 2);
   assert.ok(p.rows.every(row => row.handler === ''));
-  assert.match(p.rows[0].statusLabel, /核算版本|已计算/); assert.doesNotMatch(p.rows[0].statusLabel, /已发放|已结清/);
+  assert.equal(p.rows[0].statusLabel, '已核算'); assert.doesNotMatch(p.rows[0].statusLabel, /已发放|已结清/);
 });
 
 test('pending and completed companies are visible together with separate counts for waiting, unknown and read-only states', () => {
@@ -116,7 +116,7 @@ test('pending and completed companies are visible together with separate counts 
     company('history', [], 'reconciliation'), { ...company('loading', []), state: 'loading' }];
   const p = present(rows, 'approve');
   assert.equal(p.rows.length, 8); assert.equal(p.pendingCount, 2); assert.equal(p.completeCount, 1);
-  assert.ok(p.other.includes('等待办理 1家')); assert.ok(p.other.includes('待核实 1家'));
+  assert.ok(p.other.includes('等待中 1家')); assert.ok(p.other.includes('待核实 1家'));
   assert.ok(p.other.includes('按授权查看 1家')); assert.ok(p.other.includes('无独立事项 1家')); assert.ok(p.other.includes('读取中 1家'));
 });
 
@@ -124,11 +124,11 @@ test('read-only or missing actions are separated from my pending count while the
   const source = step('calculation'), readonly = company('view', [source], 'formal', ['payroll_view']);
   const p = present([readonly, company('owner', [step('calculation', 'blocked')])], 'calculate');
   assert.equal(p.pendingCount, 1); assert.equal(p.rows[0].canAct, false); assert.equal(p.rows[1].canAct, true);
-  assert.equal(p.rows[0].item.to, source.to); assert.equal(p.rows[0].statusLabel, '需有权人员处理');
-  assert.equal(p.rows[0].actionLabel, '查看计算记录');
-  assert.ok(p.other.includes('需有权人员处理 1家'));
+  assert.equal(p.rows[0].item.to, source.to); assert.equal(p.rows[0].statusLabel, '待他人办理');
+  assert.equal(p.rows[0].actionLabel, '查看核算');
+  assert.ok(p.other.includes('待他人办理 1家'));
   const missing = present([company('missing', [step('calculation', 'pending', { to: null })])], 'calculate');
-  assert.equal(missing.pendingCount, 0); assert.ok(missing.other.includes('需有权人员处理 1家'));
+  assert.equal(missing.pendingCount, 0); assert.ok(missing.other.includes('待他人办理 1家'));
 });
 
 test('approval, reconciliation and result pending counts require an existing allowed handling path', () => {
@@ -143,7 +143,7 @@ test('approval, reconciliation and result pending counts require an existing all
   const resultRows = ['payroll_export', 'payroll_settle', 'payroll_edit', 'payroll_view'].map(capability => company(capability, [step('results')], 'formal', [capability]));
   const results = present(resultRows, 'finish');
   assert.equal(results.pendingCount, 3); assert.equal(results.rows[3].canAct, false);
-  assert.equal(results.rows[3].actionLabel, '查看工资结果');
+  assert.equal(results.rows[3].actionLabel, '查看结果');
 });
 
 test('completed result without a source action stays visible without synthesizing a view link', () => {

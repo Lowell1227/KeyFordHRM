@@ -8,7 +8,11 @@ export interface StageCompanyRow {
   id: string; companyName: string; status: StageCompanyStatus; statusLabel: string; detail: string;
   handler: string; roleHelp: string; actionLabel: string; canAct: boolean; item: StageTaskItem | null;
 }
-const statusLabels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办理', blocked: '待核对', waiting: '等待办理', unavailable: '待核实' };
+const statusLabels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办', blocked: '待办', waiting: '等待中', unavailable: '待核实' };
+const compactActionLabels: Record<string, string> = {
+  建立核算批次: '新建批次', 查看核算版本: '查看核算', 办理工资审批: '审批工资', 查看工资流程: '查看流程',
+  办理工资结果: '办理结果', 核对历史实付: '核对实付', 办理首月签收: '首月签收',
+};
 const definitions = {
   calculate: { heading: '各公司工资计算', whatToDo: '按公司打开原工资计算记录，计算或重算本月工资；人员和金额在本步工资总表统一核对。', completionSignal: '各公司有完整的税后核算版本，待核问题已处理；原记录办理时仍会重验来源。' },
   check: { heading: '各公司对账与核对', whatToDo: '核对待核人员和计算来源；历史对账还须补齐实付、实际扣缴及差异依据，再提交独立首月签收。', completionSignal: '待核问题已处理；历史对账以当前有效的首月签收记录为准，无待办不代表全部已核对。' },
@@ -33,7 +37,7 @@ function validLink(to: PayrollMonthlyLink | null, company: WorkspaceCompany, key
     && (to.query.month === undefined || to.query.month === company.summary?.month);
 }
 function completionLabel(key: string) {
-  return key === 'calculation' ? '已有核算版本' : key === 'reconciliation' ? '已签收' : key === 'approval' ? '已批准' : '本批已办结';
+  return key === 'calculation' ? '已核算' : key === 'reconciliation' ? '已签收' : key === 'approval' ? '已批准' : '已办结';
 }
 function canHandle(company: WorkspaceCompany, step: PayrollMonthlyStep, to: PayrollMonthlyLink | null): boolean {
   if (!to || !['pending', 'blocked'].includes(step.status)) return false;
@@ -55,14 +59,14 @@ function roleHelp(company: WorkspaceCompany, step: PayrollMonthlyStep, to: Payro
 }
 export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskStage): StageCompanyRow {
   const base: StageCompanyRow = { id: company.subject.id, companyName: company.subject.name, status: 'unavailable', statusLabel: '待核实', detail: '', handler: '', roleHelp: '', actionLabel: '', canAct: false, item: null };
-  if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在读取本公司当前阶段状态。' };
+  if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '读取中', detail: '正在读取本公司当前阶段状态。' };
   if (company.state === 'error') return { ...base, detail: company.error || '本公司状态读取失败，请刷新后核实。' };
   if (!validSummary(company)) return { ...base, detail: '本公司当前阶段状态尚未核实，请刷新后核对。' };
   const key = stepKey(company, stage), steps = company.summary!.steps.filter(step => step.key === key);
   if (!steps.length) {
     if (stage === 'approve' && company.summary!.purpose === 'reconciliation') return { ...base, status: 'no_task', statusLabel: '历史对账', detail: '历史对账批次不进入工资审批；请在“核对结果”办理历史实付与首月签收。' };
-    if (stage === 'check' && company.summary!.purpose !== 'reconciliation') return { ...base, status: 'no_task', statusLabel: '按人员核对', detail: '请核对下方待核人员和计算依据；没有待核人员时可回看原工资记录，空表不代表人工核对已经完成。' };
-    return { ...base, status: 'restricted', statusLabel: '暂无可见事项', detail: '当前没有可供你查看的本步事项。需要确认公司整体进度时，请联系已授权经办人；暂无事项不代表已经完成。' };
+    if (stage === 'check' && company.summary!.purpose !== 'reconciliation') return { ...base, status: 'no_task', statusLabel: '查看核对', detail: '在下方查看待核人员和计算依据。' };
+    return { ...base, status: 'restricted', statusLabel: '暂无事项', detail: '当前没有可供你查看的本步事项。需要确认公司整体进度时，请联系已授权经办人；暂无事项不代表已经完成。' };
   }
   if (steps.length !== 1 || !Object.prototype.hasOwnProperty.call(statusLabels, steps[0]!.status)) return { ...base, detail: '本步来源状态不明确，请刷新并核对原记录。' };
   const step = steps[0]!, to = validLink(step.to, company, key) ? step.to : null;
@@ -70,8 +74,8 @@ export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskS
   const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
   const countText = step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0 ? `待处理 ${step.count}${key === 'approval' ? '份' : '项'}` : '';
   const item: StageTaskItem = { ...step, to, id: `${company.subject.id}:${key}`, subjectId: company.subject.id, companyName: company.subject.name, handler, countText };
-  const actionLabel = !to ? '' : needsHandler ? key === 'calculation' ? '查看计算记录' : key === 'results' ? '查看工资结果' : key === 'approval' ? '查看工资流程' : '查看对账记录' : to.label;
-  return { ...base, status: step.status, statusLabel: step.status === 'complete' ? completionLabel(key) : needsHandler ? '需有权人员处理' : statusLabels[step.status], detail: step.detail,
+  const actionLabel = !to ? '' : needsHandler ? key === 'calculation' ? '查看核算' : key === 'results' ? '查看结果' : key === 'approval' ? '查看流程' : '查看对账' : compactActionLabels[to.label] || to.label;
+  return { ...base, status: step.status, statusLabel: step.status === 'complete' ? completionLabel(key) : needsHandler ? '待他人办理' : statusLabels[step.status], detail: step.detail,
     handler, roleHelp: roleHelp(company, step, to) || (needsHandler && to ? '当前可查看原记录，后续操作由有权人员办理。' : ''), actionLabel, canAct, item };
 }
 export function payrollStagePresentation(companies: WorkspaceCompany[], stage: PayrollTaskStage) {
@@ -80,12 +84,12 @@ export function payrollStagePresentation(companies: WorkspaceCompany[], stage: P
   const pendingCount = rows.filter(row => row.canAct).length;
   const needsHandlerCount = rows.filter(row => ['pending', 'blocked'].includes(row.status) && !row.canAct).length;
   const other = [
-    ['waiting', '等待办理'], ['loading', '读取中'], ['unavailable', '待核实'], ['restricted', '按授权查看'], ['no_task', '无独立事项'],
+    ['waiting', '等待中'], ['loading', '读取中'], ['unavailable', '待核实'], ['restricted', '按授权查看'], ['no_task', '无独立事项'],
   ].flatMap(([status, label]) => {
     const count = rows.filter(row => row.status === status).length;
     return count ? [`${label} ${count}家`] : [];
   });
-  if (needsHandlerCount) other.push(`需有权人员处理 ${needsHandlerCount}家`);
+  if (needsHandlerCount) other.push(`待他人办理 ${needsHandlerCount}家`);
   const hasKnownTasks = rows.some(row => ['complete', 'pending', 'blocked', 'waiting'].includes(row.status));
   const historical = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose === 'reconciliation');
   const formal = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose !== 'reconciliation');
