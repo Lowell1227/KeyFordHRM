@@ -53,7 +53,10 @@ test('规则预览可核对发薪范围，必填时机清楚且日历按星期�
   expect((await candidates).status()).toBe(200);
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   await expect(drawer.getByRole('heading', { name: '发薪人员', exact: true })).toBeVisible();
-  await expect(drawer.getByLabel('本主体发薪人员', { exact: true })).toBeEnabled();
+  const exceptions = drawer.getByRole('button', { name: '档案范围与人员例外', exact: true });
+  await expect(exceptions).toBeVisible();
+  if (await exceptions.getAttribute('aria-expanded') === 'false') await exceptions.click();
+  await expect(drawer.getByRole('combobox', { name: '单独纳入的员工', exact: true })).toBeEnabled();
   await expect(drawer.getByTestId('payroll-rule-prefill')).toContainText('已带入 2026-10 已审核规则');
   await expect(drawer.getByTestId('payroll-draft-requirements')).toContainText('保存草稿必填');
   await expect(drawer.getByRole('navigation', { name: '工资规则填写分区' })).toBeVisible();

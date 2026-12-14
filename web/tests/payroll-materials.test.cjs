@@ -157,8 +157,8 @@ async function view(t, options = {}) {
     has: () => true, error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} };
   const api = {
     standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async () => [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
-    operators: async () => [{ id: 'p', name: 'Fictional final approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
-    employeeScopeCandidates: async () => [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
+    operators: async () => options.operators ?? [{ id: 'p', name: 'Fictional final approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
+    employeeScopeCandidates: async () => options.candidates ?? [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
     materialUsage: async () => options.usage ?? { subjectId: 'subject', month: '2037-01', records: [], timelines: [] },
     parameterReleases: async () => options.releases ?? [],
     createRule: async (value, redo) => { writes.push({ value: clone(value), redo: clone(redo ?? null) }); if (options.rejectSave) throw new Error('Fictional conflict'); return rule({ ...value, id: 'new-rule', status: 'draft', version: 2 }); },
@@ -203,6 +203,53 @@ test('new material drawer carries in its company and month and refuses to save a
   assert.match(vm.fields.effectiveFrom, /晚于 2037-01 月末/);
   assert.equal(vm.open.value, true);
   assert.equal(writes.length, 0);
+});
+
+test('first rule suggests the exact same archive company, without treating that suggestion as confirmed or selecting people individually', async t => {
+  const candidates = [{ id: 'a', affiliationCompanyIds: ['subject'] },
+    { id: 'b', affiliationCompanyIds: ['another-company'] },
+    { id: 'c', affiliationCompanyIds: ['subject'], unavailableReason: 'Fictional archive conflict' }];
+  const { vm, writes } = await view(t, { candidates });
+  vm.edit('rule'); await flush();
+  const getScope = () => vm.rule.value.config.employeeScope;
+  assert.deepEqual(getScope(), { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
+  assert.deepEqual(vm.rule.value.config.approvers, ['p']);
+  assert.equal(vm.rule.value.effectiveTo, undefined);
+  assert.equal(vm.formDirty.value, false);
+  assert.equal(vm.canConfirmCompanyScope.value, true);
+  vm.confirmCompanyScope();
+  assert.match(getScope().evidenceRef, /员工档案/);
+  vm.updateEmployeeScope({ ...getScope(), employeeIds: ['b'] });
+  assert.equal(getScope().evidenceRef, '');
+  await vm.restoreForm(); await flush();
+  assert.deepEqual(getScope(), { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
+  assert.equal(writes.length, 0);
+});
+
+test('a historical individual scope never silently broadens and a sole self approver gives no default', async t => {
+  const candidates = [{ id: 'a', affiliationCompanyIds: ['subject'] }];
+  const self = { id: 'operator', capabilities: ['payroll_approve'] };
+  const old = rule({ effectiveFrom: '2036-09-01', effectiveTo: '2036-09-30' });
+  const { vm } = await view(t, { rules: [old], candidates, operators: [self] });
+  vm.edit('rule'); await flush();
+  assert.equal(vm.rule.value.config.employeeScope, undefined);
+  assert.deepEqual(vm.rule.value.config.approvers, []);
+  assert.equal(vm.canApplyCompanyScope.value, true);
+  vm.applyCompanyScope();
+  assert.deepEqual(vm.rule.value.config.employeeScope, { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
+});
+
+test('a late payroll archive response cannot replace a manually chosen scope', async t => {
+  let resolveCandidates;
+  const candidates = new Promise(resolve => { resolveCandidates = resolve; });
+  const { vm } = await view(t, { candidates });
+  vm.edit('rule'); await flush();
+  const manual = { employeeIds: ['b'], affiliationCompanyIds: ['other-company'], evidenceRef: 'Fictional group approval' };
+  vm.updateEmployeeScope(manual);
+  resolveCandidates([{ id: 'a', affiliationCompanyIds: ['subject'] }, { id: 'b', affiliationCompanyIds: ['other-company'] }]);
+  await flush();
+  assert.deepEqual(vm.rule.value.config.employeeScope, manual);
+  assert.equal(vm.formDirty.value, true);
 });
 
 test('redo passes optimistic replacement only for own editable drafts and failed saves keep the editor and original intact', async t => {

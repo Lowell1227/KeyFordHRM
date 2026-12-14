@@ -47,6 +47,7 @@ const rule = ref<PayrollRuleInput>(emptyRule());
 const newRuleDraft = ref(false);
 const prefill = ref<Omit<ReturnType<typeof prefillRuleDraft>, 'rule'>>();
 const previousRule = ref<{ row: PayrollRule; month: string }>();
+const archiveScopeEvidence = '来源为 HRM 员工档案有效任职，经办确认由本发薪公司统一发放。';
 const dateCoverage = computed(() => ruleDraftDateCoverage(draftMonth.value, rule.value.effectiveFrom, rule.value.effectiveTo));
 const directApproval = computed(() => rule.value.config.approvalMode === 'approval_only');
 function useDirectApproval() { rule.value.config.approvalMode = 'approval_only'; rule.value.config.reviewers = []; }
@@ -129,6 +130,15 @@ function scopeRequestKey() { return JSON.stringify([subjectId.value, month.value
 onScopeDispose(() => { ++scopeSequence; });
 const legacyReviewerNames = computed(() => rule.value.config.reviewers.map(id => operators.value.find(person => person.id === id)?.name ?? '历史复核人信息待核实').join(' → ') || '待配置');
 const approverOptions = computed(() => operators.value.filter(person => person.capabilities.includes('payroll_approve')));
+const eligibleApprovers = computed(() => approverOptions.value.filter(person => person.id !== auth.user?.id));
+const hasOwnArchivePeople = computed(() => scopePeople.value.some(person => !person.unavailableReason
+  && person.affiliationCompanyIds?.includes(rule.value.subjectId)));
+const scopeCandidatesReady = computed(() => !scopeLoading.value && !scopeError.value && scopeLoadedFor.value === scopeRequestKey());
+const canApplyCompanyScope = computed(() => scopeCandidatesReady.value && hasOwnArchivePeople.value
+  && !hasScopeSelection(rule.value.config.employeeScope));
+const companyScopeSuggested = computed(() => isOwnArchiveScope(rule.value.config.employeeScope)
+  && !rule.value.config.employeeScope?.evidenceRef.trim());
+const canConfirmCompanyScope = computed(() => scopeCandidatesReady.value && hasOwnArchivePeople.value && companyScopeSuggested.value);
 const employeeName = (id: string) => {
   const person = employees.value.find(person => person.id === id) ?? standards.value.find(row => row.employeeId === id)?.employee;
   return person ? `${person.name}${person.employeeNo ? ` · ${person.employeeNo}` : ''}` : '历史人员资料待核对';
@@ -235,6 +245,10 @@ function edit(type: 'standard' | 'rule', row?: unknown) {
       const { rule: initialized, ...details } = prefillRuleDraft(rule.value, source.row, source.month, draftMonth.value, operators.value, auth.user?.id);
       rule.value = initialized; prefill.value = details;
     }
+    if (rule.value.config.approvalMode === 'approval_only' && !rule.value.config.approvers.length
+      && auth.user?.id && eligibleApprovers.value.length === 1) {
+      rule.value.config.approvers = [eligibleApprovers.value[0]!.id];
+    }
   }
   for (const value of [standard.value, rule.value]) {
     value.effectiveFrom = value.effectiveFrom.slice(0, 10);
@@ -297,12 +311,38 @@ async function loadScopePeople() {
   const current = () => request === scopeSequence && open.value && kind.value === 'rule' && subject === subjectId.value && period === month.value && from === rule.value.effectiveFrom && to === rule.value.effectiveTo;
   try {
     const people = await payrollApi.employeeScopeCandidates(subject, period, { effectiveFrom: from || undefined, effectiveTo: to || undefined });
-    if (current()) { scopePeople.value = people; scopeLoadedFor.value = requestKey; }
+    if (!current()) return;
+    scopePeople.value = people; scopeLoadedFor.value = requestKey;
+    if (newRuleDraft.value && serialized() === baseline && !rule.value.config.employeeScope && hasOwnArchivePeople.value
+      && !rules.value.some(row => row.subjectId === subject && ['active', 'pending'].includes(row.status)
+        && hasScopeSelection(row.config.employeeScope))) {
+      rule.value.config.employeeScope = ownArchiveScope(subject);
+      baseline = serialized();
+    }
   } catch (cause) { const message = await payrollError(cause); if (current()) scopeError.value = message; }
   finally { if (current()) scopeLoading.value = false; }
 }
+type EmployeeScope = NonNullable<PayrollRuleInput['config']['employeeScope']>;
+function hasScopeSelection(scope?: EmployeeScope) {
+  return Boolean(scope?.employeeIds.length || scope?.affiliationCompanyIds?.length || scope?.excludedEmployeeIds?.length);
+}
+function ownArchiveScope(id: string): EmployeeScope {
+  return { employeeIds: [], affiliationCompanyIds: [id], evidenceRef: '' };
+}
+function isOwnArchiveScope(scope?: EmployeeScope) {
+  return Boolean(scope?.affiliationCompanyIds?.length === 1 && scope.affiliationCompanyIds[0] === rule.value.subjectId
+    && !scope.employeeIds.length && !scope.excludedEmployeeIds?.length);
+}
+function applyCompanyScope() {
+  if (canApplyCompanyScope.value) updateEmployeeScope(ownArchiveScope(rule.value.subjectId));
+}
+function confirmCompanyScope() {
+  const scope = rule.value.config.employeeScope;
+  if (scope && canConfirmCompanyScope.value) updateEmployeeScope({ ...scope, evidenceRef: archiveScopeEvidence });
+}
 function updateEmployeeScope(value: NonNullable<PayrollRuleInput['config']['employeeScope']>) {
-  rule.value.config.employeeScope = value;
+  rule.value.config.employeeScope = value.evidenceRef === archiveScopeEvidence && !isOwnArchiveScope(value)
+    ? { ...value, evidenceRef: '' } : value;
   for (const key of Object.keys(fields)) if (key.startsWith('employeeScope.')) delete fields[key];
 }
 const scopeErrors = computed(() => Object.fromEntries(Object.entries(fields).filter(([key]) => key.startsWith('employeeScope.'))
@@ -400,6 +440,7 @@ async function save() {
     }
     const config = rule.value.config;
     if ((directApproval.value || prefill.value) && (!config.approvers.length || config.approvers.some(id => !id))) fields.approvers = '请选择最终审批人';
+    if (auth.user?.id && config.approvers.includes(auth.user.id)) fields.approvers = '请选择另一位有权终审的人员';
     if (prefill.value && !directApproval.value && !config.reviewers.length) fields.approvers = '原复核路径已不可用，请核对后选用直接审批';
     if (config.missingPunch) {
       const evidence = config.missingPunch.evidenceRef.trim();
@@ -410,7 +451,10 @@ async function save() {
     config.attendanceMappings = classification.value;
     if (!isLocalPreview || config.employeeScope) {
       if (scopeLoading.value || scopeError.value || scopeLoadedFor.value !== scopeRequestKey()) fields['employeeScope.employeeIds'] = '请先完成发薪人员读取与核对';
-      else for (const [key, message] of Object.entries(employeeScopeErrors(config.employeeScope, scopePeople.value.filter(person => !person.unavailableReason).map(person => person.id)))) fields[`employeeScope.${key}`] = message;
+      else {
+        for (const [key, message] of Object.entries(employeeScopeErrors(config.employeeScope, scopePeople.value.filter(person => !person.unavailableReason).map(person => person.id)))) fields[`employeeScope.${key}`] = message;
+        if (companyScopeSuggested.value) fields['employeeScope.evidenceRef'] = '请核对发薪范围后确认，或填写对应依据';
+      }
     }
     if (config.fixedSalaryBasis === 'monthly_workdays') {
       const calendar = config.workCalendars?.[draftMonth.value];
@@ -514,7 +558,7 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
                 <el-button @click="tab = 'rules'; versionRange = 'published'">查看工资规则</el-button>
               </template>
               <template v-else-if="tab === 'rules'">
-                <el-button v-if="ruleEvidence.action === 'create' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule')">新增规则</el-button>
+                <el-button v-if="ruleEvidence.action === 'create' && has('payroll_edit')" type="primary" :disabled="loading || busy || open" @click="edit('rule')">新增规则</el-button>
                 <el-button v-else-if="ruleEvidence.action === 'supplement' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule', ruleEvidence.source)">补本月日历</el-button>
                 <el-button v-else-if="ruleEvidence.action === 'waiting'" @click="showQueue('waiting')">查看待审核</el-button>
                 <el-button v-else-if="ruleEvidence.action === 'inspect'" @click="showUsage">查看适用情况</el-button>
@@ -617,6 +661,11 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
           <el-button link type="primary" @click="goToDraftSection('payroll-rule-performance')">个人绩效</el-button>
         </nav>
         <el-form label-position="top">
+          <section v-if="kind === 'rule'" data-testid="payroll-rule-validity" class="rule-validity">
+            <h3>公司算薪规则</h3>
+            <p>用于固定工资折算、假勤与加班计薪和工资审批。每月按工资归属月内的日期取用已审核的有效版本。</p>
+            <p>生效日期是开始使用的第一天，结束日期是最后一天。结束日期留空会持续适用，直到新版生效。没有有效规则的日期会提示缺规则，补齐后再算薪。</p>
+          </section>
           <div class="form-grid">
             <el-form-item label="生效日期" required :error="fields.effectiveFrom"><el-date-picker v-if="kind === 'standard'" v-model="standard.effectiveFrom" type="date" value-format="YYYY-MM-DD" /><el-date-picker v-else v-model="rule.effectiveFrom" type="date" value-format="YYYY-MM-DD" /></el-form-item>
             <el-form-item label="结束日期" :error="fields.effectiveTo"><el-date-picker v-if="kind === 'standard'" v-model="standard.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /><el-date-picker v-else v-model="rule.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /></el-form-item>
@@ -624,7 +673,6 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
           <p v-if="kind === 'rule' && dateCoverage.partial" class="form-note rule-date-warning" role="status">
             此规则只覆盖 {{ draftMonth }} 的部分日期。月中调整可按实际日期填写，其他日期仍要有适用规则。
           </p>
-          <p v-else-if="kind === 'rule' && !rule.effectiveTo" class="form-note">长期规则的结束日期可留空。</p>
           <template v-if="kind === 'standard'">
             <p v-if="!isLocalPreview && !employees.length" class="form-note" role="status">本月暂无已审核发薪人员。请先提交工资规则中的名单，由直属主管审核发布后再录个人标准。</p>
             <el-form-item label="员工" required :error="fields.employeeId"><el-select v-model="standard.employeeId" filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
@@ -650,13 +698,17 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
           <template v-else>
             <section id="payroll-rule-scope" class="draft-section">
               <PayrollEmployeeScopeEditor :model-value="rule.config.employeeScope" :employees="scopePeople" :loading="scopeLoading" :load-error="scopeError" :errors="scopeErrors"
-                :payer-name="subjects.find(item => item.id === rule.subjectId)?.name" :month="draftMonth" @retry="loadScopePeople" @update:model-value="updateEmployeeScope" />
+                :payer-id="rule.subjectId" :payer-name="subjects.find(item => item.id === rule.subjectId)?.name" :month="draftMonth"
+                :candidates-loaded="scopeCandidatesReady"
+                :can-apply-company-scope="canApplyCompanyScope" :can-confirm-company-scope="canConfirmCompanyScope" :company-scope-suggested="companyScopeSuggested"
+                @apply-company-scope="applyCompanyScope" @confirm-company-scope="confirmCompanyScope"
+                @retry="loadScopePeople" @update:model-value="updateEmployeeScope" />
             </section>
             <h3 id="payroll-rule-calendar" class="draft-section">工作日与折算</h3>
             <el-form-item label="固定工资折算"><el-select v-model="rule.config.fixedSalaryBasis"><el-option label="按当月应出勤工作日" value="monthly_workdays" /></el-select></el-form-item>
             <PayrollWorkCalendarEditor v-if="rule.config.fixedSalaryBasis === 'monthly_workdays'" v-model="rule.config.workCalendars![draftMonth]" :month="draftMonth" :error="fields.calendar" @update:model-value="fields.calendar = ''" />
             <el-alert v-if="fields.monthlyUnits && rule.config.fixedSalaryBasis === 'monthly_workdays'" :title="fields.monthlyUnits" type="error" :closable="false" />
-            <h3 id="payroll-rule-approval" class="draft-section">工资审批</h3><div class="form-grid"><el-form-item label="审批方式"><span v-if="directApproval">直接审批</span><div v-else><span>原规则：先复核后审批</span><el-button link type="primary" @click="useDirectApproval">改为直接审批</el-button></div></el-form-item><el-form-item v-if="!directApproval" label="原复核人（按选择顺序）"><span>{{ legacyReviewerNames }}</span></el-form-item><el-form-item label="最终审批人" :required="directApproval" :error="fields.approvers"><el-select v-model="rule.config.approvers" aria-label="最终审批人" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item></div>
+            <h3 id="payroll-rule-approval" class="draft-section">工资审批</h3><div class="form-grid"><el-form-item label="审批方式"><span v-if="directApproval">直接审批</span><div v-else><span>原规则：先复核后审批</span><el-button link type="primary" @click="useDirectApproval">改为直接审批</el-button></div></el-form-item><el-form-item v-if="!directApproval" label="原复核人（按选择顺序）"><span>{{ legacyReviewerNames }}</span></el-form-item><el-form-item label="最终审批人" :required="directApproval" :error="fields.approvers"><el-select v-model="rule.config.approvers" aria-label="最终审批人" multiple filterable><el-option v-for="person in approverOptions" :key="person.id" :value="person.id" :label="person.name" :disabled="person.id === auth.user?.id" /></el-select></el-form-item></div>
             <p class="form-note">经办人提交后进入最终审批，审批人不能是本人。多名审批人按选择顺序办理；资料主管审核与工资审批分别办理。</p>
             <h3 id="payroll-rule-pricing" class="draft-section">假勤与加班口径</h3>
             <p class="form-note">按适用制度填写。未确认项可先留空；实际出现对应假勤或加班时，系统会检查是否具备核算口径。</p>
@@ -719,6 +771,9 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
 <style scoped>
 .rule-prefill-note { background: var(--el-color-primary-light-9); border-radius: 6px; color: var(--el-text-color-primary); padding: 10px 12px; margin-bottom: 12px; line-height: 1.5; }
 .rule-prefill-note p { margin: 4px 0 0; }
+.rule-validity { margin-bottom: 12px; }
+.rule-validity h3 { margin: 6px 0; font-size: 15px; }
+.rule-validity p { margin: 4px 0; color: var(--el-text-color-regular); line-height: 1.5; }
 .rule-date-warning { color: var(--el-color-warning-dark-2); }
 .materials-header { display: grid; gap: 12px; padding: 14px 16px; min-width: 0; }
 .materials-tabs { min-width: 0; }

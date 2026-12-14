@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, shallowRef, toRaw } from 'vue';
 import type { PayrollWorkCalendar } from '@/types/payroll.types';
-import { workCalendarCells } from './payroll-work-calendar-form';
+import { weekdayCalendarDraft, workCalendarCells } from './payroll-work-calendar-form';
 
 const props = defineProps<{ month: string; modelValue?: PayrollWorkCalendar; error?: string }>();
 const emit = defineEmits<{ 'update:modelValue': [value: PayrollWorkCalendar] }>();
@@ -11,22 +11,45 @@ const calendar = computed<PayrollWorkCalendar>(() => props.modelValue ?? {
   sourceVersion: '', evidenceRef: '', days: dates.value.map(workDate => ({ workDate, units: '0' })),
 });
 const total = computed(() => calendar.value.days.reduce((sum, day) => sum + Math.round(Number(day.units) * 10000), 0) / 10000);
+const canGenerateWeekdays = computed(() => !props.modelValue && dates.value.length > 0);
+const needsEvidence = computed(() => !calendar.value.sourceVersion.trim() || !calendar.value.evidenceRef.trim());
+const adjustedCalendar = shallowRef<PayrollWorkCalendar>();
+const needsEvidenceReview = computed(() => {
+  const adjusted = adjustedCalendar.value;
+  const current = calendar.value;
+  return !!adjusted && toRaw(current.days) === adjusted.days
+    && current.sourceVersion.trim() === adjusted.sourceVersion.trim()
+    && current.evidenceRef.trim() === adjusted.evidenceRef.trim();
+});
+function generateWeekdays() {
+  if (canGenerateWeekdays.value) emit('update:modelValue', weekdayCalendarDraft(props.month));
+}
 function reference(key: 'sourceVersion' | 'evidenceRef', value: string) {
   emit('update:modelValue', { ...calendar.value, [key]: value });
 }
 function toggle(workDate: string, checked: boolean | string | number) {
   const previous = new Map(calendar.value.days.map(day => [day.workDate, day.units]));
-  emit('update:modelValue', { ...calendar.value, days: dates.value.map(date => {
+  const days = dates.value.map(date => {
     const units = previous.get(date) ?? '0';
     return { workDate: date, units: date === workDate ? checked ? Number(units) > 0 ? units : '1' : '0' : units };
-  }) });
+  });
+  const adjusted = { ...calendar.value, days };
+  if (!needsEvidence.value) adjustedCalendar.value = adjusted;
+  emit('update:modelValue', adjusted);
 }
 </script>
 <template>
   <section data-testid="payroll-work-calendar">
     <h3>{{ month }} 工作日日历</h3>
+    <div v-if="canGenerateWeekdays" class="calendar-draft-actions">
+      <el-button @click="generateWeekdays">按周一至周五生成待核日历</el-button>
+      <p class="calendar-note">适用于按周一至周五排班的公司，生成后可以逐日调整。</p>
+    </div>
+    <p v-if="total > 0 && needsEvidence" class="calendar-note" role="status">
+      <strong>日期待核对</strong>。请按公司排班核对节假日、调休和周末补班，再填写来源与依据。
+    </p>
     <div class="reference-grid">
-      <el-form-item label="日历来源编号" required><el-input :model-value="calendar.sourceVersion" maxlength="200" placeholder="例如：11月已核定排班表" @update:model-value="reference('sourceVersion', $event)" /></el-form-item>
+      <el-form-item label="日历来源编号" required><el-input :model-value="calendar.sourceVersion" maxlength="200" :placeholder="`例如：${month} 公司排班表版本`" @update:model-value="reference('sourceVersion', $event)" /></el-form-item>
       <el-form-item label="日历确认依据" required><el-input :model-value="calendar.evidenceRef" maxlength="200" placeholder="填写已核定排班或工作日安排的依据" @update:model-value="reference('evidenceRef', $event)" /></el-form-item>
     </div>
     <p class="calendar-note">保存草稿前需填写来源与依据，并核对整月应出勤日期。编号用于追溯来源，与工资资料的修订版本不同。</p>
@@ -39,7 +62,7 @@ function toggle(workDate: string, checked: boolean | string | number) {
         </template>
       </div>
     </el-form-item>
-    <p class="calendar-note">按已核定安排选择，周末和节假日不自动判定为休息或出勤。</p>
+    <p v-if="needsEvidenceReview" class="calendar-note" role="status">日期已调整，请核实日历来源和确认依据是否仍适用。</p>
     <p class="total">整月应出勤：<strong>{{ total }}</strong> 天</p>
   </section>
 </template>
@@ -50,7 +73,9 @@ function toggle(workDate: string, checked: boolean | string | number) {
 .workdays :deep(.el-checkbox) { margin-right: 0; min-width: 0; min-height: 44px; justify-content: center; }
 .workdays :deep(.el-checkbox__label) { padding-left: 4px; }
 .calendar-note { margin: 0 0 12px; color: var(--el-text-color-regular); font-size: 12px; line-height: 1.6; }
+.calendar-draft-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
+.calendar-draft-actions .calendar-note { margin: 0; }
 h3 { font-size: 15px; margin: 18px 0 12px; }
 .total { margin: 0 0 16px; color: var(--el-text-color-regular); font-size: 14px; }
-@media (max-width: 600px) { .reference-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .workdays { gap: 2px; } .workdays :deep(.el-checkbox__label) { padding-left: 2px; font-size: 12px; } }
+@media (max-width: 600px) { .reference-grid { grid-template-columns: minmax(0, 1fr); gap: 0; } .workdays { gap: 2px; } .workdays :deep(.el-checkbox__label) { padding-left: 2px; font-size: 12px; } .calendar-draft-actions .el-button { min-height: 44px; } }
 </style>
