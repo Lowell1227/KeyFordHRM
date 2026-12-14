@@ -163,6 +163,13 @@ test('click revalidation rejects stale stage, replaced query, failed company and
 });
 
 const stageNext = (rows, stage) => load('payroll-stage-presentation.ts').payrollStageNext(rows, stage);
+function blockedNext(rows, stage, reason) {
+  const next = stageNext(rows, stage);
+  assert.equal(next?.disabled, true);
+  assert.ok(next.message);
+  if (reason) assert.match(next.message, reason);
+  return next;
+}
 const calculatedCompany = (id, purpose = 'formal', extra = [], capabilities = ['payroll_view']) => company(id, [step('calculation', 'complete'), ...extra], purpose, capabilities);
 const approvedCompany = (id, resultStatus = 'pending', capabilities = ['payroll_view']) => calculatedCompany(id, 'formal', [
   step('approval', 'complete', { to: link(`/payroll/batches/${id}`, '查看工资流程') }), step('results', resultStatus),
@@ -176,9 +183,9 @@ test('next navigation moves complete company calculations to checking without mu
     assert.deepEqual(rows, before);
   }
   for (const status of ['pending', 'blocked', 'waiting', 'unavailable', 'unknown']) {
-    assert.equal(stageNext([company('a', [step('calculation', status)])], 'calculate'), undefined);
+    assert.equal(blockedNext([company('a', [step('calculation', status)])], 'calculate').stage, 'check');
   }
-  assert.equal(stageNext([calculatedCompany('a'), company('b', [])], 'calculate'), undefined);
+  blockedNext([calculatedCompany('a'), company('b', [])], 'calculate', /没有可核实/);
 });
 
 test('historical checking skips wage approval only after every actual signoff is complete', () => {
@@ -187,10 +194,10 @@ test('historical checking skips wage approval only after every actual signoff is
   const next = stageNext(rows, 'check');
   assert.equal(next.stage, 'finish'); assert.match(next.message, /签收.*归档/); assert.doesNotMatch(next.message, /付款|工资审批/);
   for (const status of ['pending', 'blocked', 'waiting', 'unavailable', 'unknown']) {
-    assert.equal(stageNext([rows[0], company('b', [step('reconciliation', status)], 'reconciliation')], 'check'), undefined);
+    assert.equal(blockedNext([rows[0], company('b', [step('reconciliation', status)], 'reconciliation')], 'check', /签收/).stage, 'finish');
   }
-  assert.equal(stageNext([company('a', [], 'reconciliation')], 'check'), undefined);
-  assert.equal(stageNext(rows, 'approve'), undefined);
+  blockedNext([company('a', [], 'reconciliation')], 'check', /签收/);
+  blockedNext(rows, 'approve', /核对结果.*签收/);
 });
 
 test('formal checking offers approval viewing after an explicit personal check, never an invented human acceptance', () => {
@@ -203,9 +210,9 @@ test('formal checking offers approval viewing after an explicit personal check, 
   const assigned = calculatedCompany('assigned', 'formal', [step('approval')], ['payroll_view', 'payroll_approve']);
   assert.equal(stageNext([assigned], 'check').stage, 'approve');
   for (const approval of [undefined, step('approval', 'blocked'), step('approval', 'unavailable'), step('approval', 'unknown'), step('approval', 'pending', { to: null })]) {
-    assert.equal(stageNext([calculatedCompany('a', 'formal', approval ? [approval] : [])], 'check'), undefined);
+    blockedNext([calculatedCompany('a', 'formal', approval ? [approval] : [])], 'check', /没有可查看的工资审批记录/);
   }
-  assert.equal(stageNext([company('a', [step('calculation', 'pending'), rows[0].summary.steps[1]])], 'check'), undefined);
+  blockedNext([company('a', [step('calculation', 'pending'), rows[0].summary.steps[1]])], 'check', /先完成.*工资核算/);
 });
 
 test('approved companies may enter results only with a real visible results item', () => {
@@ -213,18 +220,18 @@ test('approved companies may enter results only with a real visible results item
   assert.equal(next.stage, 'finish'); assert.match(next.message, /批准.*查看.*结果/); assert.doesNotMatch(next.message, /已付款|已实发/);
   for (const status of ['pending', 'waiting', 'blocked', 'unavailable', 'unknown']) {
     const changed = approvedCompany('a'); changed.summary.steps.find(source => source.key === 'approval').status = status;
-    assert.equal(stageNext([changed], 'approve'), undefined);
+    blockedNext([changed], 'approve');
   }
-  for (const status of ['waiting', 'blocked', 'unavailable', 'unknown']) assert.equal(stageNext([approvedCompany('a', status)], 'approve'), undefined);
+  for (const status of ['waiting', 'blocked', 'unavailable', 'unknown']) blockedNext([approvedCompany('a', status)], 'approve', /没有可查看的工资结果/);
   const onlyApproval = approvedCompany('a', 'pending', ['payroll_approve']);
   onlyApproval.summary.steps.find(source => source.key === 'approval').to = link('/payroll/approvals/a', '查看工资流程');
-  assert.equal(stageNext([onlyApproval], 'approve'), undefined, 'an approval grant cannot establish result visibility');
+  blockedNext([onlyApproval], 'approve', /没有可查看的工资结果/);
   onlyApproval.subject.capabilities.push('payroll_export');
   assert.equal(stageNext([onlyApproval], 'approve').stage, 'finish');
   const editorOnly = approvedCompany('editor', 'pending', ['payroll_edit']);
-  assert.equal(stageNext([editorOnly], 'approve'), undefined, 'payroll_edit alone cannot enter the results route');
+  blockedNext([editorOnly], 'approve', /没有可查看的工资结果/);
   const noResults = approvedCompany('a'); noResults.summary.steps = noResults.summary.steps.filter(source => source.key !== 'results');
-  assert.equal(stageNext([noResults], 'approve'), undefined);
+  blockedNext([noResults], 'approve', /没有可查看的工资结果/);
 });
 
 test('empty, failed, ambiguous or mixed company sources never manufacture the next stage', () => {
@@ -233,12 +240,12 @@ test('empty, failed, ambiguous or mixed company sources never manufacture the ne
     { ...source, summary: { ...source.summary, subjectId: 'other' } }, { ...source, summary: { ...source.summary, month: '2026-13' } },
     { ...source, summary: { ...source.summary, purpose: 'unknown' } }, { ...source, subject: { ...source.subject, capabilities: [] } }];
   for (const stage of ['calculate', 'check', 'approve']) {
-    assert.equal(stageNext([], stage), undefined);
-    for (const changed of invalid) assert.equal(stageNext([changed], stage), undefined);
-    assert.equal(stageNext([source, source], stage), undefined);
-    assert.equal(stageNext([source, calculatedCompany('b', 'reconciliation')], stage), undefined);
-    assert.equal(stageNext([source, calculatedCompany('b', 'validation')], stage), undefined);
-    assert.equal(stageNext([source, { ...approvedCompany('b'), summary: { ...approvedCompany('b').summary, month: '2026-11' } }], stage), undefined);
+    blockedNext([], stage, /请选择.*发薪公司/);
+    for (const changed of invalid) blockedNext([changed], stage);
+    blockedNext([source, source], stage, /办理范围不一致/);
+    blockedNext([source, calculatedCompany('b', 'reconciliation')], stage, /办理范围不一致/);
+    blockedNext([source, calculatedCompany('b', 'validation')], stage, /办理范围不一致/);
+    blockedNext([source, { ...approvedCompany('b'), summary: { ...approvedCompany('b').summary, month: '2026-11' } }], stage, /办理范围不一致/);
   }
   assert.equal(stageNext([source], 'finish'), undefined);
   assert.equal(stageNext([source], 'unknown'), undefined);
@@ -249,23 +256,23 @@ test('next navigation rejects duplicate, missing and cross-scope source links an
     link('/payroll/batches/a', '其他公司', { subjectId: 'other' }), link('/payroll/batches/a', '其他月份', { month: '2026-09' }),
     link('/payroll/batches/a', '混合公司', { subjectIds: 'a,b' })]) {
     const row = calculatedCompany('a'); row.summary.steps[0].to = to;
-    assert.equal(stageNext([row], 'calculate'), undefined);
+    blockedNext([row], 'calculate');
   }
   const badApproval = calculatedCompany('a', 'formal', [step('approval')]);
-  assert.equal(stageNext([badApproval], 'check'), undefined, 'a viewer cannot use a separately assigned approval route');
+  blockedNext([badApproval], 'check', /没有可查看的工资审批记录/);
   const noResultsLink = approvedCompany('a'); noResultsLink.summary.steps.find(source => source.key === 'results').to = null;
-  assert.equal(stageNext([noResultsLink], 'approve'), undefined);
+  blockedNext([noResultsLink], 'approve', /没有可查看的工资结果/);
   for (const [stage, key, path] of [['check', 'approval', '/payroll/batches/a'], ['approve', 'results', '/payroll/results/a']]) {
     for (const query of [{ subjectId: 'other' }, { month: '2026-09' }, { subjectIds: 'a,b' }]) {
       const row = approvedCompany('a'); row.summary.steps.find(source => source.key === key).to = link(path, '旧范围', query);
-      assert.equal(stageNext([row], stage), undefined);
+      blockedNext([row], stage);
     }
   }
   const historical = company('history', [step('reconciliation', 'complete', { to: null })], 'reconciliation');
-  assert.equal(stageNext([historical], 'check'), undefined);
+  blockedNext([historical], 'check', /签收/);
   for (const [stage, key] of [['calculate', 'calculation'], ['check', 'approval'], ['approve', 'results']]) {
     const row = approvedCompany('a'); row.summary.steps.push(structuredClone(row.summary.steps.find(source => source.key === key)));
-    assert.equal(stageNext([row], stage), undefined);
+    blockedNext([row], stage);
   }
 });
 

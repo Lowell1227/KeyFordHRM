@@ -115,28 +115,48 @@ function hasNextStageSource(company: WorkspaceCompany, key: string, statuses: Pa
       : ['payroll_view', 'payroll_edit'];
   return company.subject.capabilities.some(capability => capabilities.includes(capability));
 }
-export function payrollStageNext(companies: WorkspaceCompany[], stage: PayrollTaskStage): { stage: PayrollTaskStage; message: string } | undefined {
-  if (!companies.length || companies.some(company => !validSummary(company))) return undefined;
+export function payrollStageNext(companies: WorkspaceCompany[], stage: PayrollTaskStage): { stage: PayrollTaskStage; message: string; disabled?: true } | undefined {
+  if (stage !== 'calculate' && stage !== 'check' && stage !== 'approve') return undefined;
+  const allHistorical = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose === 'reconciliation');
+  const destination = stage === 'calculate' ? 'check' : stage === 'check' && !allHistorical ? 'approve' : 'finish';
+  const blocked = (message: string) => ({ stage: destination, message, disabled: true } as const);
+  if (!companies.length) return blocked('请选择要办理的发薪公司。');
+  if (companies.some(company => company.state === 'loading')) return blocked('正在读取所选公司的办理状态。');
+  if (companies.some(company => !validSummary(company))) return blocked('部分公司状态待核实，请刷新后查看。');
   const first = companies[0]!.summary!;
   if (!['formal', 'reconciliation', 'validation'].includes(first.purpose)
     || companies.some(company => company.summary!.month !== first.month || company.summary!.purpose !== first.purpose)
-    || new Set(companies.map(company => company.subject.id.toLowerCase())).size !== companies.length) return undefined;
-  const everySource = (key: string, statuses: PayrollMonthlyStatus[]) => companies.every(company => hasNextStageSource(company, key, statuses));
-  if (stage === 'calculate' && everySource('calculation', ['complete'])) return {
-    stage: 'check', message: '所选公司已核算。请核对人员、金额和计算依据。',
-  };
-  if (stage === 'check') {
-    if (first.purpose === 'reconciliation' && everySource('reconciliation', ['complete'])) return {
-      stage: 'finish', message: '历史对账已签收，可查看归档记录。',
-    };
-    if (first.purpose !== 'reconciliation' && everySource('calculation', ['complete']) && everySource('approval', ['pending', 'waiting', 'complete'])) return {
-      stage: 'approve', message: '核对人员、金额和计算依据后，进入工资审批查看办理状态。',
-    };
+    || new Set(companies.map(company => company.subject.id.toLowerCase())).size !== companies.length) {
+    return blocked('所选公司办理范围不一致，请核对公司和批次用途。');
   }
-  if (stage === 'approve' && first.purpose !== 'reconciliation' && everySource('approval', ['complete']) && everySource('results', ['pending', 'complete'])) return {
-    stage: 'finish', message: '所选公司工资已批准，可查看工资结果。',
-  };
-  return undefined;
+  const everySource = (key: string, statuses: PayrollMonthlyStatus[]) => companies.every(company => hasNextStageSource(company, key, statuses));
+  const hasPendingCalculation = companies.some(company => company.summary!.steps.some(step =>
+    step.key === 'calculation' && ['pending', 'blocked', 'waiting'].includes(step.status)));
+  const calculated = everySource('calculation', ['complete']);
+  if (stage === 'calculate') {
+    return calculated
+      ? { stage: 'check', message: '所选公司已核算。请核对人员、金额和计算依据。' }
+      : blocked(hasPendingCalculation ? '所选公司完成工资核算后，可进入核对结果。' : '当前没有可核实的工资核算记录。');
+  }
+  if (stage === 'check') {
+    if (allHistorical) {
+      return everySource('reconciliation', ['complete'])
+        ? { stage: 'finish', message: '历史对账已签收，可查看归档记录。' }
+        : blocked('历史对账签收完成后，可查看归档记录。');
+    }
+    if (!calculated) return blocked(hasPendingCalculation ? '请先完成所选公司的工资核算。' : '当前没有可核实的工资核算记录。');
+    if (!everySource('approval', ['pending', 'waiting', 'complete'])) return blocked('当前没有可查看的工资审批记录。');
+    return { stage: 'approve', message: '核对人员、金额和计算依据后，进入工资审批查看办理状态。' };
+  }
+  if (allHistorical) return blocked('请在「核对结果」办理历史对账签收。');
+  if (!everySource('approval', ['complete'])) {
+    if (hasPendingCalculation) return blocked('先完成工资核算并提交审批。');
+    return blocked(everySource('approval', ['pending', 'waiting', 'complete'])
+      ? '所选公司工资审批通过后，可进入归档与发放。'
+      : '当前没有可核实的工资审批记录。');
+  }
+  if (!everySource('results', ['pending', 'complete'])) return blocked('当前没有可查看的工资结果。');
+  return { stage: 'finish', message: '所选公司工资已批准，可查看工资结果。' };
 }
 function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink): boolean {
   const query = (value: Record<string, string>) => Object.entries(value).sort(([a], [b]) => a.localeCompare(b));

@@ -168,6 +168,30 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   await page.screenshot({ path: info.outputPath('prepare-one-company.png'), fullPage: true, animations: 'disabled' });
 });
 
+test('十一月未就绪的第二三四步保留禁用下一步和原因，第五步没有下一步', async ({ page }, info) => {
+  const subjects = await login(page), company = subjects.find(subject => subject.name.endsWith('甲'));
+  expect(company).toBeDefined();
+  const cases = [
+    { key: 'calculate', next: '下一步：核对结果', reason: /完成工资核算后/ },
+    { key: 'check', next: '下一步：工资审批', reason: /先完成.*工资核算/ },
+    { key: 'approve', next: '下一步：归档与发放', reason: /工资核算并提交审批/ },
+  ];
+  for (const item of cases) {
+    await page.goto(`/payroll/monthly?month=2026-11&stage=${item.key}&subjectId=${company!.id}`); await settled(page);
+    const footer = page.getByTestId('workspace-next-step');
+    await expect(footer).toBeVisible();
+    await expect(footer.getByRole('button', { name: item.next, exact: true })).toBeVisible();
+    await expect(footer.getByRole('button', { name: item.next, exact: true })).toBeDisabled();
+    await expect(footer.locator('p')).toContainText(item.reason);
+    expect(new URL(page.url()).searchParams.get('subjectId')).toBe(company!.id);
+    expect(new URL(page.url()).searchParams.get('stage')).toBe(item.key);
+    expect(page.context().pages()).toHaveLength(1);
+    if (item.key === 'approve' && info.project.name === 'desktop') await page.screenshot({ path: info.outputPath('approval-next.png'), fullPage: true, animations: 'disabled' });
+  }
+  await stage(page, '归档与发放');
+  await expect(page.getByTestId('workspace-next-step')).toHaveCount(0);
+});
+
 test('五阶段内容独立，审批与归档不重复人员总表', async ({ page }, info) => {
   const subjects = await login(page), ids = subjects.filter(s => /[丙丁]$/.test(s.name)).map(s => s.id);
   await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
@@ -175,18 +199,22 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
   await expectTaskSection(section, info.project.name === 'mobile');
   const tabsBefore = page.context().pages().length;
-  await page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true }).click(); await settled(page);
+  const readyNext = page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true });
+  await expect(readyNext).toBeEnabled(); await readyNext.click(); await settled(page);
   expect(page.context().pages()).toHaveLength(tabsBefore);
   expect(new URL(page.url()).searchParams.get('stage')).toBe('check');
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
   await expectTaskSection(section, info.project.name === 'mobile');
-  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: /下一步/ })).toHaveCount(0);
+  await expect(page.getByTestId('workspace-next-step')).toBeVisible();
+  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：工资审批', exact: true })).toBeDisabled();
+  await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText('当前没有可查看的工资审批记录。');
   await stage(page, '工资审批');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('approval-tasks.png'), fullPage: true, animations: 'disabled' });
   await stage(page, '归档与发放');
+  await expect(page.getByTestId('workspace-next-step')).toHaveCount(0);
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);
@@ -205,5 +233,7 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
   await target.close();
   await page.goto(`/payroll/monthly?month=2026-11&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
-  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: /下一步/ })).toHaveCount(0);
+  await expect(page.getByTestId('workspace-next-step')).toBeVisible();
+  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true })).toBeDisabled();
+  await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText(/核算|计算|版本|工资/);
 });

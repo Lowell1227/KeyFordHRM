@@ -29,10 +29,13 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const nextStep = computed(() => {
-  if (error.value || suspended.value || detailOpen.value || stage.value === 'prepare') return undefined;
+  if (detailOpen.value || stage.value === 'prepare') return undefined;
   const next = payrollStageNext(rows.value, stage.value);
   if (!next) return undefined;
-  return { ...next, label: stages.value.find(item => item.key === next.stage)!.label };
+  const label = stages.value.find(item => item.key === next.stage)!.label;
+  if (error.value) return { ...next, label, disabled: true, message: '请核对发薪公司后重试。' };
+  if (suspended.value) return { ...next, label, disabled: true, message: '正在读取所选公司的办理状态。' };
+  return { ...next, label };
 });
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
 const rosterCompany = computed(() => rosterCompanies.value.find(row => row.subject.id === rosterCompanyId.value));
@@ -52,7 +55,7 @@ function openTask(item: ReturnType<typeof workspaceItems>[number]) {
   }
 }
 function advanceStage() {
-  if (nextStep.value) selectStage(nextStep.value.stage);
+  if (nextStep.value && !nextStep.value.disabled) selectStage(nextStep.value.stage);
 }
 function openPerson(value: { batchId: string; employeeId: string }) {
   if (suspended.value || detailOpen.value) return;
@@ -125,6 +128,7 @@ function detailContext(value: { subjectId: string; month: string }) {
             data-testid="workspace-next-step"
             :message="nextStep.message"
             :label="`下一步：${nextStep.label}`"
+            :disabled="nextStep.disabled"
             @advance="advanceStage"
           />
 
