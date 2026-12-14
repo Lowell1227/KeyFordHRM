@@ -289,6 +289,18 @@ test('roster uses remote status/pagination and reaches the last partial page', a
   assert.equal(f.calls.at(-1)[1].status, 'conflict'); assert.equal(f.calls.at(-1)[1].page, 1);
 });
 
+test('the combined roster keeps a company-specific exception without repeating its shared candidate', async t => {
+  const own = rosterCompany(), other = rosterCompany('22222222-2222-4222-8222-222222222222');
+  const f = fixture(t, 'PayrollMonthlyRoster.vue', { roster: async input => ({
+    ...roster(input.subjectId, input.month, 1, 1),
+    rows: [{ ...roster().rows[0], status: 'unassigned', sharedCandidate: input.subjectId === other.subject.id }],
+  }) });
+  f.props.companies = [own, other]; await flush();
+  assert.deepEqual(f.state.rows.value.map(row => [row.company.id, row.sharedCandidate]), [[own.subject.id, false]]);
+  f.state.companyFilter.value = other.subject.id; await flush();
+  assert.deepEqual(f.state.rows.value.map(row => [row.company.id, row.sharedCandidate]), [[other.subject.id, true]]);
+});
+
 test('roster revocation clears rows immediately and makes no further roster calls', async t => {
   const f = fixture(t, 'PayrollMonthlyRoster.vue'); await flush(); const pending = deferred(); f.api.roster = () => pending.promise;
   const company = f.props.companies[0];

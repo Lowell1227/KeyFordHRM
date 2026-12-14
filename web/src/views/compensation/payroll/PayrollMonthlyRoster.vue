@@ -49,13 +49,15 @@ const confirmationCandidates = computed(() => displayed.value.filter(company => 
 const rows = computed<DisplayRow[]>(() => {
   const list: DisplayRow[] = [];
   const seenShared = new Set<string>();
+  const scoped = new Set(displayed.value.flatMap(({ subject }) => (states.value[subject.id]?.data?.rows ?? [])
+    .filter(row => !row.sharedCandidate).map(row => `${row.employeeId}:${row.status}`)));
   for (const { subject } of displayed.value) {
     const data = states.value[subject.id]?.data;
     if (!data) continue;
     for (const row of data.rows) {
       const shared = !!row.sharedCandidate && !companyFilter.value;
       const key = shared ? JSON.stringify([row.employeeId, row.status, row.reason]) : `${subject.id}:${row.employeeId}:${row.status}`;
-      if (shared && seenShared.has(key)) continue;
+      if (shared && (seenShared.has(key) || scoped.has(`${row.employeeId}:${row.status}`))) continue;
       if (shared) seenShared.add(key);
       const ambiguousRuleAction = shared && row.action?.path !== '/users';
       list.push({ ...row, company: subject, canConfigure: data.canConfigure && !ambiguousRuleAction, displayKey: key });
@@ -149,7 +151,9 @@ function workPeriod(row: PayrollMonthlyRosterRow) {
   return !start ? '—' : start === end ? start : `${start} 至 ${end}（${row.workDates.length}天）`;
 }
 function companyName(row: DisplayRow) {
-  return row.sharedCandidate ? '归属待核定' : row.company.name;
+  if (row.sharedCandidate) return '归属待核定';
+  if (row.status === 'removed') return `${row.company.name}（上月）`;
+  return row.company.name;
 }
 function confirmedAt(value: string | null) {
   return value ? new Intl.DateTimeFormat('zh-CN', {
