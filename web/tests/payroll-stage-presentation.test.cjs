@@ -109,6 +109,18 @@ test('completed calculation is only an existing version and completed rows stay 
   assert.equal(p.rows[0].statusLabel, '已核算'); assert.doesNotMatch(p.rows[0].statusLabel, /已发放|已结清/);
 });
 
+test('check stage without a calculation result says not calculated and only offers a same-workspace return with valid current evidence', () => {
+  const source = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次', { subjectId: 'a', month: '2026-10' }) });
+  const current = company('a', [source]);
+  const row = present([current], 'check').rows[0];
+  assert.equal(row.statusLabel, '尚未核算'); assert.equal(row.returnToCalculation, true); assert.match(row.detail, /第2步/); assert.equal(row.item, null);
+  assert.equal(present([company('a', [step('calculation', 'complete')])], 'check').rows[0].statusLabel, '查看核对');
+  for (const changed of [company('a', []), company('a', [source, source]), company('a', [source], 'formal', []),
+    company('a', [step('calculation', 'pending', { to: link('/payroll/batches', '旧范围', { subjectId: 'other' }) })]),
+    { ...current, state: 'error' }]) assert.notEqual(present([changed], 'check').rows[0].returnToCalculation, true);
+  assert.notEqual(present([company('a', [source], 'reconciliation')], 'check').rows[0].returnToCalculation, true);
+});
+
 test('company rows retain restricted or inapplicable states without redundant aggregate labels', () => {
   const ownerLink = link('/payroll/batches/fictional-batch', '查看工资流程');
   const rows = [company('done', [step('approval', 'complete')]), company('todo', [step('approval', 'pending', { to: ownerLink })]), company('blocked', [step('approval', 'blocked', { to: ownerLink })]),
@@ -280,14 +292,24 @@ test('next navigation rejects duplicate, missing and cross-scope source links an
 function mountTasks(t, companies, stage = 'approve') {
   const component = load('PayrollStageTasks.vue').default, setup = component.setup; let state;
   component.setup = (props, context) => { state = setup(props, context); return state; }; component.render = () => null;
-  const props = vue.reactive({ companies, stage, suspended: false }), events = [];
+  const props = vue.reactive({ companies, stage, suspended: false }), events = [], returns = [];
   const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
-  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(item) }) });
+  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(item), onReturnCalculation: id => returns.push(id) }) });
   app.mount({}); t.after(() => app.unmount());
   const file = path.join(folder, 'PayrollStageTasks.vue'), descriptor = parse(fs.readFileSync(file, 'utf8')).descriptor;
   assert.deepEqual(compileTemplate({ filename: file, id: file, source: descriptor.template.content, compilerOptions: { bindingMetadata: compileScript(descriptor, { id: file }).bindings } }).errors, []);
-  return { props, events, get state() { return state; } };
+  return { props, events, returns, get state() { return state; } };
 }
+
+test('return-to-calculation event is same-workspace navigation and rejects stale stage or suspended evidence', async t => {
+  const source = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次') });
+  const f = mountTasks(t, [company('a', [source])], 'check');
+  f.state.returnCalculation('a'); assert.deepEqual(f.returns, ['a']); assert.deepEqual(f.events, []);
+  f.state.returnCalculation('other'); assert.equal(f.returns.length, 1);
+  f.props.suspended = true; await vue.nextTick(); f.state.returnCalculation('a'); assert.equal(f.returns.length, 1);
+  f.props.suspended = false; f.props.stage = 'calculate'; await vue.nextTick(); f.state.returnCalculation('a'); assert.equal(f.returns.length, 1);
+  f.props.stage = 'check'; f.props.companies[0].summary.steps[0].status = 'complete'; await vue.nextTick(); f.state.returnCalculation('a'); assert.equal(f.returns.length, 1);
+});
 
 test('actual stage component emits only the current source action and blocks stale or suspended clicks', async t => {
   const f = mountTasks(t, [company('a', [step('approval')])]);

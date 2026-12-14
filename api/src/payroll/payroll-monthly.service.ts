@@ -249,9 +249,9 @@ export class PayrollMonthlyService {
       const closed = approved && resultBatch?.status === 'closed';
       if (approved && !closed && finalCapability) mineSteps.add('results');
       add({ key: 'results', label: '工资结果与实发', status: closed ? 'complete' : approved ? 'pending' : 'waiting', count: null,
-        detail: closed ? '本批已办结，保留实际办理记录' : approved ? '审批后由有权人员下载结果或登记实际发放' : '全部审批通过前不可导出或登记实发',
-        handler: approved && (has('payroll_export') || has('payroll_settle')) ? scope.actor.name : approved ? '已授权结果办理人' : null,
-        to: approved && (has('payroll_view') || finalCapability) && resultBatch ? link(`/payroll/results/${resultBatch.id}`, '办理工资结果') : null });
+        detail: closed ? '本批已办结，可查发放记录' : approved ? '工资已批准，请查看工资表、付款登记和工资条状态' : '等待工资审批通过',
+        handler: approved && !closed ? finalCapability ? scope.actor.name : '有结果办理权限的经办人' : null,
+        to: approved && (has('payroll_view') || finalCapability) && resultBatch ? link(`/payroll/results/${resultBatch.id}`, '查看发放进度') : null });
     }
     const actionable = steps.find(row => mineSteps.has(row.key) && row.status === 'pending' && row.to)
       ?? steps.find(row => row.status === 'blocked' && row.to)

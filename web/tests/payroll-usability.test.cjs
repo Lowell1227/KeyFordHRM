@@ -255,7 +255,7 @@ function scopedView(t, file, api = {}, extra = {}) {
     '@/utils/preview-mode': { isLocalPreview: false }, './usePayrollScope': { usePayrollScope: () => scope },
     '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'fictional-editor' } }) },
     '@/api/payroll-absence.api': { payrollAbsenceApi: {} }, '@/api/payroll-recovery.api': { payrollRecoveryApi: {} },
-    '@/api/payroll.api': { payrollApi: { employees: async () => [], ...api }, payrollError: async e => e.message }, ...extra,
+    '@/api/payroll.api': { payrollApi: { employees: async () => [], batches: async () => [], ...api }, payrollError: async e => e.message }, ...extra,
   }).default;
   return { scope, setup: props => effect.run(() => component.setup(props ?? {}, { expose() {}, emit() {} })) };
 }
@@ -338,12 +338,13 @@ test('standards separate published rows from my in-month drafts and keep every r
   vm.versionRange.value = 'all'; assert.equal(vm.rows.value.length, 7);
 });
 
-test('deduction applicability uses an explicitly chosen actual pay date, never the attribution month', async t => {
-  const { setup } = scopedView(t, 'PayrollDeductionProfilesView.vue', { deductionProfiles: async () => [profile(), { ...profile(), id: 'other-date', status: 'active', payDate: '2037-01-10' }] });
+test('deduction applicability uses an explicitly chosen actual pay date and same-date pending, never the attribution month', async t => {
+  const { setup } = scopedView(t, 'PayrollDeductionProfilesView.vue', { deductionProfiles: async () => [profile(), { ...profile(), id: 'other-date', status: 'active', payDate: '2037-01-10' }, { ...profile(), id: 'other-date-pending', status: 'pending', payDate: '2037-01-10' }] });
   const vm = setup(); await vm.load();
+  assert.equal(vm.visibleRows.value.length, 0, 'unknown date cannot attribute old drafts to this wage month');
   vm.actualPayDate.value = '2037-02-10'; vm.versionRange.value = 'applicable';
   assert.deepEqual(vm.visibleRows.value.map(row => row.id), ['profile']);
-  vm.versionRange.value = 'all'; assert.equal(vm.visibleRows.value.length, 2);
+  vm.versionRange.value = 'all'; assert.equal(vm.visibleRows.value.length, 3);
 });
 
 test('batch-contained actors name review-only operators without fetching the people directory', async t => {

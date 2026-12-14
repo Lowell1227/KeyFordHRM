@@ -126,7 +126,8 @@ function detailContext(value: { subjectId: string; month: string }) {
           <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!flowExpanded" :aria-label="activeStage.label">
             <div v-if="!error" data-testid="workspace-tasks">
               <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || detailOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
-              <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen" @open-task="openTask" />
+              <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen"
+                @open-task="openTask" @return-calculation="selectStage('calculate')" />
             </div>
             <PayrollNextStep
               v-if="nextStep"

@@ -13,6 +13,7 @@ import PayrollDeductionBatchEditor from './PayrollDeductionBatchEditor.vue';
 import { usePayrollScope } from './usePayrollScope';
 import { emptyDeductionSettings, deductionDraftErrors, deductionErrorStep, copyDeductionForPayDate, canCarryDeductionOpening, applyApprovedDeductionRules, deductionSaveUncertain, validDeductionDate, type DeductionStep } from './payroll-deduction-form';
 import { payrollApi, payrollError } from '@/api/payroll.api';
+import { deductionCalculationDates, deductionContextRows } from './payroll-deduction-context';
 import type { PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollEmployee } from '@/types/payroll.types';
 
 const route = useRoute(), auth = useAuthStore();
@@ -33,12 +34,20 @@ const {subjects,subjectId,month,error,loading,refreshAccess} = usePayrollScope([
 const router = useRouter(), rows = ref<PayrollDeductionProfile[]>([]), employees = ref<PayrollEmployee[]>([]);
 const draftLinkError = ref('');
 const personalScopeVerified = ref(false);
-const loadedFor = ref(''), actualPayDate = ref(typeof route.query.payDate === 'string' ? route.query.payDate : ''), versionRange = ref(actualPayDate.value ? 'applicable' : 'all');
+const loadedFor = ref(''), actualPayDate = ref(typeof route.query.payDate === 'string' ? route.query.payDate : ''), versionRange = ref<'all' | 'applicable'>('applicable');
+const calculationDates = ref<string[]>([]), calculationDatesComplete = ref(false), payDateContextError = ref('');
 const employeeFilter = ref(typeof route.query.employeeId === 'string' ? route.query.employeeId : '');
 const contextKey = () => JSON.stringify([subjectId.value, month.value]);
 const ready = computed(() => !!subjectId.value && loadedFor.value === contextKey() && !loading.value && !error.value && (!personalLink.value || personalScopeVerified.value && !linkError.value));
-const visibleRows = computed(() => rows.value.filter(row => (!employeeFilter.value || row.employeeId === employeeFilter.value)
-  && (versionRange.value === 'all' || !actualPayDate.value || row.payDate.slice(0, 10) === actualPayDate.value || ['draft', 'pending', 'returned'].includes(row.status))));
+const visibleRows = computed(() => deductionContextRows(rows.value, versionRange.value, actualPayDate.value, employeeFilter.value));
+const dateContext = computed(() => personalLink.value
+  ? '已按原链接的员工和发薪日定位。此日期用于扣缴核算，不代表已经付款。'
+  : payDateContextError.value || (calculationDates.value.length > 1
+    ? `本月核算记录使用了不同发薪日：${calculationDates.value.join('、')}。请选择本次扣缴使用的日期。`
+    : calculationDatesComplete.value && calculationDates.value.length === 1
+      ? `本月核算记录的发薪日：${calculationDates.value[0]}。请按已核实的日期核对；此日期不代表已经付款。`
+      : '本月核算发薪日尚未齐全。请先核实本次扣缴使用的发薪日，再查看适用资料；不能按工资归属月推算。'));
+const emptyText = computed(() => versionRange.value === 'applicable' && !actualPayDate.value ? '请先选择本次扣缴使用的发薪日' : '暂无对应扣缴资料');
 const filterEmployees = computed(() => {
   const people = new Map(employees.value.map(person => [person.id, person]));
   for(const row of rows.value)if(!people.has(row.employeeId))people.set(row.employeeId,{id:row.employeeId,name:row.employee.name,employeeNo:row.employee.employeeNo ?? ''});
@@ -66,6 +75,7 @@ async function load() {
   const request = ++sequence, subject = subjectId.value, period = month.value, context = contextKey();
   const current = () => request === sequence && context === contextKey();
   rows.value = []; employees.value = []; loadedFor.value = '';
+  calculationDates.value = []; calculationDatesComplete.value = false; payDateContextError.value = '';
   if (personalLink.value) {
     const reason = linkError.value || (personalScopeVerified.value && (subject !== route.query.subjectId || period !== route.query.month) ? '个人资料链接的公司或月份已改变，请返回月度工资重新选择' : '');
     if (reason) { subjectId.value = ''; error.value = reason; return; }
@@ -74,10 +84,19 @@ async function load() {
   if (!subject || !period) { loading.value = false; return; }
   loading.value = true; error.value = '';
   try {
-    const values = await Promise.all([payrollApi.deductionProfiles(subject), payrollApi.employees(subject,period)]);
+    const dates = personalLink.value ? Promise.resolve(undefined) : payrollApi.batches(subject, period)
+      .then(batches => ({ batches, error: '' })).catch(() => ({ batches: undefined, error: '核算发薪日读取失败。请刷新，或按已核实的日期选择；历史记录仍可查看。' }));
+    const values = await Promise.all([payrollApi.deductionProfiles(subject), payrollApi.employees(subject,period), dates]);
     if (!current()) return;
     if (values[0].some(row => row.subjectId !== subject)) throw new Error('扣缴资料所属公司不一致，请刷新核对');
-    [rows.value,employees.value] = values; loadedFor.value = context;
+    [rows.value,employees.value] = values;
+    if (values[2]) {
+      payDateContextError.value = values[2].error;
+      const known = deductionCalculationDates(values[2].batches ?? [], subject, period);
+      calculationDates.value = known.dates; calculationDatesComplete.value = known.complete;
+      if (!actualPayDate.value && known.complete && known.dates.length === 1) actualPayDate.value = known.dates[0]!;
+    }
+    loadedFor.value = context;
   } catch (cause) { const message = await payrollError(cause); if(current()) error.value = message; }
   finally {if(current()) loading.value = false;}
 }
@@ -102,6 +121,7 @@ watch([() => route.query.subjectId, () => route.query.month, () => route.query.e
 }, { flush: 'sync' });
 watch([subjectId,month],()=>{
   open.value=false;bulkOpen.value=false;copySource.value=undefined;redoSource.value=undefined;form.value=blank();editorContext='';actualPayDate.value='';employeeFilter.value='';
+  versionRange.value='applicable';
   void load();
 },{flush:'sync'}); onMounted(refresh);
 function validRow(row: PayrollDeductionProfile) {
@@ -253,10 +273,11 @@ async function openPendingReview(value: unknown) {
 <template>
   <BusinessListPage variant="record" :loading="loading">
     <template #filters><PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy||open||bulkOpen" @refresh="refresh"><el-button type="primary" :icon="Plus" :disabled="busy||open||bulkOpen||!ready" @click="edit()">新增扣缴资料</el-button><el-button :icon="DocumentCopy" :disabled="busy||open||bulkOpen||!ready||!employees.length" @click="bulkOpen=true">批量准备草稿</el-button></PayrollScope>
-      <div class="deduction-filters"><el-segmented v-model="versionRange" :options="[{label:'全部版本',value:'all'},{label:'发薪日适用及待办',value:'applicable'}]" /><el-date-picker v-if="versionRange==='applicable'" v-model="actualPayDate" type="date" value-format="YYYY-MM-DD" aria-label="实际发薪日" placeholder="实际发薪日" clearable /><el-select v-model="employeeFilter" aria-label="扣缴资料员工" placeholder="全部员工" clearable filterable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
+      <div class="deduction-context" data-testid="deduction-date-context"><strong>工资归属月：{{month}}<span v-if="actualPayDate"> · 扣缴使用发薪日：{{actualPayDate}}</span></strong><p>{{dateContext}}</p><p v-if="ready && !employees.length">本月暂无已审发薪人员，请先核对发薪名单。</p><p v-if="versionRange==='all'">正在查看全部记录（含历史），不表示本月资料已齐。</p></div>
+      <div class="deduction-filters"><el-segmented v-model="versionRange" :options="[{label:'本次适用及待办',value:'applicable'},{label:'全部记录（含历史）',value:'all'}]" /><el-date-picker v-if="versionRange==='applicable'" v-model="actualPayDate" type="date" value-format="YYYY-MM-DD" aria-label="本次扣缴使用的发薪日" placeholder="选择已核实的发薪日" clearable /><el-select v-model="employeeFilter" aria-label="扣缴资料员工" placeholder="全部员工" clearable filterable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
     </template>
     <template #feedback><el-alert v-if="error || draftLinkError" type="error" :title="error || draftLinkError" :closable="false"/></template>
-    <template #desktop-list><el-table :data="visibleRows" height="100%" empty-text="暂无对应扣缴资料">
+    <template #desktop-list><el-table :data="visibleRows" height="100%" :empty-text="emptyText">
       <el-table-column label="员工" min-width="140"><template #default="{row}">{{row.employee.name}}</template></el-table-column>
       <el-table-column label="发薪日" width="120"><template #default="{row}">{{row.payDate.slice(0,10)}}</template></el-table-column>
       <el-table-column prop="version" label="版本" width="70"/><el-table-column label="状态" width="125"><template #default="{row}">{{status(row.status)}}</template></el-table-column>
@@ -285,7 +306,7 @@ async function openPendingReview(value: unknown) {
           <el-button v-else-if="owns(row) && row.status === 'pending'" link type="primary" :disabled="busy || !ready" @click="openPendingReview(row)">查看待审申请</el-button>
         </template>
       </MobileResultCard>
-      <el-empty v-if="!visibleRows.length" description="暂无对应扣缴资料"/>
+      <el-empty v-if="!visibleRows.length" :description="emptyText"/>
     </template>
     <template #detail>
       <PayrollDeductionBatchEditor :key="contextKey()" v-model="bulkOpen" :subject-id="subjectId" :month="month" :employees="employees" :profiles="rows" @changed="load" @busy="bulkBusy=$event" />
@@ -318,7 +339,10 @@ async function openPendingReview(value: unknown) {
 </template>
 <style scoped>
 .deduction-editor { display:grid;gap:16px;min-width:0; }
-.deduction-filters { display:flex;flex-wrap:wrap;gap:10px;align-items:center; }
+.deduction-context { margin-top:12px; min-width:0; font-size:13px; line-height:1.7; }
+.deduction-context p { margin:4px 0 0; color:var(--el-text-color-regular); }
+.deduction-context strong, .deduction-context p { overflow-wrap:anywhere; }
+.deduction-filters { display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px; }
 .deduction-filters :deep(.el-select),.deduction-filters :deep(.el-date-editor) {width:220px;max-width:100%;}
 .deduction-steps { max-width:100%; }
 .deduction-note { font-size:13px;color:var(--el-text-color-secondary);line-height:1.6;overflow-wrap:anywhere; }
@@ -326,4 +350,5 @@ async function openPendingReview(value: unknown) {
 :deep(.el-form-item__error) { position:static;line-height:1.5;overflow-wrap:anywhere; }
 .deduction-editor :deep(.el-select), .deduction-editor :deep(.el-date-editor) { width:100%; }
 @media(max-width:600px){.deduction-steps :deep(.el-segmented__group){flex-wrap:wrap;}.deduction-steps :deep(.el-segmented__item-label){white-space:normal;}.deduction-steps :deep(.el-segmented__item){flex:1;}}
+@media(max-width:768px){.deduction-filters :deep(.el-segmented__item),.deduction-filters :deep(.el-input__wrapper){min-height:44px;}.deduction-filters :deep(.el-input__wrapper){box-sizing:border-box;}:deep(.payroll-scope .el-button){min-height:44px;}}
 </style>

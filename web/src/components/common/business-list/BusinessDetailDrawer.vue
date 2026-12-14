@@ -120,6 +120,11 @@ const drawerSize = computed(() => ({
     border-bottom: 1px solid var(--el-border-color-lighter);
   }
 
+  :global(.business-detail-drawer .el-drawer__close-btn) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   :global(.business-detail-drawer .el-drawer__body) {
     padding: 14px 16px;
   }

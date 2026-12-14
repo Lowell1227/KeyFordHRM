@@ -377,8 +377,7 @@ export const routes: RouteRecordRaw[] = [
   {
     path: '/payroll/approvals',
     name: 'PayrollApprovals',
-    component: () => import('@/views/compensation/payroll/PayrollBatchesView.vue'),
-    props: { mode: 'approvals' },
+    component: () => import('@/views/compensation/payroll/PayrollApprovalQueue.vue'),
     children: [{ path: ':id', name: 'PayrollApprovalDetail', component: () => import('@/views/compensation/payroll/PayrollBatchDetail.vue'), meta: { requiresAuth: true, title: '工资审批详情', payrollOnly: true, payrollCapabilities: ['payroll_review', 'payroll_approve'], activeNavigationPath: '/payroll/approvals' } }],
     meta: { requiresAuth: true, title: '工资审批', payrollOnly: true, payrollCapabilities: ['payroll_review', 'payroll_approve'], navigation: { module: 'compensation', label: '工资审批', order: 60 } },
   },

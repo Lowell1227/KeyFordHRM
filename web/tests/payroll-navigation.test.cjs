@@ -125,6 +125,9 @@ test('navigation between payroll work pages carries the current company and vali
   const from = { path: '/payroll/standards', query: { subjectId, month: '2026-10', tab: 'rules', readiness: 'list', releaseId: 'private' } };
   assert.deepEqual(navigationTarget('/payroll/monthly', from), { path: '/payroll/monthly', query: { subjectId, month: '2026-10' } });
   assert.deepEqual(navigationTarget('/payroll/attendance', from), { path: '/payroll/attendance', query: { subjectId, month: '2026-10' } });
+  assert.deepEqual(navigationTarget('/payroll/approvals', from), { path: '/payroll/approvals', query: { month: '2026-10' } });
+  assert.deepEqual(navigationTarget('/payroll/approvals', { ...from, path: '/payroll/approvals' }),
+    { path: '/payroll/approvals', query: { subjectId, month: '2026-10' } });
   assert.equal(navigationTarget('/dashboard', from), '/dashboard');
   assert.equal(navigationTarget('/payroll/my-access', from), '/payroll/my-access');
   assert.equal(navigationTarget('/payroll/attendance', { ...from, path: '/dashboard' }), '/payroll/attendance');

@@ -29,6 +29,14 @@ export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceS
   if (rows.some(row => row.state === 'loading')) return { label: '读取中', tone: 'neutral' };
   if (rows.some(row => row.state === 'error')) return { label: '待核实', tone: 'attention' };
   const steps = workspaceSteps(rows, stage).map(row => row.step);
+  if (stage === 'check' && !steps.length) {
+    const calculations = workspaceSteps(rows, 'calculate');
+    const awaitingCalculation = calculations.filter(({ step }) => ['pending', 'blocked'].includes(step.status));
+    if (awaitingCalculation.length === rows.length && awaitingCalculation.every(({ step }) => step.to?.path === '/payroll/batches')) {
+      return { label: '尚未核算', tone: 'waiting' };
+    }
+    if (awaitingCalculation.length) return { label: '等待核算', tone: 'waiting' };
+  }
   if (!steps.length) return { label: stage === 'check' ? '查看核对' : '按授权查看', tone: 'neutral' };
   if (stage === 'prepare' && steps.some(step => step.status !== 'complete') && preparationHasCalculation(rows)) {
     return { label: '已就绪', tone: 'complete' };

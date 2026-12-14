@@ -167,6 +167,7 @@ async function syncAttendance(page: Page, corrected: boolean, sourceKey: string)
   expect(fixtureResponse.ok()).toBe(true);
   const fixture = (await fixtureResponse.json()).data;
   expect(fixture.complete).toBe(true);
+  await activate(drawer.getByText('高级考勤来源', { exact: true }));
   const source = field(drawer, '考勤来源 JSON').getByRole('textbox');
   await expect(source).toHaveValue(JSON.stringify(fixture.input, null, 2));
   await expect(drawer.getByRole('checkbox', { name: '来源分页已全部完成', exact: true })).toBeChecked();

@@ -118,6 +118,21 @@ test('explicit context persistence keeps selected month for menu navigation but 
   assert.equal(f.replaced.length, 1);
 });
 
+test('a denied linked company stays unselected until the user chooses an authorized company', async t => {
+  const auth = vue.reactive({ token: 'session', user: { id: 'person' }, refreshPayrollAccess: async () => allowed });
+  const f = payrollScope(auth, undefined, { persistQuery: true, syncQuery: true }); t.after(() => f.scope.stop());
+  f.route.query = { subjectId: 'other-company', month: '2037-01' };
+  await f.state.refreshAccess(); await flush();
+  assert.equal(f.state.subjectId.value, '');
+  assert.match(f.state.error.value, /没有链接所选公司的办理权限/);
+  assert.equal(f.route.query.subjectId, 'other-company'); assert.equal(f.replaced.length, 0);
+  f.state.subjectId.value = 'subject'; await flush();
+  assert.equal(f.route.query.subjectId, 'subject'); assert.equal(f.state.error.value, '');
+  f.route.query = { subjectId: ['subject', 'other-company'], month: '2037-01' };
+  await flush();
+  assert.equal(f.state.subjectId.value, ''); assert.equal(f.replaced.length, 1);
+});
+
 for (const outcome of ['success', 'failure']) test(`scope ignores old ${outcome} after the latest local refresh`, async t => {
   const old = deferred(), latest = deferred(); let reads = 0;
   const auth = vue.reactive({ token: 'session', user: { id: 'person' }, refreshPayrollAccess: () => ++reads === 1 ? old.promise : latest.promise });

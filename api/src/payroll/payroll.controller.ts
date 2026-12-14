@@ -63,6 +63,8 @@ export class PayrollController {
   @Post('standards/:id/disable') disableStandard(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() actor: AuthUser) { return this.data.disable('standard', id, actor); }
   @Get('rules') @Header('Cache-Control', 'no-store, private')
   rules(@Query() query: PayrollSubjectDto, @CurrentUser() actor: AuthUser) { return this.data.rules(query.subjectId, actor); }
+  @Get('material-usage') @Header('Cache-Control', 'no-store, private')
+  materialUsage(@Query() query: PayrollMonthDto, @CurrentUser() actor: AuthUser) { return this.data.materialUsage(query.subjectId, query.month, actor); }
   @Post('rules') rule(@Body() input: PayrollRuleDto, @CurrentUser() actor: AuthUser) { return this.data.saveRule(input, actor); }
   @Post('rules/:id/activate') activateRule(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() actor: AuthUser) { return this.data.activate('rule', id, actor); }
   @Post('rules/:id/clone') cloneRule(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() actor: AuthUser) { return this.data.clone('rule', id, actor); }

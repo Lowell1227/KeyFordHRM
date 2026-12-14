@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ConfigurationLink from '@/components/common/ConfigurationLink.vue';
 import { configurationTargets, type ConfigurationTarget } from '@/router/configuration-targets';
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { ElMessageBox } from 'element-plus';
 import { isAxiosError } from 'axios';
@@ -101,6 +101,20 @@ const showDeductionsPreview = computed(() => import.meta.env.VITE_PREVIEW_MODE =
 const formalSession = computed(() => auth.user?.loginMode === 'formal');
 const actions = computed(() => batch.value && isCurrent.value && readable.value
   ? batchActions(batch.value, capabilities.value, auth.user?.id ?? '').filter(value => value !== 'export' || formalSession.value) : []);
+const showReleaseOverview = computed(() => props.allowExport && batch.value && version.value
+  && ['formal', 'validation'].includes(batch.value.purpose)
+  && ['approved', 'closed', 'voided'].includes(version.value.status));
+const handoffActions: BatchAction[] = ['export', 'net-payment', 'settle'];
+const otherActions = computed(() => actions.value.filter(value => (!showReleaseOverview.value || !handoffActions.includes(value))
+  && (value !== 'export' || props.allowExport)));
+const actionPanel = ref<HTMLElement>();
+const exportStatus = computed(() => {
+  if (version.value?.status === 'voided') return '已作废';
+  if (!isCurrent.value) return '历史版本';
+  if (batch.value && (needsUpdate(batch.value) || cancelledNetIds.value.length)) return '下载暂停';
+  if (version.value?.exports?.length) return '有下载记录';
+  return '已批准';
+});
 watch(formalSession, formal => { if (!formal && action.value === 'export') clearAction(); }, { flush: 'sync' });
 const currentActor = computed(() => version.value?.approvalPath[version.value.approvalStep]);
 const candidates = computed(() => (version.value?.lines ?? []).filter(line => line.status === 'ready' && line.amount !== null && line.reservation !== null));
@@ -108,6 +122,15 @@ const cancelledNetIds = computed(() => batch.value ? cancelledNetEmployeeIds(bat
 const unpaidNetRows = computed(() => (version.value?.netSnapshot?.rows ?? []).filter(row => !cancelledNetIds.value.includes(row.employeeId)
   && !version.value?.netPayments?.some(payment => payment.employeeId === row.employeeId)));
 const netCandidates = computed(() => unpaidNetRows.value.filter(row => row.result.status === 'ready'));
+const paymentStatus = computed(() => {
+  if (version.value?.status === 'voided') return '已作废';
+  if (!version.value?.netSnapshot) return batch.value?.status === 'closed' ? '已结清' : '查看入薪记录';
+  const registered = new Set((version.value.netPayments ?? []).map(row => row.employeeId)).size;
+  if (netCandidates.value.length) return registered ? `已登记 ${registered} 人，待登记 ${netCandidates.value.length} 人` : `待登记 ${netCandidates.value.length} 人`;
+  if (registered && cancelledNetIds.value.length) return `已登记 ${registered} 人，撤销 ${cancelledNetIds.value.length} 人`;
+  if (registered) return `已登记 ${registered} 人`;
+  return cancelledNetIds.value.length ? '未付安排已撤销' : '查看办理记录';
+});
 const selectedNetRow = computed(() => version.value?.netSnapshot?.rows.find(row => row.employeeId === employeeId.value));
 const employeeName = (id: string) => {
   const evidence = version.value?.lines.find(line => line.employeeId === id)?.evidence as { employeeName?: string; employeeNo?: string } | undefined;
@@ -118,7 +141,8 @@ const employeeName = (id: string) => {
 const operatorName = (id: string) => batch.value?.actors?.find(person => person.id === id)?.name ?? operators.value.find(person => person.id === id)?.name ?? (id === auth.user?.id ? auth.user.name : payrollTracePerson(id));
 const lineStatus = (status: string) => (({ not_applicable: '不适用', ready: '已核算', needs_configuration: '待配置', needs_review: '待核对', blocked_batch: '本批待核对' } as Record<string, string>)[status] ?? status);
 function amountText(value: unknown) { const line = value as { status: string; amount: string | null }; return line.status === 'not_applicable' ? '不适用' : line.amount ?? '待核对 / 待配置'; }
-const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: isDirectPayrollApproval(version.value) ? '提交审批' : '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: '发起更正 / 补差' }));
+const approvalDetail = computed(() => route.name === 'PayrollApprovalDetail');
+const actionLabels = computed<Record<BatchAction, string>>(() => ({ calculate: calculationMode.value === 'net' ? '核算' : '自动核算', submit: isDirectPayrollApproval(version.value) ? '提交审批' : '提交复核', approve: (version.value?.approvalStep ?? 0) < (version.value?.reviewerCount ?? 0) ? '复核通过' : '审批通过', return: '退回经办', withdraw: '撤回重算', export: '下载加密工资表', settle: '确认入薪', 'net-payment': '确认实发与扣缴', 'cancel-net-remainder': '撤销未付安排', 'cancel-remainder': '取消剩余支付安排', void: '作废未付款版本', correct: approvalDetail.value ? '前往计算记录更正' : '发起更正 / 补差' }));
 
 async function loadPublication() {
   const request = ++publicationSequence;
@@ -233,11 +257,23 @@ async function openConflictingBatch() {
 }
 async function selectAction(value: BatchAction) {
   if (paymentPending.value || busy.value || loading.value || !actions.value.includes(value)) return;
-  if (value === 'correct') { if (batch.value) emit('correct', batch.value); return; }
+  if (value === 'correct') {
+    const current = batch.value;
+    if (!current) return;
+    if (approvalDetail.value) await router.push({ name: 'PayrollBatchDetail', params: { id: current.id }, query: scopeQuery.value });
+    else emit('correct', current);
+    return;
+  }
   if (action.value && !await mayLeave()) return;
   clearAction(); error.value = ''; success.value = '';
   if ((value === 'calculate' && calculationMode.value === 'gross' && batch.value?.purpose !== 'formal') || value === 'submit') { action.value = value; await run(); }
-  else action.value = value;
+  else {
+    action.value = value;
+    if (showReleaseOverview.value && handoffActions.includes(value)) {
+      await nextTick();
+      actionPanel.value?.focus();
+    }
+  }
 }
 async function selectNetPayment(id: string) {
   await selectAction('net-payment');
@@ -361,13 +397,34 @@ async function run() {
         </li>
       </ul>
       <el-alert v-if="cancelledNetIds.length" title="部分未付安排已撤销，原整表停止导出，其余未撤销安排保留。" type="warning" :closable="false" />
-      <section v-if="showPayslips" class="payslip-publication" aria-label="工资条发布" :aria-busy="publicationLoading || publicationBusy">
+      <div v-if="showReleaseOverview || showPayslips" :class="{ 'release-grid': showReleaseOverview }">
+        <section v-if="showReleaseOverview" class="release-item" aria-label="批准工资表">
+          <div class="release-item__heading"><h3>批准工资表</h3><el-tag size="small" type="info">{{ exportStatus }}</el-tag></div>
+          <p class="form-note">由有导出权限的人员下载，交给财务办理付款。</p>
+          <el-button v-if="actions.includes('export')" :icon="Download" :disabled="busy || loading || !!action || paymentPending"
+            @click="selectAction('export')">{{ actionLabels.export }}</el-button>
+          <p v-else-if="capabilities.includes('payroll_export') && !formalSession && exportStatus === '已批准'" class="form-note">使用正式登录可办理下载。</p>
+        </section>
+        <section v-if="showReleaseOverview" class="release-item" aria-label="实际付款登记">
+          <div class="release-item__heading"><h3>实际付款登记</h3><el-tag size="small" type="info">{{ paymentStatus }}</el-tag></div>
+          <p class="form-note">财务在线下付款。有实发登记权限的人员按实际凭证逐人登记。</p>
+          <el-button v-if="actions.includes('net-payment')" type="primary" :disabled="busy || loading || !!action || paymentPending"
+            @click="selectAction('net-payment')">登记实发与扣缴</el-button>
+          <el-button v-else-if="actions.includes('settle')" :disabled="busy || loading || !!action || paymentPending"
+            @click="selectAction('settle')">{{ actionLabels.settle }}</el-button>
+        </section>
+        <section v-if="showPayslips" class="payslip-publication" :class="{ 'release-item': showReleaseOverview }"
+          aria-label="工资条发布" :aria-busy="publicationLoading || publicationBusy">
         <div class="payslip-publication__row">
           <h3>工资条发布</h3>
           <el-tag v-if="selectedPublication?.publicationStatus === 'voided'" type="info" size="small">已作废</el-tag>
           <el-tag v-else-if="selectedPublication?.publishedAt" type="success" size="small">已发布</el-tag>
           <el-tag v-else-if="selectedPublication" type="info" size="small">未发布</el-tag>
           <span v-if="selectedPublication?.publishedAt" class="form-note">{{ payrollTime(selectedPublication.publishedAt) }}</span>
+          <el-tag v-else-if="!selectedPublication" type="info" size="small">{{ publicationLoading ? '读取中' : '状态待核实' }}</el-tag>
+        </div>
+        <p v-if="showReleaseOverview" class="form-note">工资经办人发布后，员工在「我的工资条」查看本人明细。</p>
+        <div class="release-item__actions">
           <el-button v-if="canPublish" type="primary" :loading="publicationBusy" :disabled="publicationLoading || busy || loading || !!action || paymentPending" @click="publishPayslips">发布工资条</el-button>
           <el-button :disabled="publicationLoading || busy || loading" @click="loadPublication">刷新发布与回执</el-button>
         </div>
@@ -375,7 +432,12 @@ async function run() {
         <el-alert v-if="publicationNeedsUpdate && selectedPublication && !selectedPublication.publishedAt && capabilities.includes('payroll_edit')"
           title="工资来源已变化，请刷新批次并核对后再发布工资条。" type="warning" :closable="false" />
         <el-alert v-if="publicationError" :title="publicationError" type="error" :closable="false" />
-      </section>
+        </section>
+        <section v-else-if="showReleaseOverview" class="release-item" aria-label="工资条发布">
+          <div class="release-item__heading"><h3>工资条发布</h3><el-tag size="small" type="info">由经办人核对</el-tag></div>
+          <p class="form-note">工资经办人可核对本版是否符合发布条件。</p>
+        </section>
+      </div>
       <PayrollNetResults v-if="version?.netSnapshot" :snapshot="version.netSnapshot" :purpose="batch.purpose" :payments="version.netPayments ?? []" :cancelled-ids="cancelledNetIds" :can-pay="isCurrent && actions.includes('net-payment')" :disabled="busy || loading || !!action || paymentPending" :subject-id="batch.subjectId" :month="batch.month" :can-configure="capabilities.includes('payroll_edit')" :payslip-receipts="payslipReceipts" @pay="selectNetPayment" />
       <details :key="version?.id" :open="!version?.netSnapshot" class="gross-details"><summary>税前工资明细</summary>
       <div class="payroll-lines-desktop"><el-table :data="version?.lines ?? []" row-key="id" empty-text="尚未核算"><el-table-column type="expand"><template #default="{ row }"><h4>入薪记录</h4><div v-for="record in row.settlements ?? []" :key="record.id" class="settlement-record">{{ record.amount }} 元 · {{ record.reference }} · {{ payrollTime(record.createdAt) }}</div><h4>计算与调整依据</h4><PayrollCalculationEvidence :evidence="row.evidence" /></template></el-table-column><el-table-column label="员工" min-width="130"><template #default="{ row }">{{ employeeName(row.employeeId) }}</template></el-table-column><el-table-column prop="attributionMonth" label="归属月" width="105" /><el-table-column label="工资项" width="110"><template #default="{ row }">{{ itemLabels[row.itemCode] || row.itemCode }}</template></el-table-column><el-table-column label="状态" min-width="110"><template #default="{ row }">{{ lineStatus(row.status) }}</template></el-table-column><el-table-column prop="entitlement" label="核定全额应发" min-width="130"><template #default="{ row }">{{ row.entitlement ?? '待配置' }}</template></el-table-column><el-table-column label="历史已确认入薪" min-width="130"><template #default="{ row }">{{ row.paidBefore ?? '待确认' }}</template></el-table-column><el-table-column :label="reconciliation ? '历史差额（非待付）' : '本批待结余额'" min-width="150"><template #default="{ row }">{{ amountText(row) }}</template></el-table-column></el-table></div>
@@ -385,7 +447,7 @@ async function run() {
       <el-collapse class="trace-details"><el-collapse-item title="高级追溯 · 来源快照" name="sources"><div>校验标识：{{ version?.sourceHash }}</div><pre>{{ JSON.stringify(version?.sources, null, 2) }}</pre></el-collapse-item><el-collapse-item :title="isDirectPayrollApproval(version) ? '本版审批记录' : '本版复核与审批记录'" name="decisions"><ol><li v-for="(id, index) in version?.approvalPath ?? []" :key="index">{{ index < (version?.reviewerCount ?? 0) ? '复核' : '审批' }}：{{ operatorName(id) }}</li></ol><PayrollBusinessRecords :records="version?.decisions ?? []" :person="operatorName" /></el-collapse-item><el-collapse-item title="下载记录（不代表付款）" name="exports"><PayrollBusinessRecords :records="exportRecords" :person="operatorName" /></el-collapse-item><el-collapse-item title="高级追溯 · 原始办理记录" name="events"><pre>{{ JSON.stringify(batch.events ?? [], null, 2) }}</pre></el-collapse-item></el-collapse>
       <PayrollDeductionsPreview v-if="showDeductionsPreview" :batch="batch" :disabled="actionBusy || loading || !!action || paymentPending" @busy="deductionsBusy = $event" />
       <el-radio-group v-if="actions.includes('calculate') && !action && batch.purpose !== 'formal'" v-model="calculationMode" aria-label="核算方式" :disabled="busy || loading"><el-radio-button value="gross">仅税前{{ reconciliation ? '（预核对）' : '' }}</el-radio-button><el-radio-button value="net">含扣缴实发</el-radio-button></el-radio-group>
-      <section v-if="action" class="action-form" :data-testid="action === 'net-payment' ? 'payroll-net-payment-form' : action === 'cancel-net-remainder' ? 'payroll-net-cancel-form' : action === 'calculate' ? 'payroll-net-calculation-form' : undefined">
+      <section v-if="action" ref="actionPanel" tabindex="-1" class="action-form" :data-testid="action === 'net-payment' ? 'payroll-net-payment-form' : action === 'cancel-net-remainder' ? 'payroll-net-cancel-form' : action === 'calculate' ? 'payroll-net-calculation-form' : undefined">
         <h3>{{ actionLabels[action] }}</h3>
         <el-form label-position="top">
           <template v-if="action === 'calculate'">
@@ -415,8 +477,8 @@ async function run() {
           <div class="form-actions"><el-button :disabled="busy || loading" @click="cancelAction">取消办理</el-button><el-button type="primary" :loading="busy" :disabled="loading" @click="run">{{ netPaymentAttempt ? '重试同一实发与扣缴请求' : settlementAttempt ? '重试同一入薪请求' : actionLabels[action] }}</el-button></div>
         </el-form>
       </section>
-      <div v-else class="batch-actions">
-        <el-button v-for="item in actions.filter(value => value !== 'export' || allowExport)" :key="item" :type="['calculate','submit','approve'].includes(item) ? 'primary' : 'default'" :icon="item === 'export' ? Download : undefined" :disabled="busy || loading" @click="selectAction(item)">{{ actionLabels[item] }}</el-button>
+      <div v-else-if="otherActions.length" class="batch-actions">
+        <el-button v-for="item in otherActions" :key="item" :type="['calculate','submit','approve'].includes(item) ? 'primary' : 'default'" :icon="item === 'export' ? Download : undefined" :disabled="busy || loading" @click="selectAction(item)">{{ actionLabels[item] }}</el-button>
       </div>
     </template>
     <el-empty v-else-if="!loading && !error" description="当前主体无工资查看权限" />
@@ -442,6 +504,17 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; backgroun
 .payslip-publication__row h3, .payslip-publication__row :deep(.el-button + .el-button) { margin: 0; }
 .payslip-publication > .form-note { margin: 8px 0 0; }
 .payslip-publication > .el-alert { margin-top: 8px; }
+.release-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; }
+.release-item { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px; }
+.release-item__heading, .release-item__actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.release-item__heading h3, .release-item > .form-note { margin: 0; }
+.release-item :deep(.el-tag) { height: auto; min-height: 22px; white-space: normal; }
+.release-item :deep(.el-button + .el-button), .release-item__actions :deep(.el-button + .el-button) { margin-left: 0; }
+.payslip-publication:not(.release-item) .release-item__actions { margin: 8px 0; }
+@media (max-width: 900px) {
+  .release-grid { grid-template-columns: 1fr; }
+  .release-item :deep(.el-button) { min-height: 44px; }
+}
 @media (max-width: 768px) { .payslip-publication__row :deep(.el-button) { min-height: 44px; } }
 .form-note {font-size:13px;color:var(--el-text-color-secondary);line-height:1.6;overflow-wrap:anywhere;}
 .action-form :deep(.el-form-item__error) {position:static;line-height:1.5;overflow-wrap:anywhere;}

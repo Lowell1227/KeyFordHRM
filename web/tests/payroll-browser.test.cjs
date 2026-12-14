@@ -81,8 +81,8 @@ test('actual pages: attendance-only never requests wages; 1440/1024/390 layouts 
     await expect(page.getByRole('button', { name: '接收考勤', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '接收考勤', exact: true }).click();
     await expect(page.getByRole('button', { name: '载入虚构考勤', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '接收并核对', exact: true }).click();
-    await expect(page.getByText('请输入有效的考勤 JSON 对象')).toBeVisible();
+    await expect(page.getByRole('button', { name: '接收并核对', exact: true })).toBeDisabled();
+    await expect(page.getByLabel('考勤来源 JSON', { exact: true })).toBeHidden();
     assert.ok(!calls.some(call => /batches|standards|rules|adjustments|opening-balances/.test(call.path)));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     assert.deepEqual(errors, []);
@@ -118,6 +118,14 @@ test('actual action failure retains form and expected version, settlement retry 
   assert.match(attempts[0].body.requestId, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i);
   assert.ok(!calls.some(call => call.path.endsWith('/net-payment')));
 });
+
+test('an approval participant with edit permission can continue a correction from calculation records', async t => {
+  const { page } = await pageFor(t, { batch: batch('approved'), capabilities: ['payroll_edit', 'payroll_approve'] });
+  await page.goto(`${origin}payroll/approvals/batch?month=2026-11`);
+  await page.getByRole('button', { name: '前往计算记录更正', exact: true }).click();
+  await expect(page).toHaveURL(/\/payroll\/batches\/batch\?/);
+  await expect(page.getByRole('button', { name: '发起更正 / 补差', exact: true })).toBeVisible();
+});
 test('trial export absent; stale source blocks approval but permits assigned return', async t => {
   const trial = await pageFor(t, { batch: approvedGrossBatch('trial'), loginMode: 'formal' });
   await trial.page.goto(`${origin}payroll/results/batch?month=2026-11`);
@@ -144,15 +152,15 @@ test('monthly workday parameters start unconfirmed and copying a rule preserves 
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   const calendar = drawer.getByTestId('payroll-work-calendar');
   await expect(drawer.getByLabel('2026-11 计薪单位', { exact: true })).toHaveCount(0);
-  await expect(calendar.getByLabel('日历版本', { exact: true })).toHaveValue('');
+  await expect(calendar.getByLabel('日历来源编号', { exact: true })).toHaveValue('');
   await expect(calendar.getByLabel('日历确认依据', { exact: true })).toHaveValue('');
   await expect(calendar.getByRole('checkbox')).toHaveCount(30);
   await expect(calendar.getByRole('checkbox', { checked: true })).toHaveCount(0);
-  await expect(drawer.getByLabel('正常计薪小时单价', { exact: true })).toHaveValue('');
+  await expect(drawer.getByLabel('正常工资小时单价', { exact: true })).toHaveValue('');
   await expect(drawer.getByRole('combobox', { name: '舍入规则', exact: true })).toHaveValue('');
-  await expect(drawer.getByRole('combobox', { name: '正式启用归属月切点', exact: true })).toHaveValue('');
+  await expect(drawer.getByRole('combobox', { name: '正式启用月份', exact: true })).toHaveValue('');
   await drawer.getByRole('button', { name: '保存草稿' }).click(); await expect(drawer.getByText('请选择生效日期')).toBeVisible();
-  await expect(calendar.getByText('请填写日历版本、确认依据并选择应出勤日期', { exact: true })).toBeVisible();
+  await expect(calendar.getByText('请填写日历来源编号、确认依据并选择应出勤日期', { exact: true })).toBeVisible();
   assert.ok(!calls.some(call => call.method === 'POST'));
   assert.ok(calls.some(call => call.path.endsWith('/operators'))); assert.ok(calls.some(call => call.path.endsWith('/performance-cycles')));
   assert.ok(calls.some(call => call.path.endsWith('/employees')));
@@ -164,7 +172,7 @@ test('monthly workday parameters start unconfirmed and copying a rule preserves 
   await expect(discard).toBeHidden();
   await expect(drawer).toBeHidden();
   await page.getByRole('button', { name: '复制草稿', exact: true }).first().click();
-  await expect(calendar.getByLabel('日历版本', { exact: true })).toHaveValue('fictional-calendar-v1');
+  await expect(calendar.getByLabel('日历来源编号', { exact: true })).toHaveValue('fictional-calendar-v1');
   await expect(calendar.getByLabel('日历确认依据', { exact: true })).toHaveValue('虚构日历批准依据');
   await expect(calendar.getByRole('checkbox', { checked: true })).toHaveCount(20);
   await expect(drawer.getByLabel('统一系数表版本', { exact: true })).toHaveValue('fictional-table-v1');

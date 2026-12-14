@@ -157,6 +157,22 @@ test('cross-company unassigned candidates do not block a known approved roster o
   candidate.status = 'blocked'; assert.equal(preparationNextState([ready]).ready, false);
   candidate.status = 'pending'; candidate.detail = '候选归属未知'; assert.equal(preparationNextState([ready]).ready, false);
 });
+
+test('shared candidates are separate from each company approved payroll count and never labelled as each company pending people', () => {
+  const { preparationCompanyState } = load('payroll-preparation.ts');
+  const pending = step('roster', 'pending', { count: 8, detail: '8名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
+  const own = company('a', [pending]); own.summary.roster = { included: 0, unassigned: 8, conflict: 0, excluded: 0, scopeCoverage: 'all_candidates' };
+  const row = preparationCompanyState(own, 'roster');
+  assert.equal(row.canAct, true); assert.equal(row.countText, ''); assert.match(row.detail, /本公司已审计薪0人/); assert.match(row.detail, /共享候选池8人/);
+  assert.equal(row.item.to, pending.to); assert.equal(row.item.countText, '');
+  own.summary.roster.included = 2;
+  assert.equal(preparationCompanyState(own, 'roster').statusLabel, '已审名单可用');
+  assert.equal(preparationCompanyState(own, 'roster').canAct, false);
+  for (const changed of [{ scopeCoverage: 'subject_only' }, { unassigned: null }, { conflict: 1 }]) {
+    const value = { ...own, summary: { ...own.summary, roster: { ...own.summary.roster, ...changed } } };
+    assert.doesNotMatch(preparationCompanyState(value, 'roster').detail, /共享候选池/);
+  }
+});
 test('pending supervisor responsibility uses the explicit parameter-review capability', () => {
   const { preparationCompanyState } = load(), source = company('a', [step('parameters', 'pending')]);
   assert.equal(preparationCompanyState(source, 'parameters').canAct, false);

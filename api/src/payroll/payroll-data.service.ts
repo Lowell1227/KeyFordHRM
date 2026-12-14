@@ -13,6 +13,7 @@ import { normalizeAttendance, PayrollAttendanceInput, PayrollAttendanceResult } 
 import { normalizePayrollPolicy } from './payroll-policy';
 import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { normalizeDeductionSettings } from './payroll-deduction-settings';
+import { payrollMaterialUsage } from './payroll-material-usage';
 import { AttendanceCorrection, AttendanceCutoffEvidence, AttendanceMakeup, AttendanceMissingPunch, payrollAttendanceCorrection } from './payroll-attendance-exceptions';
 import { PayrollAttendanceWindowService, readAttendanceWindowSeal, resolvePayrollAttendanceWindow } from './payroll-attendance-window.service';
 import { hasHrCapability } from '@/auth/hr-capabilities';
@@ -506,6 +507,26 @@ export class PayrollDataService {
   async rules(subjectId: string, actor: AuthUser) {
     await this.access.assert(this.prisma, actor, subjectId, 'payroll_edit'); const domain = await this.domain(this.prisma);
     return this.prisma.payrollPolicy.findMany({ where: { subjectId, domain }, orderBy: { version: 'desc' }, take: 50 });
+  }
+  async materialUsage(subjectId: string, month: string, actor: AuthUser) {
+    return this.prisma.$transaction(async tx => {
+      await this.access.assert(tx, actor, subjectId, 'payroll_edit');
+      const domain = await this.domain(tx);
+      const { end } = payrollMonth(month);
+      const employments = await payrollEmployments(tx, subjectId, month, domain);
+      const employeeIds = [...new Set(employments.filter(row => domain === 'formal' || row.contractSubjectId === subjectId).map(row => row.userId))];
+      const [policies, standards, releases] = await Promise.all([
+        tx.payrollPolicy.findMany({ where: { subjectId, domain, status: 'active', effectiveFrom: { lte: end } }, orderBy: { id: 'asc' } }),
+        tx.payrollStandard.findMany({ where: { subjectId, domain, status: 'active', employeeId: { in: employeeIds }, effectiveFrom: { lte: end } }, orderBy: { id: 'asc' } }),
+        tx.payrollParameterRelease.findMany({ where: { subjectId, domain, status: 'approved', OR: [
+          { rule: { is: { effectiveFrom: { lte: end } } } },
+          { standard: { is: { employeeId: { in: employeeIds }, effectiveFrom: { lte: end } } } },
+        ] },
+          select: { kind: true, ruleId: true, standardId: true, parameterVersion: true, previousParameterId: true, snapshotHash: true } }),
+      ]);
+      return payrollMaterialUsage(subjectId, month, policies, standards, releases,
+        employmentDays(employments, subjectId, month).map(({ employeeId, workDate }) => ({ employeeId, workDate })));
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
   }
   async saveStandard(input: PayrollDraftSource & { employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: string | null; evidence: string }, actor: AuthUser) {
     return this.prisma.$transaction(async tx => {

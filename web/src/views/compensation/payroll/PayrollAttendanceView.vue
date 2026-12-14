@@ -40,6 +40,7 @@ const detail = ref<AttendanceDay>();
 const sourceOpen = ref(false);
 const sourceText = ref('');
 const sourceKey = ref('');
+const fixtureReady = ref('');
 const sourceComplete = ref(false), partial = ref(false);
 const partialEmployees = ref<string[]>([]), partialDates = ref<string[]>([]);
 const sourceError = ref('');
@@ -203,10 +204,26 @@ async function recoverScope() {
   } catch (cause) { scopeError.value = await payrollError(cause); }
   finally { busy.value = false; }
 }
+function openFixtureImport() {
+  fixtureReady.value = ''; sourceKey.value = ''; sourceText.value = ''; sourceError.value = '';
+  sourceComplete.value = false; partial.value = false; partialEmployees.value = []; partialDates.value = [];
+  sourceOpen.value = true;
+}
 async function loadFixture(corrected: boolean) {
+  const company = subjectId.value, period = month.value;
+  if (busy.value || !company || !period) return;
   sourceError.value = ''; busy.value = true;
-  try { const value = await payrollApi.fixture(subjectId.value, month.value, corrected); sourceKey.value = value.sourceKey; sourceText.value = JSON.stringify(value.input, null, 2); sourceComplete.value = value.complete === true; }
-  catch (cause) { sourceError.value = await payrollError(cause); }
+  try {
+    const value = await payrollApi.fixture(company, period, corrected);
+    if (!sourceOpen.value || company !== subjectId.value || period !== month.value) return;
+    sourceKey.value = value.sourceKey;
+    sourceText.value = JSON.stringify(value.input, null, 2);
+    sourceComplete.value = value.complete === true;
+    fixtureReady.value = corrected ? '已载入演练更正' : '已载入演练考勤';
+  } catch (cause) {
+    const message = await payrollError(cause);
+    if (sourceOpen.value && company === subjectId.value && period === month.value) sourceError.value = message;
+  }
   finally { busy.value = false; }
 }
 async function sync() {
@@ -264,7 +281,7 @@ async function seal() {
   <BusinessListPage variant="record" :loading="loading">
     <template #filters>
       <PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy || !!detail || scopeOpen" @refresh="refresh">
-        <el-button v-if="has('attendance_edit') && isLocalPreview" :disabled="loading" @click="sourceOpen = true; sourceError = ''; sourceComplete = false; partial = false">接收考勤</el-button>
+        <el-button v-if="has('attendance_edit') && isLocalPreview" :disabled="loading || busy || !!error" @click="openFixtureImport">接收考勤</el-button>
         <el-button v-if="has('attendance_edit') && !isLocalPreview" :loading="syncBusy" :disabled="loading || busy || !!error || !employees.length || syncJobs.some(job => ['queued', 'processing'].includes(job.status))" @click="syncDingtalk()">同步钉钉考勤</el-button>
         <el-button v-if="!isLocalPreview && (syncJobs.length || syncError)" :disabled="busy" @click="syncOpen = true; loadJobs()">同步记录</el-button>
         <el-button v-if="has('attendance_seal') && current && current.status !== 'sealed'" type="primary" :loading="busy"
@@ -360,17 +377,27 @@ async function seal() {
       </BusinessDetailDrawer>
       <BusinessDetailDrawer v-if="!isLocalPreview" v-model="syncOpen" title="钉钉考勤同步" :saving="syncBusy"><PayrollAttendanceSyncPanel :jobs="syncJobs" :employees="employees" :busy="syncBusy" :error="syncError" @cancel="cancelJob" @retry="syncDingtalk" @refresh="loadJobs" @inspect="inspectSyncDay" /><template #footer><el-button :disabled="syncBusy" @click="syncOpen = false">关闭</el-button></template></BusinessDetailDrawer>
       <BusinessDetailDrawer v-if="isLocalPreview" v-model="sourceOpen" title="接收考勤" :saving="busy">
-        <el-form label-position="top"><el-form-item label="来源标识" :error="!sourceKey ? sourceError : ''"><el-input v-model="sourceKey" /></el-form-item><el-form-item label="考勤来源 JSON" :error="sourceKey ? sourceError : ''"><el-input v-model="sourceText" type="textarea" :rows="14" /></el-form-item></el-form>
+        <p class="muted">{{ subjects.find(company => company.id === subjectId)?.name }} · {{ month }}</p>
+        <p>载入演练考勤后点「接收并核对」，再到列表处理要核对的记录。正式考勤由钉钉同步。</p>
+        <div class="fixture-actions"><el-button :disabled="busy" @click="loadFixture(false)">载入虚构考勤</el-button><el-button :disabled="busy" @click="loadFixture(true)">载入虚构更正</el-button></div>
+        <el-alert v-if="fixtureReady" class="fixture-feedback" :title="fixtureReady" type="success" :closable="false" />
+        <el-alert v-if="sourceError" class="fixture-feedback" :title="sourceError" type="error" :closable="false" />
         <el-form label-position="top">
           <el-form-item><el-checkbox v-model="partial">按人和日期补同步</el-checkbox></el-form-item>
           <template v-if="partial">
             <el-form-item label="补同步员工"><el-select v-model="partialEmployees" multiple filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="person.name" /></el-select></el-form-item>
             <el-form-item label="补同步日期"><el-date-picker v-model="partialDates" type="daterange" value-format="YYYY-MM-DD" start-placeholder="开始日期" end-placeholder="结束日期" style="max-width: 100%" /></el-form-item>
           </template>
-          <el-form-item><el-checkbox v-model="sourceComplete">来源分页已全部完成</el-checkbox></el-form-item>
         </el-form>
-        <div v-if="isLocalPreview" class="fixture-actions"><el-button :disabled="busy" @click="loadFixture(false)">载入虚构考勤</el-button><el-button :disabled="busy" @click="loadFixture(true)">载入虚构更正</el-button></div>
-        <template #footer><el-button :disabled="busy" @click="sourceOpen = false">取消</el-button><el-button type="primary" :loading="busy" @click="sync">接收并核对</el-button></template>
+        <details class="source-details">
+          <summary>高级考勤来源</summary>
+          <el-form label-position="top" :disabled="busy">
+            <el-form-item label="来源标识"><el-input v-model="sourceKey" @input="fixtureReady = ''" /></el-form-item>
+            <el-form-item label="考勤来源 JSON"><el-input v-model="sourceText" type="textarea" :rows="14" @input="fixtureReady = ''" /></el-form-item>
+            <el-form-item><el-checkbox v-model="sourceComplete">来源分页已全部完成</el-checkbox></el-form-item>
+          </el-form>
+        </details>
+        <template #footer><el-button :disabled="busy" @click="sourceOpen = false">取消</el-button><el-button type="primary" :loading="busy" :disabled="!sourceKey || !sourceText" @click="sync">接收并核对</el-button></template>
       </BusinessDetailDrawer>
     </template>
   </BusinessListPage>
@@ -384,6 +411,7 @@ async function seal() {
 .review-action {border-top:1px solid var(--el-border-color-lighter);margin-top:20px;padding-top:14px;}
 h3 {font-size:15px;margin:8px 0 12px;} p {font-size:13px;line-height:1.7;overflow-wrap:anywhere;}
 .source-details {margin-top:20px;} .records-mobile {display:none;} .records-desktop {margin:16px 0;}
+.fixture-feedback { margin: 10px 0; }
 @media(max-width:768px){.records-desktop{display:none;}.records-mobile{display:grid;gap:10px;margin:16px 0;}}
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; background: var(--el-fill-color-light); padding: 12px; border-radius: 4px; }
 </style>

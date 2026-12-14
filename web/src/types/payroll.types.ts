@@ -68,6 +68,12 @@ export interface PayrollRuleConfig {
 }
 export interface PayrollRuleInput { subjectId: string; effectiveFrom: string; effectiveTo?: string; config: PayrollRuleConfig }
 export interface PayrollRule extends PayrollRuleInput { id: string; version: number; status: string; createdById?: string | null }
+export interface PayrollMaterialUsageSegment { from: string; to: string; status: 'selected' | 'conflict' | 'missing' | 'unverified' | 'invalid'; parameterIds: string[] }
+export interface PayrollMaterialUsage {
+  subjectId: string; month: string;
+  records: Array<{ id: string; kind: 'rule' | 'standard'; employeeId?: string; version: number; effectiveFrom: string; effectiveTo: string | null; status: 'used' | 'unused' | 'conflict' | 'unverified' }>;
+  timelines: Array<{ kind: 'rule' | 'standard'; employeeId?: string; segments: PayrollMaterialUsageSegment[]; issue?: string }>;
+}
 export interface PayrollContributionSettings { status: string; ruleVersion: string; evidenceRef: string; contributionDate: string; effectiveFrom: string; effectiveTo: string | null; items: Array<{code: string; base: string; rate: string}> }
 export type PayrollTaxAmount = 'exemptIncome' | 'standardDeduction' | 'specialDeduction' | 'additionalDeduction' | 'otherDeduction' | 'taxRelief';
 export interface PayrollDeductionLedgerSettings {

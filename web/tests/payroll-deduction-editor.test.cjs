@@ -30,7 +30,7 @@ async function mount(t, file, props = {}, api = {}) {
   const m = new Module(filename, module); m.paths = Module._nodeModulePaths(directory); const original = m.require.bind(m);
   const pass = { setup: (_, { slots }) => () => vue.h('div', slots.default?.()) };
   const messages = [], confirm = { reject: false };
-  const defaultApi = { deductionProfiles: async () => [source()], employees: async () => [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }], ...api };
+  const defaultApi = { batches: async () => [], deductionProfiles: async () => [source()], employees: async () => [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }], ...api };
   m.require = id => {
     if (id === 'element-plus') return { ElMessageBox: { confirm: async (...args) => { messages.push(args); if (confirm.reject) throw new Error('cancel'); } } };
     if (id === '@element-plus/icons-vue') return {};
@@ -39,6 +39,11 @@ async function mount(t, file, props = {}, api = {}) {
     if (id === './usePayrollScope') return { usePayrollScope: () => ({ subjectId: vue.ref('subject'), month: vue.ref('2037-02'), subjects: vue.ref([]), error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} }) };
     if (id === '@/api/payroll.api') return { payrollApi: defaultApi, payrollError: async error => error.message ?? error.response?.data?.message ?? 'request failed' };
     if (id === './payroll-deduction-form') return formHelpers();
+    if (id === './payroll-deduction-context') {
+      const helperFile = path.join(directory, 'payroll-deduction-context.ts'), helper = new Module(helperFile, module);
+      helper._compile(ts.transpileModule(fs.readFileSync(helperFile, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, helperFile);
+      return helper.exports;
+    }
     if (id.endsWith('BusinessListPage.vue')) return { setup: (_, { slots }) => () => vue.h('main', [slots.filters?.(), slots.detail?.()]) };
     if (id.endsWith('BusinessDetailDrawer.vue')) return { props: ['modelValue'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', [slots.default?.(), slots.footer?.()]) : null };
     if (id.endsWith('.vue')) return pass;

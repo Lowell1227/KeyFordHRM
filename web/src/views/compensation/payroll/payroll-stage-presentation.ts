@@ -7,6 +7,7 @@ type StageCompanyStatus = PayrollMonthlyStatus | 'loading' | 'restricted' | 'no_
 export interface StageCompanyRow {
   id: string; companyName: string; status: StageCompanyStatus; statusLabel: string; detail: string;
   handler: string; roleHelp: string; actionLabel: string; canAct: boolean; item: StageTaskItem | null;
+  returnToCalculation?: boolean;
 }
 const statusLabels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办', blocked: '待办', waiting: '等待中', unavailable: '待核实' };
 const compactActionLabels: Record<string, string> = {
@@ -65,7 +66,19 @@ export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskS
   const key = stepKey(company, stage), steps = company.summary!.steps.filter(step => step.key === key);
   if (!steps.length) {
     if (stage === 'approve' && company.summary!.purpose === 'reconciliation') return { ...base, status: 'no_task', statusLabel: '历史对账', detail: '历史对账批次不进入工资审批；请在“核对结果”办理历史实付与首月签收。' };
-    if (stage === 'check' && company.summary!.purpose !== 'reconciliation') return { ...base, status: 'no_task', statusLabel: '查看核对', detail: '在下方查看待核人员和计算依据。' };
+    if (stage === 'check' && company.summary!.purpose !== 'reconciliation') {
+      const calculations = company.summary!.steps.filter(step => step.key === 'calculation');
+      if (calculations.length !== 1) return { ...base, detail: '本公司工资核算状态待核实，请重新读取后查看。' };
+      const calculation = calculations[0]!;
+      if (calculation.status === 'complete') return { ...base, status: 'no_task', statusLabel: '查看核对', detail: '在下方查看待核人员和计算依据。' };
+      if (['pending', 'blocked'].includes(calculation.status)) {
+        const to = validLink(calculation.to, company, 'calculation') ? calculation.to : null;
+        return { ...base, status: 'no_task', statusLabel: to?.path === '/payroll/batches' ? '尚未核算' : '核算待完成',
+          detail: '本公司尚无可核对的完整工资结果，请先到第2步完成工资核算。',
+          returnToCalculation: !!to && company.subject.capabilities.some(capability => ['payroll_view', 'payroll_edit'].includes(capability)) };
+      }
+      return { ...base, detail: '本公司工资核算状态待核实，请重新读取后查看。' };
+    }
     return { ...base, status: 'restricted', statusLabel: '暂无事项', detail: '如需确认进度，请联系经办人。' };
   }
   if (steps.length !== 1 || !Object.prototype.hasOwnProperty.call(statusLabels, steps[0]!.status)) return { ...base, detail: '本步来源状态不明确，请刷新并核对原记录。' };

@@ -11,12 +11,13 @@ const a = '11111111-1111-4111-8111-111111111111', b = '22222222-2222-4222-8222-2
 const subjects = ids => ({ enabled: true, subjects: ids.map(id => ({ id, name: `虚构${id[0]}`, capabilities: ['payroll_edit'] })) });
 const deferred = () => { let resolve; const promise = new Promise(done => resolve = done); return { resolve, promise }; };
 const flush = async () => { await vue.nextTick(); await new Promise(resolve => setImmediate(resolve)); await vue.nextTick(); };
-function fixture(t, { query = {}, grants = async () => subjects([a, b]) } = {}) {
+function fixture(t, { query = {}, grants = async () => subjects([a, b]), batches = async () => [], profiles } = {}) {
   const route = vue.reactive({ path: '/payroll/deductions', query: { subjectId: a, month: '2026-10', employeeId: employee, payDate: '2026-11-10', ...query } });
   const calls = [], replacements = []; let accessReads = 0;
   const auth = vue.reactive({ token: 'fictional', user: { id: 'fictional-editor', payrollAccess: subjects([a, b]) }, async refreshPayrollAccess() { accessReads++; const value = await grants(); this.user.payrollAccess = value; return value; } });
   const api = { payrollError: async error => error.message, payrollApi: {
-    deductionProfiles: async id => { calls.push(['profiles', id]); return [{ id: 'fictional-profile', subjectId: id, employeeId: employee, payDate: '2026-11-10', status: 'active', version: 1, settings: {}, employee: { name: '虚构人员', employeeNo: 'F001' } }]; },
+    batches,
+    deductionProfiles: async id => { calls.push(['profiles', id]); return profiles ?? [{ id: 'fictional-profile', subjectId: id, employeeId: employee, payDate: '2026-11-10', status: 'active', version: 1, settings: {}, employee: { name: '虚构人员', employeeNo: 'F001' } }]; },
     employees: async id => { calls.push(['employees', id]); return [{ id: employee, name: '虚构人员', employeeNo: 'F001' }]; },
   } };
   const deps = { 'vue-router': { useRoute: () => route, useRouter: () => ({ replace: target => { replacements.push(target); route.query = target.query; }, push() {} }), onBeforeRouteLeave() {} },
@@ -81,9 +82,38 @@ test('in-place invalid navigation clears the previous personal record without re
   assert.equal(f.state.rows.value.length, 0); assert.equal(f.calls.length, count); assert.equal(f.state.ready.value, false);
 });
 
-test('generic deduction entry keeps the existing fallback when no personal target was requested', async t => {
+test('an explicitly requested company never falls back to a different company after its grant was revoked', async t => {
   const f = fixture(t, { query: { employeeId: undefined, payDate: undefined }, grants: async () => subjects([b]) }); await flush();
-  assert.equal(f.state.subjectId.value, b); assert.ok(f.calls.some(call => call[0] === 'profiles' && call[1] === b));
+  assert.equal(f.state.subjectId.value, ''); assert.deepEqual(f.calls, []); assert.match(f.state.error.value, /公司|授权|权限/);
+});
+
+test('unknown calculation date does not display old deductions as current; history remains explicitly available', async t => {
+  const f = fixture(t, { query: { employeeId: undefined, payDate: undefined, month: '2026-11' } }); await flush();
+  assert.equal(f.state.versionRange.value, 'applicable'); assert.equal(f.state.actualPayDate.value, '');
+  assert.equal(f.state.visibleRows.value.length, 0); assert.match(f.state.dateContext.value, /尚未齐全|先核实/);
+  f.state.versionRange.value = 'all'; assert.equal(f.state.visibleRows.value.length, 1);
+});
+
+test('a unique latest calculation date preselects the material basis while multiple dates require user selection', async t => {
+  const batch = date => ({ id: date, subjectId: a, month: '2026-10', status: 'calculated', versions: [{ version: 1, payDate: date }] });
+  const unique = fixture(t, { query: { employeeId: undefined, payDate: undefined }, batches: async () => [batch('2026-11-10')] }); await flush();
+  assert.equal(unique.state.actualPayDate.value, '2026-11-10'); assert.equal(unique.state.visibleRows.value.length, 1); assert.match(unique.state.dateContext.value, /不代表已经付款/);
+  const multiple = fixture(t, { query: { employeeId: undefined, payDate: undefined }, batches: async () => [batch('2026-11-10'), batch('2026-11-20')] }); await flush();
+  assert.equal(multiple.state.actualPayDate.value, ''); assert.equal(multiple.state.visibleRows.value.length, 0); assert.match(multiple.state.dateContext.value, /不同发薪日/);
+  multiple.state.actualPayDate.value = '2026-11-10'; assert.equal(multiple.state.visibleRows.value.length, 1);
+});
+
+test('exact old personal links keep their specified date and do not replace it with a current calculation date', async t => {
+  let reads = 0; const f = fixture(t, { batches: async () => { reads++; throw new Error('not needed'); } }); await flush();
+  assert.equal(reads, 0); assert.equal(f.state.actualPayDate.value, '2026-11-10'); assert.equal(f.state.visibleRows.value.length, 1);
+});
+
+test('draft redo deep link can open its exact record even when calculation date is unknown and current list is empty', async t => {
+  const profile = { id: 'fictional-draft', subjectId: a, employeeId: employee, payDate: '2026-11-10', status: 'draft', version: 3,
+    createdById: 'fictional-editor', settings: {}, employee: { name: '虚构人员', employeeNo: 'F001' } };
+  const f = fixture(t, { query: { employeeId: undefined, payDate: undefined, draftId: profile.id }, profiles: [profile] }); await flush();
+  assert.equal(f.state.actualPayDate.value, ''); assert.equal(f.state.visibleRows.value.length, 0);
+  assert.equal(f.state.open.value, true); assert.equal(f.state.redoSource.value.id, profile.id); assert.equal(f.state.form.value.payDate, '2026-11-10');
 });
 
 test('invalid query during page authorization clears loading and never releases a late personal read', async t => {

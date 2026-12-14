@@ -60,6 +60,13 @@ const activeNavigationModule = computed(() => {
 const activeModule = computed<NavigationModule | undefined>(() =>
   navigation.value.find((module) => module.key === activeNavigationModule.value) ?? navigation.value[0],
 );
+const payrollMenuOpen = ref(false);
+const activePayrollItem = computed(() => activeModule.value?.key === 'compensation'
+  ? activeModule.value.groups.flatMap(group => group.items).find(item => isMenuActive(item.path))
+  : undefined);
+const payrollAccessItem = computed(() => activeModule.value?.key === 'compensation'
+  ? activeModule.value.groups.flatMap(group => group.items).find(item => item.path === '/payroll/my-access')
+  : undefined);
 const validCollapseKeys = computed(() =>
   navigation.value.flatMap((module) => module.groups.map(collapseKey)),
 );
@@ -95,6 +102,7 @@ function toggleGroup(group: NavigationGroup) {
 }
 
 function navigate(path: string) {
+  payrollMenuOpen.value = false;
   router.push(navigationTarget(path, route, monthlyReturnTarget({ userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: auth.user?.payrollAccess })));
 }
 
@@ -140,13 +148,25 @@ watch([activeModule, activeNavigationRoute], ([module]) => {
       </button>
     </nav>
 
-    <div v-if="activeModule" class="menu-panel">
+    <div v-if="activeModule" class="menu-panel"
+      :class="{ 'menu-panel--payroll': activeModule.key === 'compensation', 'menu-panel--open': payrollMenuOpen }">
       <div class="menu-brand">
         <span class="menu-brand__mark"><el-icon><component :is="moduleIcons[activeModule.key]" /></el-icon></span>
         <span>{{ activeModule.label }}</span>
       </div>
 
-      <div class="menu-scroll">
+      <div v-if="activeModule.key === 'compensation'" class="payroll-mobile-nav">
+        <button type="button" class="payroll-mobile-nav__toggle" :aria-expanded="payrollMenuOpen"
+          aria-controls="app-module-menu" @click="payrollMenuOpen = !payrollMenuOpen">
+          <span>薪酬菜单</span>
+          <small v-if="activePayrollItem">{{ activePayrollItem.label }}</small>
+          <el-icon class="menu-arrow" :class="{ 'is-collapsed': !payrollMenuOpen }"><ArrowDown /></el-icon>
+        </button>
+        <button v-if="payrollAccessItem && !payrollMenuOpen && activePayrollItem?.path !== payrollAccessItem.path"
+          type="button" class="payroll-mobile-nav__access" @click="navigate(payrollAccessItem.path)">我的薪酬权限</button>
+      </div>
+
+      <div id="app-module-menu" class="menu-scroll">
         <section v-for="group in activeModule.groups" :key="group.key" class="menu-group"
           :class="{ 'menu-group--collapsible-on-mobile': group.collapsedByDefault }">
           <button
@@ -180,6 +200,7 @@ watch([activeModule, activeNavigationRoute], ([module]) => {
 </template>
 
 <style scoped>
+.payroll-mobile-nav { display: none; }
 .app-sidebar {
   width: 244px;
   height: 100%;
@@ -408,5 +429,44 @@ watch([activeModule, activeNavigationRoute], ([module]) => {
   .menu-group--collapsible-on-mobile { display: flex; align-items: center; gap: 4px; }
   .menu-group--collapsible-on-mobile .menu-group__title { display: flex; width: auto; min-height: 32px; }
   .menu-link { width: auto; min-height: 32px; margin: 0; white-space: nowrap; }
+  .menu-panel--payroll { height: auto; flex-direction: column; }
+  .payroll-mobile-nav {
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .payroll-mobile-nav button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 44px;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    color: var(--el-color-primary);
+    font: inherit;
+    cursor: pointer;
+  }
+  .payroll-mobile-nav__toggle { flex-wrap: wrap; text-align: start; }
+  .payroll-mobile-nav__toggle small { color: var(--el-text-color-regular); font-size: 12px; }
+  .payroll-mobile-nav__access { flex-shrink: 0; }
+  .menu-panel--payroll .menu-scroll { display: none; }
+  .menu-panel--payroll.menu-panel--open .menu-scroll {
+    display: grid;
+    gap: 5px;
+    max-height: min(45vh, 360px);
+    overflow: auto;
+    padding: 5px 12px 10px;
+    border-top: 1px solid var(--el-border-color-lighter);
+  }
+  .menu-panel--payroll .menu-group { display: block; min-width: 0; }
+  .menu-panel--payroll .menu-group__items { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .menu-panel--payroll .menu-link, .menu-panel--payroll .menu-group__title {
+    min-height: 44px;
+    white-space: normal;
+    text-align: start;
+  }
 }
 </style>

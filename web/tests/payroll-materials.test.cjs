@@ -50,6 +50,29 @@ test('overlapping published versions remain visible without silently selecting t
   assert.match(ruleMonthEvidence([rule({ status: 'pending' })], '2037-01').title, /待主管审核/);
 });
 
+test('record adoption and rule source use the server projection, never revision ordering or published status alone', () => {
+  const { materialRecordUsage, ruleMonthEvidence } = load('payroll-materials-state.ts');
+  const selected = rule(), old = rule({ id: 'old', version: 99 });
+  const usage = { subjectId: 'subject', month: '2037-01', records: [{ id: selected.id, kind: 'rule', status: 'used' }, { id: old.id, kind: 'rule', status: 'unused' }],
+    timelines: [{ kind: 'rule', segments: [{ from: '2037-01-01', to: '2037-01-31', status: 'selected', parameterIds: [selected.id] }] }] };
+  assert.equal(materialRecordUsage(usage, selected).label, '本月适用');
+  assert.equal(materialRecordUsage(usage, old).label, '本月不适用');
+  assert.equal(ruleMonthEvidence([old, selected], '2037-01', usage).source.id, selected.id);
+  assert.equal(materialRecordUsage(undefined, selected).label, '待核实');
+  assert.match(materialRecordUsage({ ...usage, records: [{ id: selected.id, kind: 'rule', status: 'conflict' }] }, selected).label, /冲突/);
+  assert.match(ruleMonthEvidence([selected], '2037-01', { ...usage, timelines: [{ kind: 'rule', segments: [{ status: 'conflict', parameterIds: [selected.id] }] }] }).title, /冲突/);
+});
+
+test('calendar always aligns Monday through Sunday, including leap months, without choosing work dates', () => {
+  const { workCalendarCells } = load('payroll-work-calendar-form.ts');
+  const november = workCalendarCells('2026-11');
+  assert.deepEqual(november.slice(0, 7), [null, null, null, null, null, null, '2026-11-01']);
+  assert.equal(november.length % 7, 0);
+  const leap = workCalendarCells('2028-02').filter(Boolean);
+  assert.equal(leap.length, 29); assert.equal(leap[28], '2028-02-29');
+  assert.deepEqual(workCalendarCells('2026-13'), []);
+});
+
 test('withdraw entry needs exactly one pending own application matching company, kind, id and revision', () => {
   const { ownPendingMaterialRelease } = load('payroll-materials-state.ts');
   const row = rule({ status: 'pending' });
@@ -71,6 +94,7 @@ async function view(t, options = {}) {
     standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async () => [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
     operators: async () => [{ id: 'p', name: 'Fictional final approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
     employeeScopeCandidates: async () => [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
+    materialUsage: async () => options.usage ?? { subjectId: 'subject', month: '2037-01', records: [], timelines: [] },
     parameterReleases: async () => options.releases ?? [],
     createRule: async (value, redo) => { writes.push({ value: clone(value), redo: clone(redo ?? null) }); if (options.rejectSave) throw new Error('Fictional conflict'); return rule({ ...value, id: 'new-rule', status: 'draft', version: 2 }); },
     createStandard: async (value, redo) => { writes.push({ value: clone(value), redo: clone(redo ?? null) }); return { ...value, id: 'new-standard', createdById: 'operator', version: 2, status: 'draft' }; },

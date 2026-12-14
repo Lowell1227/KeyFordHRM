@@ -45,12 +45,12 @@ test('monthly calendar, independent salary, return/resubmit and in-review source
   const calendar = drawer.getByTestId('payroll-work-calendar');
   await expect(calendar.getByRole('checkbox')).toHaveCount(30);
   await expect(calendar).toContainText('整月应出勤：20 天');
-  await calendar.getByLabel('日历版本', { exact: true }).fill('');
+  await calendar.getByLabel('日历来源编号', { exact: true }).fill('');
   let saves = 0;
   page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/payroll/rules') saves++; });
   await drawer.getByRole('button', { name: '保存草稿', exact: true }).click();
-  await expect(calendar).toContainText('请填写日历版本、确认依据'); expect(saves).toBe(0);
-  await calendar.getByLabel('日历版本', { exact: true }).fill(`fictional-ui-${info.project.name}-${Date.now()}`);
+  await expect(calendar).toContainText('请填写日历来源编号、确认依据'); expect(saves).toBe(0);
+  await calendar.getByLabel('日历来源编号', { exact: true }).fill(`fictional-ui-${info.project.name}-${Date.now()}`);
   await calendar.getByText('21日', { exact: true }).click();
   await expect(calendar.getByRole('checkbox', { name: `${data.month}-21`, exact: true })).toBeChecked();
   await expect(calendar).toContainText('整月应出勤：21 天');

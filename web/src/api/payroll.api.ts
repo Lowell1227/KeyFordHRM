@@ -1,6 +1,6 @@
 import http from './http';
 import type { PayrollReadinessDetail, PayrollReadinessInput, PayrollReadinessRequest } from '@/types/payroll-readiness.types';
-import type { PayrollParameterRelease, PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollNetPaymentInput, PayrollCancelNetRemainderInput, PayrollAttendanceSyncJob } from '@/types/payroll.types';
+import type { PayrollParameterRelease, PayrollDeductionProfile, PayrollDeductionProfileInput, PayrollNetPaymentInput, PayrollCancelNetRemainderInput, PayrollAttendanceSyncJob, PayrollMaterialUsage } from '@/types/payroll.types';
 import type { AxiosResponse } from 'axios';
 import type { PayslipPublication } from '@/types/payslip.types';
 import type { PayrollAttendanceReminder, PayrollAttendanceWindow } from '@/types/payroll.types';
@@ -23,6 +23,7 @@ export const payrollApi = {
   withdrawReadiness: (id: string, expectedVersion: number, note: string) => post<PayrollReadinessDetail>(`/readiness/requests/${encodeURIComponent(id)}/withdraw`, { expectedVersion, note }),
   revokeReadiness: (id: string, expectedVersion: number, note: string) => post<PayrollReadinessDetail>(`/readiness/requests/${encodeURIComponent(id)}/revoke`, { expectedVersion, note }),
   parameterReleases: (subjectId: string) => get<PayrollParameterRelease[]>('/parameter-releases', { subjectId }),
+  materialUsage: (subjectId: string, month: string) => get<PayrollMaterialUsage>('/material-usage', { subjectId, month }),
   submitParameter: (kind: 'standard' | 'rule' | 'deduction', id: string, expectedVersion: number) => post<PayrollParameterRelease>(`/parameters/${kind}/${encodeURIComponent(id)}/submit`, { expectedVersion }),
   deductionProfiles: (subjectId: string) => get<PayrollDeductionProfile[]>('/deduction-profiles', { subjectId }),
   createDeductionProfile: (input: PayrollDeductionProfileInput, redo?: PayrollDraftReplacement) => post<PayrollDeductionProfile>('/deduction-profiles', { ...input, ...redo }),

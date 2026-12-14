@@ -82,7 +82,7 @@ test('switching back to an automatic source never sends hidden manual amounts', 
 });
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
-function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'Fictional employee', employeeNo: 'F001' }], standards = []) {
+function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'Fictional employee', employeeNo: 'F001' }], standards = [], usage) {
   const viewFile = path.resolve(__dirname, '../src/views/compensation/payroll/PayrollStandardsView.vue');
   const { descriptor } = parse(fs.readFileSync(viewFile, 'utf8'));
   const loaded = new Module(viewFile, module);
@@ -102,6 +102,8 @@ function mountStandards(t, employeesForMonth = () => [{ id: 'employee', name: 'F
     if (id === './payroll-preparation') return { preparationCompanyState() {} };
     if (id === '@/api/payroll.api') return { payrollError: async error => error.message, payrollApi: {
       standards: async () => standards, rules: async () => [], operators: async () => [{ id: '44444444-4444-4444-8444-444444444444', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
+      materialUsage: async () => usage,
+      employeeScopeCandidates: async (_, month) => employeesForMonth(month),
       employees: async (subject, month) => { reads.push([subject, month]); return employeesForMonth(month); },
       createRule: async value => { writes.push(value); }, createStandard: async value => { writes.push(value); },
     } };
@@ -151,8 +153,10 @@ test('the page saves manual wages without cycle/base requirements and excludes u
 
 test('saving manual amounts flags employees whose published fixed wages already include performance', async t => {
   const employees = () => [{ id: 'employee', name: 'Fictional', employeeNo: 'F001' }];
-  const standards = [{ employeeId: 'employee', version: 1, status: 'active', effectiveFrom: '2037-01-01', performanceMode: 'included_fixed' }];
-  const { state, writes } = mountStandards(t, employees, standards); await flush();
+  const standards = [{ id: 'standard', subjectId: 'subject', employeeId: 'employee', version: 1, status: 'active', effectiveFrom: '2037-01-01', performanceMode: 'included_fixed' }];
+  const usage = { subjectId: 'subject', month: '2037-01', records: [{ id: 'standard', kind: 'standard', status: 'used' }],
+    timelines: [{ kind: 'standard', employeeId: 'employee', segments: [{ from: '2037-01-01', to: '2037-01-31', status: 'selected', parameterIds: ['standard'] }] }] };
+  const { state, writes } = mountStandards(t, employees, standards, usage); await flush();
   state.edit('rule'); state.rule.value.effectiveFrom = '2037-01-01';
   state.rule.value.config.fixedSalaryBasis = null;
   state.mappings.value = [{ month: '2037-01', sourceKind: 'manual', manualAmounts: { employee: '0' }, evidenceRef: 'Fictional', cycleIds: [], coefficients: {} }];

@@ -62,6 +62,15 @@ function nonblockingCandidates(company: WorkspaceCompany, step: PayrollMonthlySt
   return step.key === 'roster' && step.status === 'pending' && Number.isInteger(included) && included! > 0
     && /^\d+名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪$/.test(step.detail);
 }
+function sharedRosterCandidates(company: WorkspaceCompany, step: PayrollMonthlyStep): number | undefined {
+  const roster = company.summary?.roster;
+  if (step.key !== 'roster' || step.status !== 'pending' || roster?.scopeCoverage !== 'all_candidates') return undefined;
+  const match = /^(\d+)名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪$/.exec(step.detail);
+  if (!match || !Number.isInteger(roster.included) || roster.included! < 0 || !Number.isInteger(roster.unassigned)
+    || !Number.isInteger(roster.conflict) || roster.unassigned! < 0 || roster.conflict! < 0) return undefined;
+  const count = Number(match[1]);
+  return count > 0 && count === step.count && count === roster.unassigned! + roster.conflict! ? count : undefined;
+}
 function auditedAwaitingCalculation(step: PayrollMonthlyStep) {
   return step.key === 'deductions' && step.status === 'blocked' && step.count === 0 && step.detail === auditedDeductions;
 }
@@ -84,8 +93,9 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
   if (steps.length !== 1 || !statuses.includes(steps[0]!.status)) return { ...base, status: 'unavailable', statusLabel: '待核实', detail: '此项状态尚未核实，请重新读取。' };
   const step = steps[0]!;
   const candidatesOptional = nonblockingCandidates(company, step), awaitingCalculation = auditedAwaitingCalculation(step);
+  const sharedCandidates = sharedRosterCandidates(company, step);
   const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
-  const countText = step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0
+  const countText = sharedCandidates === undefined && step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0
     ? `待处理 ${step.count}${['roster', 'standards', 'deductions'].includes(key) ? '人' : key === 'parameters' ? '份' : '项'}` : '';
   const to = validLink(step.to, company) ? step.to : null;
   const item: PreparationTaskItem = { ...availableTask(company, step), handler, countText };
@@ -98,7 +108,8 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
     : decision === 'waiting' ? '等待中'
     : decision === 'you' ? '待办' : decision === 'authorized-person' ? '待他人办理' : '待核实';
   return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
-    detail: awaitingCalculation ? '个人缴费和个税资料已审核。' : step.detail,
+    detail: awaitingCalculation ? '个人缴费和个税资料已审核。' : sharedCandidates !== undefined
+      ? `本公司已审计薪${company.summary!.roster.included}人；共享候选池${sharedCandidates}人可供核对，不作为本主体阻断。未定归属不计薪。` : step.detail,
     handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
     contact: decision === 'authorized-person' ? '请联系已授权的经办人或当前办理人。' : '' };
 }

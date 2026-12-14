@@ -1,11 +1,11 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
 import type { PayrollDeductionProfile } from '../../src/types/payroll.types';
 
-async function login(page: Page) {
+async function login(page: Page, employeeNo = 'HR001') {
   const identity = (await (await page.request.get('/api/v1/__payroll-gaps/identity')).json()).data;
   expect(identity.task).toBe('payroll-readiness-gaps-20261211');
   expect(identity.database).toBe('hrm_payroll_gaps_20261211');
-  const response = await page.request.post('/api/v1/auth/test-login', { data: { employeeNo: 'HR001' } });
+  const response = await page.request.post('/api/v1/auth/test-login', { data: { employeeNo } });
   expect(response.ok()).toBe(true);
   const session = (await response.json()).data;
   await page.addInitScript(({ token, expiresIn }) => {
@@ -16,6 +16,70 @@ async function login(page: Page) {
   expect(access.ok()).toBe(true);
   return (await access.json()).data.subjects as Array<{ id: string; name: string }>;
 }
+
+test('其他公司资料链接提示权限不足，只有手动选择才切换发薪公司', async ({ page }) => {
+  const companies = await login(page);
+  const limited = await page.context().newPage();
+  try {
+    const [allowed] = await login(limited, 'EMP002');
+    const requested = companies.find(company => company.id !== allowed.id)!;
+    const query = `?subjectId=${requested.id}&month=2026-10`;
+    for (const path of ['/payroll/standards', '/payroll/deductions', '/payroll/batches']) {
+      await limited.goto(path + query, { waitUntil: 'domcontentloaded' });
+      await expect(limited.getByText('当前账号没有链接所选公司的办理权限，请重新选择发薪公司', { exact: true })).toBeVisible();
+      expect(new URL(limited.url()).searchParams.get('subjectId')).toBe(requested.id);
+      await limited.getByText('选择发薪公司', { exact: true }).click();
+      await limited.getByRole('option', { name: allowed.name, exact: true }).click();
+      await expect.poll(() => new URL(limited.url()).searchParams.get('subjectId')).toBe(allowed.id);
+      await expect(limited.getByText('当前账号没有链接所选公司的办理权限，请重新选择发薪公司', { exact: true })).toHaveCount(0);
+    }
+  } finally {
+    await limited.close();
+  }
+});
+
+test('已批准批次分开显示工资表、付款登记和工资条', async ({ page }) => {
+  test.skip(process.env.HRM_PAYROLL_REDO_ACCEPTANCE !== '1', 'Requires the current isolated API');
+  const company = (await login(page)).find(subject => subject.name.endsWith('丁'))!;
+  await page.goto(`/payroll/monthly?month=2026-10&stage=finish&subjectIds=${company.id}`);
+  await settled(page);
+  const handoff = page.getByRole('button', { name: '查看发放进度', exact: true });
+  const detail = await openInNewTab(page, () => handoff.click());
+  try {
+    const dialog = detail.getByRole('dialog', { name: '工资批次', exact: true });
+    await expect(dialog.getByRole('region', { name: '批准工资表' })).toContainText('已批准');
+    const payment = dialog.getByRole('region', { name: '实际付款登记' });
+    await expect(payment).toContainText('财务在线下付款');
+    await expect(dialog.getByRole('region', { name: '工资条发布' })).toContainText('未发布');
+    await payment.getByRole('button', { name: '登记实发与扣缴', exact: true }).click();
+    await expect(dialog.getByTestId('payroll-net-payment-form')).toBeFocused();
+    await expect(dialog.getByLabel('财务凭证', { exact: true })).toBeVisible();
+  } finally {
+    await detail.close();
+  }
+});
+
+test('手机薪酬菜单可展开，权限入口保持可达', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile');
+  await login(page);
+  await page.goto('/payroll/monthly?month=2026-10&stage=prepare');
+  await settled(page);
+  const toggle = page.getByRole('button', { name: /薪酬菜单/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByRole('button', { name: '我的薪酬权限', exact: true })).toBeVisible();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await page.getByRole('button', { name: '基础资料', exact: true }).click();
+  const rights = page.getByRole('button', { name: '我的薪酬权限', exact: true });
+  await rights.scrollIntoViewIfNeeded();
+  const box = (await rights.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(390);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  await rights.click();
+  await expect(page.getByTestId('my-payroll-access')).toBeVisible();
+  await expect(page.getByTestId('my-payroll-subject').first().getByRole('link', { name: '月度工资' }))
+    .toHaveAttribute('href', /subjectId=/);
+});
 async function settled(page: Page) {
   await expect(page.getByTestId('payroll-workspace')).toHaveAttribute('aria-busy', 'false');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -376,12 +440,12 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await expectStageHeading(section, '公司结果办理');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);
+  await expect(page.getByRole('button', { name: '查看发放进度', exact: true })).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('finish-tasks.png'), fullPage: true, animations: 'disabled' });
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
   const firstCompany = page.getByTestId('payroll-stage-tasks').locator('.stage-company').first();
   const subjectId = await firstCompany.getAttribute('data-company-id');
-  const target = await openInNewTab(page, () => firstCompany.getByRole('button', { name: '办理结果', exact: true }).click());
+  const target = await openInNewTab(page, () => firstCompany.getByRole('button', { name: '查看发放进度', exact: true }).click());
   await expect(target).toHaveURL(/\/payroll\/results\/[^/?]+\?/);
   const targetQuery = new URL(target.url()).searchParams;
   expect(targetQuery.get('subjectId')).toBe(subjectId); expect(targetQuery.get('month')).toBe('2026-10');
