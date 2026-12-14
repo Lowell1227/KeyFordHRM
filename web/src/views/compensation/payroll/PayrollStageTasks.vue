@@ -26,7 +26,7 @@ function tone(status: string, canAct: boolean) { return status === 'complete' ? 
       <div v-for="row in presentation.rows" :key="row.id" class="stage-company payroll-task-row" :data-company-id="row.id">
         <strong class="stage-company-name">{{ row.companyName }}</strong><div class="stage-company-status"><el-tag size="small" :type="tone(row.status, row.canAct)">{{ row.statusLabel }}</el-tag></div>
         <div class="stage-company-detail"><p>{{ row.detail }}</p><p v-if="row.roleHelp" class="stage-role-help">{{ row.roleHelp }}</p><span v-if="row.handler">{{ row.status === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.item?.countText" class="stage-count">{{ row.item.countText }}</span></div>
-        <div class="stage-company-action payroll-task-action"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="stage-no-action no-action">—</span></div>
+        <div class="stage-company-action payroll-task-action"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" title="在新标签页打开" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="stage-no-action no-action">—</span></div>
       </div>
       <p v-if="!presentation.rows.length" class="stage-empty" role="status">{{ presentation.emptyText }}</p>
     </PayrollTaskSection>

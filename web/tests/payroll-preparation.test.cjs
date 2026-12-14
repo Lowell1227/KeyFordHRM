@@ -21,7 +21,8 @@ test('guidance has four ordered preparation topics and treats supervisor review 
   assert.match(preparationTopics[0].where, /工资规则/);
   assert.match(preparationTopics[0].flow.join(' '), /保存.*提交主管审核.*审核发布/);
   assert.match(preparationTopics[1].where, /工资标准/);
-  assert.match(preparationTopics[2].done, /税后.*核算/);
+  assert.match(preparationTopics[2].done, /计算实发工资.*检查社保、公积金和个税资料/);
+  assert.match(preparationTopics[2].prepare, /累计期初是本次发薪前已有的累计收入、扣除和已缴个税/);
 });
 
 test('primary action follows preparation order across all companies, with original links intact', () => {
@@ -66,7 +67,8 @@ test('no pending supervisor requests does not mean all preparation or draft subm
 test('deductions awaiting net calculation remain blocked with no fictitious missing-person zero', () => {
   const { preparationCompanyState } = load();
   const row = preparationCompanyState(company('a', [step('deductions', 'blocked', { count: 0, handler: null, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' })]), 'deductions');
-  assert.equal(row.status, 'blocked'); assert.equal(row.countText, ''); assert.match(row.detail, /税后/);
+  assert.equal(row.status, 'blocked'); assert.equal(row.countText, ''); assert.equal(row.detail, '个人缴费和个税资料已审核。');
+  assert.equal(row.item.detail, '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初');
 });
 
 test('action revalidation rejects stale query, failed company, suspended state, and removal of source link', () => {
@@ -173,7 +175,8 @@ function mountGuide(t, companies) {
   const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
   const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
   const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section' }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
-  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : original(id);
+  const nextStub = { props: ['message', 'label', 'disabled'], emits: ['advance'], setup: (props, { emit }) => () => vue.h('footer', [vue.h('p', props.message), vue.h('button', { type: 'primary', disabled: props.disabled, onClick: () => emit('advance') }, props.label)]) };
+  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : id === './PayrollNextStep.vue' ? { default: nextStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   const component = m.exports.default; component.render = m.exports.render;
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -208,6 +211,7 @@ test('all four preparation sections are open and pending and complete company ro
 test('source task events are rechecked after link removal and suspension', async t => {
   const f = mountGuide(t, [company('a', [step('roster')])]); await flush();
   const original = button(f.host, '打开原办理入口'); original.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][1].key, 'roster');
+  assert.equal(original.props.title, '在新标签页打开');
   f.props.companies = [company('a', [step('roster', 'pending', { to: null })])]; await flush();
   original.props.onClick(); assert.equal(f.events.length, 1);
   f.props.companies = [company('a', [step('roster')])]; await flush(); f.props.suspended = true; await flush();
@@ -217,6 +221,8 @@ test('source task events are rechecked after link removal and suspension', async
 test('the only next-stage button appears after the selected companies meet the actual preparation conditions', async t => {
   const f = mountGuide(t, [preparationReady('a', step('deductions', 'blocked', { count: 0, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' }))]); await flush();
   assert.ok(button(f.host, '下一步：工资总表')); assert.equal(button(f.host, '下一步：工资总表').props.type, 'primary'); button(f.host, '下一步：工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
+  assert.equal(button(f.host, '下一步：工资总表').props.title, undefined);
+  assert.match(textOf(f.host), /资料已就绪。计算实发工资时，系统会检查社保、公积金和个税资料。/);
   assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('guide-start')).length, 0);
   assert.equal(walk(f.host).filter(node => node.props['data-testid'] === 'preparation-next-step').length, 1);
   assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('unit-task-section')).length, 5);
@@ -234,6 +240,7 @@ test('an undated company receives only its row-level real record action, never a
   const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料' }), step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
   const f = mountGuide(t, [undated]); await flush();
   const action = button(f.host, '打开核算记录'); assert.ok(action); assert.equal(button(f.host, '下一步：工资总表'), undefined);
+  assert.equal(action.props.title, '在新标签页打开');
   action.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][0], 'open'); assert.equal(f.events[0][1].key, 'calculation');
   assert.match(textOf(f.host), /在核算时填写实际发薪日.*扣缴缺项回本步补齐送审/);
   f.props.companies[0].summary.steps.find(row => row.key === 'attendance').status = 'blocked'; await flush(); action.props.onClick();
@@ -244,6 +251,7 @@ test('supervisor wait names remain accurate and completed review does not claim 
   const f = mountGuide(t, [company('a', [step('parameters', 'waiting', { handler: '虚构直属主管', detail: '2份资料等待主管审核' })]), company('b', [step('parameters', 'complete', { count: 0, handler: null })])]); await flush();
   assert.match(textOf(f.host), /等待：虚构直属主管/); assert.match(textOf(f.host), /当前无待审/);
   const guide = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '提交资料与主管审核办理说明'); assert.ok(guide); guide.props.onClick(); await flush();
+  assert.equal(button(f.host, '查看审核记录').props.title, '在新标签页打开'); assert.equal(guide.props.title, undefined);
   const dialog = walk(f.host).find(node => node.props.role === 'dialog'); assert.ok(dialog);
   assert.match(textOf(dialog), /当前无待审仅表示没有待审单/); assert.match(textOf(dialog), /资料是否齐全看清单.*工资最终审批另行办理/);
 });

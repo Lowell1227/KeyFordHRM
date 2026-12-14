@@ -8,7 +8,9 @@ import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
 import PayrollWorkspaceResults from './PayrollWorkspaceResults.vue';
 import PayrollCompanySelect from './PayrollCompanySelect.vue';
 import PayrollPreparationGuide from './PayrollPreparationGuide.vue';
+import PayrollNextStep from './PayrollNextStep.vue';
 import PayrollStageTasks from './PayrollStageTasks.vue';
+import { payrollStageNext } from './payroll-stage-presentation';
 import { usePayrollWorkspace } from './usePayrollWorkspace';
 import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } from './payroll-workspace';
 
@@ -26,6 +28,12 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
   label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(rows.value, item.key),
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
+const nextStep = computed(() => {
+  if (error.value || suspended.value || detailOpen.value || stage.value === 'prepare') return undefined;
+  const next = payrollStageNext(rows.value, stage.value);
+  if (!next) return undefined;
+  return { ...next, label: stages.value.find(item => item.key === next.stage)!.label };
+});
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
 const rosterCompany = computed(() => rosterCompanies.value.find(row => row.subject.id === rosterCompanyId.value));
 let openedFromList = false;
@@ -40,8 +48,11 @@ function openTask(item: ReturnType<typeof workspaceItems>[number]) {
   if (target) {
     const query: Record<string, string> = { ...target.query };
     if (step.key === 'roster' && target.path === '/payroll/standards') query.tab = 'rules';
-    void router.push({ ...target, query });
+    window.open(router.resolve({ ...target, query }).href, '_blank', 'noopener,noreferrer');
   }
+}
+function advanceStage() {
+  if (nextStep.value) selectStage(nextStep.value.stage);
 }
 function openPerson(value: { batchId: string; employeeId: string }) {
   if (suspended.value || detailOpen.value) return;
@@ -109,8 +120,16 @@ function detailContext(value: { subjectId: string; month: string }) {
             <PayrollWorkspaceResults :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
           </section>
 
-          <details v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-roster" aria-label="发薪人员核对">
-            <summary>回看已审发薪人员名单</summary>
+          <PayrollNextStep
+            v-if="nextStep"
+            data-testid="workspace-next-step"
+            :message="nextStep.message"
+            :label="`下一步：${nextStep.label}`"
+            @advance="advanceStage"
+          />
+
+          <details v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-roster">
+            <summary>查看本月发薪名单</summary>
             <div class="workspace-roster-companies"><el-button v-for="company in rosterCompanies" :key="company.subject.id" :type="rosterCompanyId === company.subject.id ? 'primary' : 'default'" plain @click="rosterCompanyId = rosterCompanyId === company.subject.id ? '' : company.subject.id">{{ company.subject.name }} · 查看名单</el-button></div>
             <PayrollMonthlyRoster v-if="rosterCompany && rosterCompany.summary?.canReadRoster && rosterCompany.summary.roster.canRead" :key="rosterCompany.subject.id + ':' + month" :subject-id="rosterCompany.subject.id" :month="month" :can-read="true" />
           </details>

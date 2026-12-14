@@ -42,7 +42,10 @@ async function load() {
     if (current()) error.value = message;
   } finally { if (current()) busy.value = false; }
 }
-function openLink(link: PayrollMonthlyLink) { void router.push(monthlyTarget(link, props.subjectId, props.month)); }
+function openLink(link: PayrollMonthlyLink) {
+  const target = monthlyTarget(link, props.subjectId, props.month);
+  window.open(router.resolve(target).href, '_blank', 'noopener,noreferrer');
+}
 function workPeriod(row: PayrollMonthlyRosterRow) {
   if (!row.workDates.length) return '待核实';
   const dates = [...row.workDates].sort();
@@ -73,7 +76,7 @@ const assignmentLabels = { company: '公司归属', individual: '人员例外' }
           <el-table-column prop="reason" label="依据 / 待核原因" min-width="240" />
           <el-table-column label="归属依据" min-width="120"><template #default="{ row }">{{ row.assignmentSource ? assignmentLabels[row.assignmentSource as 'company' | 'individual'] : '待核实' }}</template></el-table-column>
           <el-table-column label="适用日期" min-width="210"><template #default="{ row }">{{ workPeriod(row as PayrollMonthlyRosterRow) }}</template></el-table-column>
-          <el-table-column label="办理" width="150"><template #default="{ row }"><el-button v-if="row.action && data.canConfigure" link type="primary" :icon="ArrowRight" @click="openLink(row.action)">{{ row.action.label }}</el-button><span v-else class="roster-muted">{{ row.status === 'unassigned' || row.status === 'conflict' ? '待有权人员核对' : '—' }}</span></template></el-table-column>
+          <el-table-column label="办理" width="150"><template #default="{ row }"><el-button v-if="row.action && data.canConfigure" link type="primary" :icon="ArrowRight" title="在新标签页打开" @click="openLink(row.action)">{{ row.action.label }}</el-button><span v-else class="roster-muted">{{ row.status === 'unassigned' || row.status === 'conflict' ? '待有权人员核对' : '—' }}</span></template></el-table-column>
         </el-table>
       </div>
       <div class="mobile-result-list" data-testid="monthly-roster-mobile">
@@ -82,7 +85,7 @@ const assignmentLabels = { company: '公司归属', individual: '人员例外' }
           <template #status><el-tag :type="row.status === 'included' ? 'success' : row.status === 'excluded' ? 'info' : 'warning'">{{ rosterLabels[row.status] }}</el-tag></template>
           <div class="mobile-result-field"><span class="mobile-result-field__label">核对依据</span><span class="mobile-result-field__value">{{ row.reason }}</span></div>
           <div class="mobile-result-field"><span class="mobile-result-field__label">适用日期</span><span class="mobile-result-field__value">{{ workPeriod(row) }}</span></div>
-          <template v-if="row.action && data.canConfigure" #actions><el-button link type="primary" :icon="ArrowRight" @click="openLink(row.action)">{{ row.action.label }}</el-button></template>
+          <template v-if="row.action && data.canConfigure" #actions><el-button link type="primary" :icon="ArrowRight" title="在新标签页打开" @click="openLink(row.action)">{{ row.action.label }}</el-button></template>
         </MobileResultCard>
         <p v-if="!rows.length" class="roster-feedback">当前状态下没有人员</p>
       </div>

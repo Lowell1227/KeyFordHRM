@@ -24,6 +24,14 @@ async function stage(page: Page, label: string) {
   await settled(page);
 }
 
+async function openInNewTab(page: Page, click: () => Promise<void>) {
+  const originalURL = page.url(), opened = page.context().waitForEvent('page');
+  await click();
+  const target = await opened; await target.waitForLoadState('domcontentloaded');
+  await expect(page).toHaveURL(originalURL);
+  return target;
+}
+
 async function expectTaskSection(section: Locator, mobile: boolean) {
   const heading = section.locator('.payroll-task-heading');
   await expect(heading.getByRole('heading', { level: 3 })).toBeVisible();
@@ -148,7 +156,8 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   await expect(guide.getByText('待税后核算', { exact: true })).toBeVisible();
   await expect(guide.getByText(/资料已就绪/)).toHaveCount(1, { timeout: 3000 });
   await expect(nextStep.getByText(/资料已就绪/)).toBeVisible();
-  await expect(nextStep).toContainText(/税后核算.*期初/);
+  await expect(nextStep).toContainText(/计算实发工资.*社保.*公积金.*个税/);
+  await expect(nextStep).not.toContainText('累计期初');
   await expect(nextStep.getByRole('button', { name: /下一步.*工资总表/ })).toHaveClass(/\bel-button--primary\b/);
   const sections = guide.locator('.payroll-task-section');
   await expect(sections).toHaveCount(5);
@@ -165,9 +174,14 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   const section = page.getByTestId('payroll-stage-tasks').locator('.payroll-task-section');
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
   await expectTaskSection(section, info.project.name === 'mobile');
-  await stage(page, '核对结果');
+  const tabsBefore = page.context().pages().length;
+  await page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true }).click(); await settled(page);
+  expect(page.context().pages()).toHaveLength(tabsBefore);
+  expect(new URL(page.url()).searchParams.get('stage')).toBe('check');
+  expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
   await expectTaskSection(section, info.project.name === 'mobile');
+  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: /下一步/ })).toHaveCount(0);
   await stage(page, '工资审批');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
@@ -178,4 +192,18 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('finish-tasks.png'), fullPage: true, animations: 'disabled' });
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
+  const firstCompany = page.getByTestId('payroll-stage-tasks').locator('.stage-company').first();
+  const subjectId = await firstCompany.getAttribute('data-company-id');
+  const target = await openInNewTab(page, () => firstCompany.getByRole('button', { name: '办理结果', exact: true }).click());
+  await expect(target).toHaveURL(/\/payroll\/results\/[^/?]+\?/);
+  const targetQuery = new URL(target.url()).searchParams;
+  expect(targetQuery.get('subjectId')).toBe(subjectId); expect(targetQuery.get('month')).toBe('2026-10');
+  await expect(target.getByRole('heading', { name: '工资与付款记录', exact: true })).toBeVisible();
+  await expect(target.getByRole('dialog', { name: '工资批次', exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /归档与发放/ })).toHaveAttribute('aria-current', 'step');
+  await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
+  expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
+  await target.close();
+  await page.goto(`/payroll/monthly?month=2026-11&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
+  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: /下一步/ })).toHaveCount(0);
 });

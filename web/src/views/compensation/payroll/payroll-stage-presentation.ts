@@ -106,6 +106,38 @@ export function payrollStagePresentation(companies: WorkspaceCompany[], stage: P
   return { ...definition, whatToDo, completionSignal, rows, pendingCount, completeCount, other, hasKnownTasks,
     emptyText: '请选择发薪公司后查看本步事项。' };
 }
+function hasNextStageSource(company: WorkspaceCompany, key: string, statuses: PayrollMonthlyStatus[]): boolean {
+  const steps = company.summary!.steps.filter(step => step.key === key);
+  if (steps.length !== 1 || !statuses.includes(steps[0]!.status) || !validLink(steps[0]!.to, company, key)) return false;
+  const step = steps[0]!, path = step.to!.path;
+  const capabilities = key === 'results' ? ['payroll_view', 'payroll_export', 'payroll_settle']
+    : path === '/payroll/approvals' || path.startsWith('/payroll/approvals/') ? ['payroll_review', 'payroll_approve']
+      : ['payroll_view', 'payroll_edit'];
+  return company.subject.capabilities.some(capability => capabilities.includes(capability));
+}
+export function payrollStageNext(companies: WorkspaceCompany[], stage: PayrollTaskStage): { stage: PayrollTaskStage; message: string } | undefined {
+  if (!companies.length || companies.some(company => !validSummary(company))) return undefined;
+  const first = companies[0]!.summary!;
+  if (!['formal', 'reconciliation', 'validation'].includes(first.purpose)
+    || companies.some(company => company.summary!.month !== first.month || company.summary!.purpose !== first.purpose)
+    || new Set(companies.map(company => company.subject.id.toLowerCase())).size !== companies.length) return undefined;
+  const everySource = (key: string, statuses: PayrollMonthlyStatus[]) => companies.every(company => hasNextStageSource(company, key, statuses));
+  if (stage === 'calculate' && everySource('calculation', ['complete'])) return {
+    stage: 'check', message: '所选公司已核算。请核对人员、金额和计算依据。',
+  };
+  if (stage === 'check') {
+    if (first.purpose === 'reconciliation' && everySource('reconciliation', ['complete'])) return {
+      stage: 'finish', message: '历史对账已签收，可查看归档记录。',
+    };
+    if (first.purpose !== 'reconciliation' && everySource('calculation', ['complete']) && everySource('approval', ['pending', 'waiting', 'complete'])) return {
+      stage: 'approve', message: '核对人员、金额和计算依据后，进入工资审批查看办理状态。',
+    };
+  }
+  if (stage === 'approve' && first.purpose !== 'reconciliation' && everySource('approval', ['complete']) && everySource('results', ['pending', 'complete'])) return {
+    stage: 'finish', message: '所选公司工资已批准，可查看工资结果。',
+  };
+  return undefined;
+}
 function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink): boolean {
   const query = (value: Record<string, string>) => Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
   return left.path === right.path && left.label === right.label && JSON.stringify(query(left.query)) === JSON.stringify(query(right.query));

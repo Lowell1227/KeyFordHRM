@@ -18,9 +18,9 @@ export const preparationTopics: Array<{
     where: '工资资料 → 工资标准；另计人工绩效在工资规则中填写',
     done: '本月个人标准与适用绩效均已完成主管审核，并覆盖实际计薪日期。' },
   { key: 'deductions', title: '社保、公积金、个税与期初',
-    prepare: '核实实际发薪日，逐人准备个人社保、公积金、个税扣除及本年累计期初和依据，未知值不能默认填0。',
+    prepare: '核实实际发薪日，逐人准备个人社保、公积金、个税扣除及本年累计期初和依据，未知值不能默认填0。累计期初是本次发薪前已有的累计收入、扣除和已缴个税。',
     where: '社保、公积金与个税 → 人员与发薪日、个人缴费、个税与累计',
-    done: '资料审核后还需税后核算校验累计期初；此项可能在计算后才显示完成。' },
+    done: '资料审核后，系统会在计算实发工资时检查社保、公积金和个税资料。检查通过后，此项显示完成。' },
   { key: 'attendance', title: '考勤核对与封账',
     prepare: '按已审名单和日历读取本月考勤，核对漏取、补卡、请假和加班终审记录，处理缺项与例外。',
     where: '考勤核对',
@@ -98,7 +98,8 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
     : decision === 'waiting' ? '等待中'
     : decision === 'you' ? '待办' : decision === 'authorized-person' ? '待他人办理' : '待核实';
   return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
-    detail: step.detail, handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
+    detail: awaitingCalculation ? '个人缴费和个税资料已审核。' : step.detail,
+    handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
     contact: decision === 'authorized-person' ? '请联系已授权的经办人或当前办理人。' : '' };
 }
 export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTaskItem | undefined {
@@ -159,7 +160,7 @@ export function preparationNextState(companies: WorkspaceCompany[]): { ready: bo
       && !!deduction && (deduction.status === 'complete' && deduction.count === 0 || auditedAwaitingCalculation(deduction))
       && !!calculation && ['pending', 'complete'].includes(calculation.status) && validLink(calculation.to, company);
   });
-  return ready ? { ready: true, kind: 'ready', detail: '所选公司资料已就绪；税后核算时继续校验扣缴与累计期初。' }
+  return ready ? { ready: true, kind: 'ready', detail: '资料已就绪。计算实发工资时，系统会检查社保、公积金和个税资料。' }
     : { ready: false, kind: 'incomplete', detail: '先补齐缺项、核实发薪日或处理待审资料。' };
 }
 export function preparationHasCalculation(companies: WorkspaceCompany[]): boolean {

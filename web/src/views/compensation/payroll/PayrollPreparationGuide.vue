@@ -4,6 +4,7 @@ import type { WorkspaceCompany } from './payroll-workspace';
 import PayrollTaskCounts from './PayrollTaskCounts.vue';
 import PayrollTaskGuideDrawer from './PayrollTaskGuideDrawer.vue';
 import PayrollTaskSection from './PayrollTaskSection.vue';
+import PayrollNextStep from './PayrollNextStep.vue';
 import { currentPreparationTask, preparationCompanyState, preparationDateTask, preparationNextState, preparationPrimary, preparationTaskCounts, preparationTopics } from './payroll-preparation';
 import type { PreparationTaskItem } from './payroll-preparation';
 
@@ -61,7 +62,7 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
           <div v-for="row in group.rows" :key="row.subjectId" class="company-task payroll-task-row">
             <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
             <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.dateTask" class="task-meta">在核算时填写实际发薪日；扣缴缺项回本步补齐送审。</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
-            <div class="company-actions payroll-task-action"><el-button v-if="row.dateTask" type="primary" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录</el-button><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
+            <div class="company-actions payroll-task-action"><el-button v-if="row.dateTask" type="primary" title="在新标签页打开" :disabled="suspended" @click="openTask(row.dateTask)">打开核算记录</el-button><el-button v-if="row.item?.to" link type="primary" title="在新标签页打开" :disabled="suspended" @click="openTask(row.item)">{{ row.dateTask ? '查看扣缴资料' : row.actionLabel }}</el-button><span v-if="!row.dateTask && !row.item?.to" class="task-meta no-action">—</span></div>
           </div>
         </PayrollTaskSection>
       </li>
@@ -71,10 +72,10 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
       <div v-for="row in reviews" :key="row.subjectId" class="company-task payroll-task-row">
         <strong class="company-name">{{ row.companyName }}</strong><div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
         <div class="company-detail"><p>{{ row.detail }}</p><p v-if="row.handler || row.countText" class="task-meta"><span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.countText">{{ row.countText }}</span></p><p v-if="row.contact" class="task-meta">{{ row.contact }}</p></div>
-        <div class="company-actions payroll-task-action"><el-button v-if="row.item?.to" link type="primary" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="task-meta no-action">—</span></div>
+        <div class="company-actions payroll-task-action"><el-button v-if="row.item?.to" link type="primary" title="在新标签页打开" :disabled="suspended" @click="openTask(row.item)">{{ row.actionLabel }}</el-button><span v-else class="task-meta no-action">—</span></div>
       </div>
     </PayrollTaskSection>
-    <footer v-if="canCalculate" class="calculation-note" data-testid="preparation-next-step"><p>{{ nextState.detail }}</p><el-button type="primary" :disabled="suspended" @click="showCalculation">下一步：工资总表</el-button></footer>
+    <PayrollNextStep v-if="canCalculate" :message="nextState.detail" label="下一步：工资总表" :disabled="suspended" data-testid="preparation-next-step" @advance="showCalculation" />
     <PayrollTaskGuideDrawer v-model="guideOpen" :title="guideTitle">
       <template v-if="guideTopic">
         <p>{{ guideActionable ? '按各公司的待办进入原页面办理。' : '以下说明适用于新增或修改资料。' }}</p>
@@ -94,11 +95,7 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
 .guide-start { display: grid; gap: 3px; padding: 0 0 10px; }.guide-start > span { color: var(--el-text-color-regular); font-size: 12px; }
 .preparation-steps { padding: 0; margin: 0; list-style: none; }
 .guide-details { margin: 12px 0; }.guide-details dt { margin-top: 12px; font-weight: 600; }.guide-details dd { margin: 4px 0 0; line-height: 22px; }
-.company-detail p, .calculation-note p { margin: 0; }
+.company-detail p { margin: 0; }
 .task-meta { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 12px; color: var(--el-text-color-regular); }
-.calculation-note { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 16px; padding: 12px 14px; border: 1px solid var(--el-color-primary-light-7); border-radius: 6px; background: var(--el-color-primary-light-9); color: var(--el-text-color-regular); }.calculation-note :deep(.el-button) { min-height: 40px; margin: 0; flex-shrink: 0; font-weight: 600; }
 .preparation-guide p, .preparation-guide strong, .preparation-guide span, .company-detail { min-width: 0; overflow-wrap: anywhere; }
-@media (max-width: 768px) {
-  .calculation-note { align-items: stretch; flex-direction: column; gap: 10px; }.calculation-note :deep(.el-button) { width: 100%; min-height: 44px; }
-}
 </style>

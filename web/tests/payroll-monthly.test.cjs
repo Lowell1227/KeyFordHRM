@@ -61,7 +61,12 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     roster: async input => { calls.push(['roster', { ...input }]); return roster(input.subjectId, input.month, input.page); }, ...overrides };
   const empty = { render: () => null };
   const deps = {
-    'vue-router': { useRoute: () => route, useRouter: () => ({ replace: async value => { route.query = value.query; }, push: async value => { pushes.push(value); }, back: () => {} }) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({
+      replace: async value => { route.query = value.query; },
+      push: async value => { pushes.push(value); },
+      resolve: ({ path, query }) => ({ href: `${path}?${new URLSearchParams(query)}` }),
+      back: () => {},
+    }) },
     '@/stores/auth.store': { useAuthStore: () => auth },
     '@/api/payroll.api': { payrollError: async error => error.response?.data?.message ?? error.message },
     '@/api/payroll-monthly.api': { payrollMonthlyApi: {
@@ -134,8 +139,16 @@ test('monthly initial access refresh issues only one request and follows any nat
   assert.equal(f.state.rows.value[0].summary.month, '2025-04');
   assert.equal(f.route.query.month, '2025-04');
   const item = loader()(file('payroll-workspace.ts')).workspaceItems(f.state.rows.value, 'prepare', false)[0];
+  const opened = [];
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: { open: (...args) => opened.push(args) } });
+  t.after(() => {
+    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
+    else delete globalThis.window;
+  });
   f.state.openTask(item);
-  assert.deepEqual(f.pushes[0], { path: '/payroll/standards', query: { tab: 'rules', subjectId: '11111111-1111-4111-8111-111111111111', month: '2025-04' } });
+  assert.deepEqual(opened, [['/payroll/standards?tab=rules&subjectId=11111111-1111-4111-8111-111111111111&month=2025-04', '_blank', 'noopener,noreferrer']]);
+  assert.deepEqual(f.pushes, []);
 });
 
 test('payer change clears old data synchronously and late success cannot cross scopes', async t => {

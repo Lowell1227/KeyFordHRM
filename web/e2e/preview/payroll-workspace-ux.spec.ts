@@ -17,6 +17,14 @@ async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 }
 
+async function openInNewTab(page: Page, click: () => Promise<void>) {
+  const originalURL = page.url(), opened = page.context().waitForEvent('page');
+  await click();
+  const target = await opened; await target.waitForLoadState('domcontentloaded');
+  await expect(page).toHaveURL(originalURL);
+  return target;
+}
+
 test('工资总表默认四家公司并清楚显示五个办理阶段', async ({ page }, testInfo) => {
   await login(page);
   await page.goto('/payroll/monthly?month=2026-10&stage=calculate');
@@ -86,10 +94,17 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
-  await primary.click();
-  await expect(page).toHaveURL(/\/payroll\/standards\?/);
-  expect(new URL(page.url()).searchParams.get('month')).toBe('2026-11');
-  expect(new URL(page.url()).searchParams.get('subjectId')).toMatch(/^[a-f0-9-]{36}$/i);
+  const companyName = await page.getByTestId('preparation-step-roster').locator('.company-task .company-name').first().innerText();
+  const target = await openInNewTab(page, () => primary.click());
+  await expect(target).toHaveURL(/\/payroll\/standards\?/);
+  expect(new URL(target.url()).searchParams.get('month')).toBe('2026-11');
+  expect(new URL(target.url()).searchParams.get('subjectId')).toMatch(/^[a-f0-9-]{36}$/i);
+  await expect(target.getByRole('heading', { name: '工资资料', exact: true })).toBeVisible();
+  await expect(target.locator('.subject-select')).toContainText(companyName);
+  await expect(target.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');
+  expect(new URL(page.url()).searchParams.get('stage')).toBe('prepare');
+  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
+  await target.close();
 });
 
 test('没有薪酬授权的员工不能进入工资工作区', async ({ page }) => {
@@ -104,6 +119,18 @@ test('未生成工资结果时保留每家公司的开始核算入口', async ({
   await page.goto('/payroll/monthly?month=2026-11&stage=calculate');
   await expect(page.getByTestId('payroll-stage-tasks').getByRole('button', { name: '新建批次', exact: true })).toHaveCount(4);
   await noOverflow(page);
+  const firstCompany = page.getByTestId('payroll-stage-tasks').locator('.stage-company').first();
+  const subjectId = await firstCompany.getAttribute('data-company-id');
+  const target = await openInNewTab(page, () => firstCompany.getByRole('button', { name: '新建批次', exact: true }).click());
+  await expect(target).toHaveURL(/\/payroll\/batches\?/);
+  expect(new URL(target.url()).searchParams.get('subjectId')).toBe(subjectId);
+  expect(new URL(target.url()).searchParams.get('month')).toBe('2026-11');
+  await expect(target.getByRole('heading', { name: '工资计算记录', exact: true })).toBeVisible();
+  await expect(target.getByRole('button', { name: '新建核算', exact: true })).toBeEnabled();
+  expect(new URL(page.url()).searchParams.get('stage')).toBe('calculate');
+  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
+  await expect(page.getByTestId('payroll-stage-tasks').locator('.stage-company')).toHaveCount(4);
+  await target.close();
 });
 
 test('公司筛选保持同一月份，单家公司读取失败不伪装完成', async ({ page }) => {
@@ -177,21 +204,25 @@ test('审批人只看到已授权的菜单，不出现工资资料或付款入�
   await noOverflow(page);
 });
 
-test('同类待办集中四家公司，跨资料考勤办理后恢复全部公司和原筛选', async ({ page }, testInfo) => {
+test('同类待办集中四家公司，新标签跨资料考勤办理时原页保留范围和筛选', async ({ page }, testInfo) => {
   await login(page);
   await page.goto('/payroll/monthly?month=2026-11&stage=prepare&payrollKeyword=demo&payrollPage=2&payrollIssues=1');
   const roster = page.getByTestId('preparation-step-roster');
   await expect(roster.locator('.company-task')).toHaveCount(4);
   const company = roster.locator('.company-task').filter({ hasText: '虚构·发薪公司乙' });
-  await company.getByRole('button').click();
-  await expect(page).toHaveURL(/\/payroll\/standards\?/);
-  const selectedCompany = new URL(page.url()).searchParams.get('subjectId');
-  await page.getByRole('complementary', { name: '系统导航' }).getByRole('button', { name: '考勤核对', exact: true }).click();
-  await expect(page).toHaveURL(/\/payroll\/attendance\?/);
-  expect(new URL(page.url()).searchParams.get('subjectId')).toBe(selectedCompany);
-  await page.getByRole('button', { name: '返回月度工资', exact: true }).click();
-  await expect(page).toHaveURL(/\/payroll\/monthly\?/);
+  const target = await openInNewTab(page, () => company.getByRole('button').click());
+  await expect(target).toHaveURL(/\/payroll\/standards\?/);
+  const selectedCompany = new URL(target.url()).searchParams.get('subjectId');
+  expect(new URL(target.url()).searchParams.get('month')).toBe('2026-11');
+  await expect(target.getByRole('heading', { name: '工资资料', exact: true })).toBeVisible();
+  await target.getByRole('complementary', { name: '系统导航' }).getByRole('button', { name: '考勤核对', exact: true }).click();
+  await expect(target).toHaveURL(/\/payroll\/attendance\?/);
+  expect(new URL(target.url()).searchParams.get('subjectId')).toBe(selectedCompany);
+  expect(new URL(target.url()).searchParams.get('month')).toBe('2026-11');
+  await expect(target.getByRole('heading', { name: '考勤核对', exact: true })).toBeVisible();
+  await target.close();
   await expect(roster.locator('.company-task')).toHaveCount(4);
+  await expect(page.getByTestId('payroll-company-select')).toContainText('全选');
   const query = new URL(page.url()).searchParams;
   expect(query.get('month')).toBe('2026-11'); expect(query.get('subjectId')).toBeNull();
   expect(query.get('stage')).toBe('prepare'); expect(query.get('payrollKeyword')).toBe('demo');
