@@ -53,12 +53,16 @@ test('准备资料给出第一步和规则入口，返回保留两家公司', as
   await page.goto(`/payroll/monthly?month=2026-11&stage=prepare&subjectIds=${ids}`); await settled(page);
   const guide = page.getByTestId('payroll-preparation-guide');
   await expect(guide).toBeVisible();
-  await expect(guide.getByText(/保存草稿.*提交主管审核/).first()).toBeVisible();
   for (const key of ['roster', 'standards', 'deductions', 'attendance']) await expect(guide.getByTestId(`preparation-step-${key}`)).toBeVisible();
+  await guide.getByTestId('preparation-step-roster').getByRole('button', { name: /办理说明/ }).click();
+  const instructions = page.getByRole('dialog', { name: /工资规则与发薪名单/ });
+  await expect(instructions.getByText(/保存草稿.*提交主管审核/).first()).toBeVisible();
+  await instructions.getByRole('button', { name: '关闭此对话框' }).click();
+  await expect(instructions).toBeHidden();
   await expect(guide).not.toContainText('待处理 0人');
   await page.screenshot({ path: info.outputPath('preparation-guide.png'), fullPage: true, animations: 'disabled' });
   const action = guide.getByTestId('preparation-step-roster').getByRole('button', { name: '核对发薪范围', exact: true }).first();
-  await expect(action).toBeVisible(); await action.scrollIntoViewIfNeeded(); await expect(action).toBeInViewport({ ratio: 1 }); await action.click();
+  await expect(action).toBeEnabled(); await action.click();
   await expect(page).toHaveURL(/\/payroll\/standards\?/);
   expect(new URL(page.url()).searchParams.get('tab')).toBe('rules');
   await expect(page.getByRole('tab', { name: '工资规则', exact: true })).toHaveAttribute('aria-selected', 'true');

@@ -79,12 +79,15 @@ test('action revalidation rejects stale query, failed company, suspended state, 
   assert.equal(currentPreparationTask([company('a', [step('roster', 'pending', { to: { ...task.to, query: { releaseId: 'other' } } })])], task, false), undefined);
 });
 
-test('topic overview counts completed, pending, waiting and unknown companies separately', () => {
-  const { preparationOverview } = load();
-  const rows = [company('a', [step('roster', 'complete')]), company('b', [step('roster', 'waiting')]), company('c', [step('roster')]), { ...company('d'), state: 'error' }];
-  const overview = preparationOverview(rows, 'roster');
-  assert.equal(overview.complete, 1); assert.equal(overview.waiting, 1); assert.equal(overview.todo, 1); assert.equal(overview.unknown, 1);
-  assert.notEqual(overview.label, '已完成');
+test('numeric badges retain pending and actual completed company counts side by side without hiding other states', () => {
+  const { preparationTaskCounts } = load();
+  const rows = [company('a', [step('roster')]), company('b', [step('roster', 'complete')]), company('c', [step('roster', 'waiting')]), { ...company('d'), state: 'error' }];
+  const counts = preparationTaskCounts(rows, 'roster');
+  assert.equal(counts.pending, 1); assert.equal(counts.complete, 1); assert.ok(counts.other.includes('等待办理 1')); assert.ok(counts.other.includes('待核实 1'));
+  const optional = company('a', [step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' })]);
+  assert.equal(preparationTaskCounts([optional], 'roster').complete, 0); assert.ok(preparationTaskCounts([optional], 'roster').other.includes('已审名单可用 1（候选待核）'));
+  const review = preparationTaskCounts([company('a', [step('parameters', 'complete')])], 'parameters');
+  assert.equal(review.complete, 0); assert.ok(review.other.includes('当前无待审 1'));
 });
 
 test('invalid link origin, unknown status and duplicate source steps never create actions', () => {
@@ -167,7 +170,9 @@ function mountGuide(t, companies) {
   const template = compileTemplate({ source: descriptor.template.content, filename, id: 'payroll-preparation-guide', compilerOptions: { bindingMetadata: script.bindings } });
   assert.deepEqual(template.errors, []);
   const m = new Module(filename, module); m.paths = Module._nodeModulePaths(root);
-  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : original(id);
+  const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
+  const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
+  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   const component = m.exports.default; component.render = m.exports.render;
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -178,7 +183,7 @@ function mountGuide(t, companies) {
     setText(element, text) { element.text = text; }, setElementText(element, text) { element.text = text; for (const child of [...element.children]) remove(child); },
     patchProp(element, key, _old, value) { element.props[key] = value; }, parentNode: child => child.parent, nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1] ?? null,
   });
-  const props = vue.reactive({ companies, suspended: false, includeComplete: false }), events = [];
+  const props = vue.reactive({ companies, suspended: false }), events = [];
   const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(['open', item]), onShowCalculation: () => events.push(['calculation']) }) });
   app.component('el-button', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) });
   app.component('el-tag', { setup: (_props, { slots }) => () => vue.h('span', slots.default?.()) });
@@ -189,11 +194,14 @@ const walk = node => [node, ...node.children.flatMap(walk)];
 const textOf = node => node.text + node.children.map(textOf).join('');
 const button = (host, text) => walk(host).find(node => node.type === 'button' && textOf(node).includes(text));
 
-test('the compact guide opens the first actionable step and leaves the other three folded', async t => {
-  const f = mountGuide(t, [company('a', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')])]); await flush();
-  assert.deepEqual(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).map(node => node.props.id), ['preparation-body-standards']);
+test('all four preparation sections are open and pending and complete company rows remain visible together', async t => {
+  const f = mountGuide(t, [company('a', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')]), preparationReady('b')]); await flush();
+  assert.deepEqual(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).map(node => node.props.id), ['preparation-body-roster', 'preparation-body-standards', 'preparation-body-deductions', 'preparation-body-attendance']);
   assert.match(textOf(f.host), /接着核对第2步/);
   assert.equal(walk(f.host).filter(node => node.props['data-testid']?.startsWith('preparation-step-')).length, 4);
+  for (const body of walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-'))) { assert.match(textOf(body), /虚构公司a/); assert.match(textOf(body), /虚构公司b/); }
+  assert.equal(walk(f.host).filter(node => Object.hasOwn(node.props, 'aria-expanded')).length, 0);
+  assert.doesNotMatch(textOf(f.host), /显示已完成的事项/);
 });
 
 test('source task events are rechecked after link removal and suspension', async t => {
@@ -211,13 +219,12 @@ test('the only next-stage button appears after the selected companies meet the a
   f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '下一步：工资总表'), undefined);
 });
 
-test('two fully prepared companies start folded and completed entries only offer views', async t => {
+test('two fully prepared companies show their rows directly and completed entries only offer views', async t => {
   const f = mountGuide(t, [preparationReady('c'), preparationReady('d')]); await flush();
-  assert.match(textOf(f.host), /无需重复/); assert.equal(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).length, 0);
-  f.props.includeComplete = true; await flush(); button(f.host, '工资规则与发薪名单').props.onClick(); await flush();
+  assert.match(textOf(f.host), /无需重复/); assert.equal(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).length, 4);
   const body = walk(f.host).find(node => node.props.id === 'preparation-body-roster'); assert.ok(body);
   assert.match(textOf(body), /已完成，无需重复/); assert.equal(button(body, '打开原办理入口'), undefined); assert.ok(button(body, '查看工资规则与名单'));
-  assert.doesNotMatch(textOf(body), /需要你处理|保存草稿后点|准备什么：/); assert.match(textOf(body), /无需重复填写或提交/);
+  assert.doesNotMatch(textOf(body), /需要你处理|保存草稿后点|准备什么：/); assert.match(textOf(body), /无需重复/);
 });
 test('an undated company receives only its row-level real record action, never a next-stage event', async t => {
   const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料' }), step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
@@ -233,6 +240,24 @@ test('supervisor wait names remain accurate and completed review does not claim 
   const f = mountGuide(t, [company('a', [step('parameters', 'waiting', { handler: '虚构直属主管', detail: '2份资料等待主管审核' })]), company('b', [step('parameters', 'complete', { count: 0, handler: null })])]); await flush();
   assert.match(textOf(f.host), /等待：虚构直属主管/); assert.match(textOf(f.host), /当前无待审/);
   assert.match(textOf(f.host), /不代表草稿已提交或其他资料已齐全/);
+});
+
+test('extended preparation instructions open in one guide drawer and close when the scope is suspended', async t => {
+  const f = mountGuide(t, [company('a', [step('roster')]), preparationReady('b')]); await flush();
+  assert.doesNotMatch(textOf(f.host), /保存草稿后点/);
+  const open = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '工资规则与发薪名单办理说明'); assert.ok(open); open.props.onClick(); await flush();
+  const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '工资规则与发薪名单办理说明'); assert.match(textOf(dialogs[0]), /保存草稿后点/);
+  assert.match(textOf(dialogs[0]), /已完成资料只需查看/);
+  f.props.suspended = true; await flush(); assert.equal(walk(f.host).filter(node => node.props.role === 'dialog').length, 0);
+});
+
+test('empty, loading and suspended scopes never render numeric zero counts as known progress', async t => {
+  const f = mountGuide(t, []); await flush();
+  const countNodes = () => walk(f.host).filter(node => node.props['data-testid'] === 'unit-task-counts');
+  assert.equal(countNodes().length, 0);
+  f.props.companies = [{ ...company('a', [step('roster')]), state: 'loading' }]; await flush(); assert.equal(countNodes().length, 0); assert.match(textOf(f.host), /正在读取/);
+  f.props.companies = [company('a', [step('roster')])]; await flush(); assert.ok(countNodes().length > 0);
+  f.props.suspended = true; await flush(); assert.equal(countNodes().length, 0); assert.doesNotMatch(textOf(f.host), /虚构经办人/);
 });
 
 test('an empty scope and a read failure cannot display previous actionable company data', async t => {

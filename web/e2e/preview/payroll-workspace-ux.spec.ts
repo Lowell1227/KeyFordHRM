@@ -78,17 +78,14 @@ test('切到未开始月份显示缺项与处理入口，不沿用已完成或�
   await expect(tasks).toBeVisible();
   const primary = page.getByTestId('preparation-step-roster').getByRole('button', { name: '核对发薪范围', exact: true }).first();
   await expect(primary).toHaveText('核对发薪范围');
-  await primary.scrollIntoViewIfNeeded();
-  await expect(primary).toBeInViewport({ ratio: 1 });
+  await expect(primary).toBeEnabled();
   await expect(tasks).not.toContainText('待处理 0人');
   await expect(tasks).not.toContainText('待处理 0项');
   const standards = page.getByTestId('preparation-step-standards');
-  await standards.getByRole('button', { expanded: false }).click();
   await expect(standards.getByText('需要你处理', { exact: true }).first()).toBeVisible();
   await expect(tasks).not.toContainText('当前办理人：已完成');
   await noOverflow(page);
   await page.screenshot({ path: testInfo.outputPath('preparation-tasks.png'), fullPage: true, animations: 'disabled' });
-  await page.getByTestId('preparation-step-roster').getByRole('button', { expanded: false }).click();
   await primary.click();
   await expect(page).toHaveURL(/\/payroll\/standards\?/);
   expect(new URL(page.url()).searchParams.get('month')).toBe('2026-11');

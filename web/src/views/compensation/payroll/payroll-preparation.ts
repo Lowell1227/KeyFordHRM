@@ -110,16 +110,20 @@ export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTa
   }
   return undefined;
 }
-export function preparationOverview(companies: WorkspaceCompany[], key: string) {
+export function preparationTaskCounts(companies: WorkspaceCompany[], key: string): { pending: number; complete: number; other: string[] } {
   const rows = companies.map(company => preparationCompanyState(company, key));
-  const complete = rows.filter(row => row.decision === 'complete').length;
-  const waiting = rows.filter(row => row.decision === 'waiting').length;
-  const todo = rows.filter(row => row.decision === 'you').length;
-  const restricted = rows.filter(row => row.decision === 'authorized-person').length;
-  const unknown = rows.filter(row => row.decision === 'verify').length;
-  const optionalCandidates = rows.some(row => row.status === 'pending' && row.decision === 'complete');
-  const label = rows.length ? [todo && `${todo}家需要你处理`, waiting && `${waiting}家等待办理`, complete && `${complete}家${key === 'parameters' ? '当前无待审' : optionalCandidates ? '已审名单可用' : '已完成，无需重复'}`, unknown && `${unknown}家待核实`, restricted && `${restricted}家需有权人员处理`].filter(Boolean).join(' · ') : '暂无公司范围';
-  return { complete, waiting, todo, unknown, restricted, label };
+  const pending = rows.filter(row => row.canAct).length;
+  const complete = key === 'parameters' ? 0 : rows.filter(row => row.status === 'complete').length;
+  const other = [
+    [rows.filter(row => row.decision === 'waiting').length, '等待办理'],
+    [rows.filter(row => row.decision === 'verify').length, '待核实'],
+    [rows.filter(row => row.decision === 'authorized-person').length, '需有权人员处理'],
+    [key === 'parameters' ? rows.filter(row => row.status === 'complete').length : 0, '当前无待审'],
+  ].filter(([count]) => Number(count) > 0).map(([count, label]) => `${label} ${count}`);
+  const optional = rows.filter(row => row.status === 'pending' && row.decision === 'complete').length;
+  if (optional) other.push(`已审名单可用 ${optional}（候选待核）`);
+  if (!rows.length) other.push('暂无公司范围');
+  return { pending, complete, other };
 }
 function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink) {
   const entries = (query: Record<string, string>) => Object.entries(query).sort(([a], [b]) => a.localeCompare(b));

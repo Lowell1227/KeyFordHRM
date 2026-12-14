@@ -14,7 +14,7 @@ import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } 
 
 const route = useRoute(), router = useRouter();
 const { subjects, month, selectedCompanyIds, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
-const includeComplete = ref(false), rosterCompanyId = ref('');
+const rosterCompanyId = ref('');
 const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail');
 const period = computed(() => month.value.slice(0, 4) + '年' + Number(month.value.slice(5)) + '月');
 const companies = computed(() => rows.value.filter(row => row.state === 'ready'));
@@ -28,13 +28,6 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
 const rosterCompany = computed(() => rosterCompanies.value.find(row => row.subject.id === rosterCompanyId.value));
-const guidance = computed(() => ({
-  prepare: '先看每项是否需要你处理。已完成的无需重复填写，等待审核的由当前办理人继续。',
-  calculate: '先按公司办理工资核算，再在下方总表查看人员金额和计算依据。',
-  check: historical.value ? '核对历史实付、扣缴和差异依据，再提交独立首月签收。' : '处理待核问题和来源变化；需要更正时进入原工资记录。',
-  approve: historical.value ? '历史对账不走工资审批，独立签收在“核对结果”办理。' : '查看当前审批进度，轮到你时再进入办理。',
-  finish: historical.value ? '回看历史对账和首月签收，不办理再次付款或工资条。' : '按公司办理批准工资表、工资条和实发登记。实际付款仍由财务办理。',
-}[stage.value]));
 let openedFromList = false;
 watch([month, selectedCompanyIds, subjects], () => { rosterCompanyId.value = ''; }, { flush: 'sync' });
 
@@ -88,15 +81,13 @@ function detailContext(value: { subjectId: string; month: string }) {
         <div v-if="failures.length" class="workspace-feedback is-error" role="alert"><span v-for="company in failures" :key="company.subject.id">{{ company.subject.name }}：{{ company.error }}</span><el-button :disabled="refreshing" @click="refresh">重试读取</el-button></div>
 
         <section class="workspace-content" :aria-label="activeStage.label">
-          <header class="workspace-section-heading"><div><h2>{{ activeStage.label }}</h2><p>{{ guidance }}</p></div></header>
+          <header class="workspace-section-heading"><h2>{{ activeStage.label }}</h2></header>
 
           <section v-if="stage === 'prepare' && !error" class="workspace-task-section" data-testid="workspace-tasks" aria-label="本月资料准备">
-            <header class="workspace-task-heading"><h3>按顺序准备资料</h3><el-checkbox v-model="includeComplete">显示已完成的事项</el-checkbox></header>
-            <PayrollPreparationGuide :companies="rows" :suspended="suspended || detailOpen" :include-complete="includeComplete" @open-task="openTask" @show-calculation="selectStage('calculate')" />
+            <PayrollPreparationGuide :companies="rows" :suspended="suspended || detailOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
           </section>
           <section v-else-if="stage !== 'prepare' && !error" class="workspace-task-section" data-testid="workspace-tasks" :aria-label="activeStage.label + '办理事项'">
-            <div class="workspace-stage-controls"><el-checkbox v-model="includeComplete">显示已完成的事项</el-checkbox></div>
-            <PayrollStageTasks :companies="rows" :stage="stage" :suspended="suspended || detailOpen" :include-complete="includeComplete" @open-task="openTask" />
+            <PayrollStageTasks :companies="rows" :stage="stage" :suspended="suspended || detailOpen" @open-task="openTask" />
           </section>
 
           <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-results-section" :aria-label="stage === 'check' ? '待核对人员' : '本月工资总表'">
@@ -135,30 +126,17 @@ function detailContext(value: { subjectId: string; month: string }) {
 .process-number.complete { color: var(--el-color-success-dark-2); border-color: var(--el-color-success-light-5); background: var(--el-color-success-light-9); }
 .process-copy { display: grid; gap: 4px; }.process-copy strong { font-size: 14px; font-weight: 600; }.process-copy small { font-size: 12px; color: var(--el-text-color-regular); }
 .workspace-content { padding: 18px; min-width: 0; }.workspace-section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
-.workspace-stage-controls { display: flex; justify-content: flex-end; margin-bottom: 6px; }
 .workspace-results-section { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
 .workspace-results-section > h3 { margin-bottom: 12px; }
 .workspace-roster > summary { cursor: pointer; font-size: 13px; line-height: 24px; color: var(--el-text-color-regular); }
-.workspace-task-group h4 { margin: 12px 0 0; font-size: 14px; font-weight: 600; }
-.workspace-calculation-actions { padding-bottom: 12px; margin-bottom: 16px; border-bottom: 1px solid var(--el-border-color-lighter); }.workspace-calculation-actions summary { cursor: pointer; font-size: 13px; line-height: 22px; }.workspace-calculation-links { display: flex; flex-wrap: wrap; gap: 10px 20px; padding-top: 12px; }.workspace-calculation-links > div { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }.workspace-calculation-actions :deep(.el-button) { margin-left: 0; }
-.workspace-stage-actions { display: grid; justify-items: end; gap: 7px; flex-shrink: 0; }.workspace-stage-actions small { max-width: 220px; font-size: 12px; color: var(--el-text-color-regular); overflow-wrap: anywhere; }
 h2 { font-size: 16px; margin: 0; line-height: 24px; }h3 { font-size: 14px; margin: 0; line-height: 22px; }
-.workspace-section-heading p { margin: 6px 0 0; font-size: 13px; line-height: 22px; color: var(--el-text-color-regular); max-width: 76ch; }
 .workspace-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px 18px; font-size: 13px; line-height: 22px; border-bottom: 1px solid var(--el-border-color-lighter); }.workspace-feedback.is-error { color: var(--el-color-danger-dark-2); background: var(--el-color-danger-light-9); }
-.workspace-task-section { margin-top: 18px; }.workspace-task-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }.workspace-task-heading > span { font-size: 12px; color: var(--el-text-color-regular); }
-.workspace-task { display: grid; grid-template-columns: minmax(195px,1.3fr) minmax(240px,2fr) minmax(150px,1fr) auto; align-items: start; gap: 14px; padding: 14px 0; border-bottom: 1px solid var(--el-border-color-lighter); }
-.workspace-task-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; }.workspace-task-title > span { flex-basis: 100%; color: var(--el-text-color-regular); }
-.workspace-task p { margin: 0; font-size: 13px; line-height: 21px; }.workspace-task-meta { display: grid; gap: 5px; font-size: 12px; line-height: 20px; color: var(--el-text-color-regular); }
-.workspace-task :deep(.el-button) { height: auto; min-height: 24px; justify-self: start; }.workspace-empty { margin: 0; padding: 18px 0; font-size: 13px; line-height: 23px; color: var(--el-text-color-regular); }
+.workspace-task-section { margin-top: 18px; }
 .workspace-roster { margin-top: 22px; border-top: 1px solid var(--el-border-color-lighter); padding-top: 16px; }.workspace-roster-companies { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }.workspace-roster-companies :deep(.el-button + .el-button) { margin-left: 0; }
 .payroll-workspace p, .payroll-workspace strong, .payroll-workspace span { min-width: 0; overflow-wrap: anywhere; }.payroll-workspace :deep(.el-button > span) { white-space: normal; overflow-wrap: anywhere; }
-@media (max-width: 1100px) { .workspace-task { grid-template-columns: minmax(170px,1fr) minmax(220px,2fr) auto; }.workspace-task-meta { grid-column: 2; }.workspace-task > :deep(.el-button) { grid-column: 3; grid-row: 1; } }
 @media (max-width: 768px) {
   .workspace-header { padding: 14px 14px 0; }.workspace-content { padding: 14px; }.workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
   .workspace-process { grid-template-columns: repeat(3,minmax(0,1fr)); }.workspace-process button { min-height: 64px; padding: 10px 4px; }.process-copy strong { font-size: 13px; }
-  .workspace-section-heading { flex-wrap: wrap; gap: 12px; }.workspace-stage-actions { justify-items: start; }.workspace-stage-actions :deep(.el-button) { min-height: 44px; }
-  .workspace-task { display: flex; flex-direction: column; gap: 8px; padding: 14px 0; }.workspace-task-title > span { flex-basis: auto; }.workspace-task-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; }.workspace-task :deep(.el-button) { min-height: 44px; }
-  .workspace-roster-companies :deep(.el-button) { min-height: 44px; max-width: 100%; }.workspace-task-heading { align-items: flex-start; flex-wrap: wrap; }
-  .workspace-calculation-links > div { width: 100%; justify-content: space-between; }.workspace-calculation-actions :deep(.el-button) { min-height: 44px; }
+  .workspace-roster-companies :deep(.el-button) { min-height: 44px; max-width: 100%; }
 }
 </style>

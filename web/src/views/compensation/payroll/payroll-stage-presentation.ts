@@ -6,7 +6,7 @@ export type StageTaskItem = PayrollMonthlyStep & { id: string; subjectId: string
 type StageCompanyStatus = PayrollMonthlyStatus | 'loading' | 'restricted' | 'no_task';
 export interface StageCompanyRow {
   id: string; companyName: string; status: StageCompanyStatus; statusLabel: string; detail: string;
-  handler: string; roleHelp: string; actionLabel: string; item: StageTaskItem | null;
+  handler: string; roleHelp: string; actionLabel: string; canAct: boolean; item: StageTaskItem | null;
 }
 const statusLabels: Record<PayrollMonthlyStatus, string> = { complete: '已完成', pending: '待办理', blocked: '待核对', waiting: '等待办理', unavailable: '待核实' };
 const definitions = {
@@ -35,18 +35,26 @@ function validLink(to: PayrollMonthlyLink | null, company: WorkspaceCompany, key
 function completionLabel(key: string) {
   return key === 'calculation' ? '已有核算版本' : key === 'reconciliation' ? '已签收' : key === 'approval' ? '已批准' : '本批已办结';
 }
+function canHandle(company: WorkspaceCompany, step: PayrollMonthlyStep, to: PayrollMonthlyLink | null): boolean {
+  if (!to || !['pending', 'blocked'].includes(step.status)) return false;
+  const has = (capability: string) => company.subject.capabilities.includes(capability as typeof company.subject.capabilities[number]);
+  if (step.key === 'calculation') return has('payroll_edit');
+  if (step.key === 'results') return has('payroll_edit') || has('payroll_export') || has('payroll_settle');
+  if (step.detail.includes('待我办理')) return has('payroll_review') || has('payroll_approve');
+  return has('payroll_edit') && (to.path === '/payroll/batches' || to.path.startsWith('/payroll/batches/'));
+}
 function roleHelp(company: WorkspaceCompany, step: PayrollMonthlyStep, to: PayrollMonthlyLink | null): string {
-  if (step.status === 'complete') return step.key === 'calculation' ? '已有核算版本；原记录仍会重验来源，可回看计算依据。' : '本步已有完成记录，可回看原办理依据。';
-  if (step.status === 'waiting') return step.handler ? `等待${step.handler}办理；当前可查看进度。` : '等待当前指定人员办理；办理资格以原记录为准。';
-  if (step.status === 'unavailable') return '当前状态尚未核实，请先核对原记录。';
+  if (step.status === 'complete') return '';
+  if (step.status === 'waiting') return '等待指定人员继续办理。';
+  if (step.status === 'unavailable') return to ? '请先核对原记录中的当前状态。' : '请联系已授权经办人核实当前状态。';
   if (!to) return '当前没有可用办理入口，请联系已授权经办人或当前办理人。';
   if (step.status === 'pending' && step.detail.includes('待我办理')) return company.subject.capabilities.some(capability => ['payroll_review', 'payroll_approve'].includes(capability))
     ? '当前节点待你办理，请打开原记录核对后操作。' : '当前审批授权需核对，请由指定且有权的办理人在原记录操作。';
   if (step.key === 'calculation' && !company.subject.capabilities.includes('payroll_edit')) return '核算由已授权经办人办理；当前可查看计算记录。';
-  return step.status === 'blocked' ? '先按来源提示核对问题；原记录会校验当前可办理的动作。' : '按当前经办分工进入原记录，查看本步可办理的动作。';
+  return '';
 }
 export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskStage): StageCompanyRow {
-  const base: StageCompanyRow = { id: company.subject.id, companyName: company.subject.name, status: 'unavailable', statusLabel: '待核实', detail: '', handler: '', roleHelp: '', actionLabel: '', item: null };
+  const base: StageCompanyRow = { id: company.subject.id, companyName: company.subject.name, status: 'unavailable', statusLabel: '待核实', detail: '', handler: '', roleHelp: '', actionLabel: '', canAct: false, item: null };
   if (company.state === 'loading') return { ...base, status: 'loading', statusLabel: '正在读取', detail: '正在读取本公司当前阶段状态。' };
   if (company.state === 'error') return { ...base, detail: company.error || '本公司状态读取失败，请刷新后核实。' };
   if (!validSummary(company)) return { ...base, detail: '本公司当前阶段状态尚未核实，请刷新后核对。' };
@@ -58,17 +66,27 @@ export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskS
   }
   if (steps.length !== 1 || !Object.prototype.hasOwnProperty.call(statusLabels, steps[0]!.status)) return { ...base, detail: '本步来源状态不明确，请刷新并核对原记录。' };
   const step = steps[0]!, to = validLink(step.to, company, key) ? step.to : null;
+  const canAct = canHandle(company, step, to), needsHandler = ['pending', 'blocked'].includes(step.status) && !canAct;
   const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
   const countText = step.status !== 'complete' && Number.isInteger(step.count) && step.count! > 0 ? `待处理 ${step.count}${key === 'approval' ? '份' : '项'}` : '';
   const item: StageTaskItem = { ...step, to, id: `${company.subject.id}:${key}`, subjectId: company.subject.id, companyName: company.subject.name, handler, countText };
-  return { ...base, status: step.status, statusLabel: step.status === 'complete' ? completionLabel(key) : statusLabels[step.status], detail: step.detail,
-    handler, roleHelp: roleHelp(company, step, to), actionLabel: to?.label || '', item };
+  const actionLabel = !to ? '' : needsHandler ? key === 'calculation' ? '查看计算记录' : key === 'results' ? '查看工资结果' : key === 'approval' ? '查看工资流程' : '查看对账记录' : to.label;
+  return { ...base, status: step.status, statusLabel: step.status === 'complete' ? completionLabel(key) : needsHandler ? '需有权人员处理' : statusLabels[step.status], detail: step.detail,
+    handler, roleHelp: roleHelp(company, step, to) || (needsHandler && to ? '当前可查看原记录，后续操作由有权人员办理。' : ''), actionLabel, canAct, item };
 }
-export function payrollStagePresentation(companies: WorkspaceCompany[], stage: PayrollTaskStage, includeComplete = false) {
-  const allRows = companies.map(company => stageCompanyState(company, stage)), rows = allRows.filter(row => includeComplete || row.status !== 'complete');
-  const completeCount = allRows.filter(row => row.status === 'complete').length;
-  const waiting = allRows.filter(row => row.status === 'waiting').length, todo = allRows.filter(row => row.status === 'pending' || row.status === 'blocked').length;
-  const unknown = allRows.filter(row => ['unavailable', 'loading', 'restricted'].includes(row.status)).length, noTask = allRows.filter(row => row.status === 'no_task').length;
+export function payrollStagePresentation(companies: WorkspaceCompany[], stage: PayrollTaskStage) {
+  const rows = companies.map(company => stageCompanyState(company, stage));
+  const completeCount = rows.filter(row => row.status === 'complete').length;
+  const pendingCount = rows.filter(row => row.canAct).length;
+  const needsHandlerCount = rows.filter(row => ['pending', 'blocked'].includes(row.status) && !row.canAct).length;
+  const other = [
+    ['waiting', '等待办理'], ['loading', '读取中'], ['unavailable', '待核实'], ['restricted', '按授权查看'], ['no_task', '无独立事项'],
+  ].flatMap(([status, label]) => {
+    const count = rows.filter(row => row.status === status).length;
+    return count ? [`${label} ${count}家`] : [];
+  });
+  if (needsHandlerCount) other.push(`需有权人员处理 ${needsHandlerCount}家`);
+  const hasKnownTasks = rows.some(row => ['complete', 'pending', 'blocked', 'waiting'].includes(row.status));
   const historical = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose === 'reconciliation');
   const formal = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose !== 'reconciliation');
   const definition = definitions[stage];
@@ -81,9 +99,8 @@ export function payrollStagePresentation(companies: WorkspaceCompany[], stage: P
     : historical && stage === 'approve' ? '历史对账在“核对结果”完成独立首月签收，不以工资审批空列表代替签收。'
       : formal && stage === 'check' ? '本批待核问题已处理，计算来源和差异依据已核对；不能只凭空列表认定核对完成。'
         : formal && stage === 'finish' ? '以原工资结果的实际办理记录为准；批准、下载和工资条发布分别记录，实际付款须据实登记。' : definition.completionSignal;
-  const overview = allRows.length ? [todo && `${todo}家待办理`, waiting && `${waiting}家等待`, completeCount && `${completeCount}家${stage === 'calculate' ? '已有核算版本' : '已有完成记录'}`, unknown && `${unknown}家待核实或按授权查看`, noTask && `${noTask}家暂无本步独立事项`].filter(Boolean).join(' · ') : '暂无公司范围';
-  return { ...definition, whatToDo, completionSignal, rows, completeCount, overview,
-    emptyText: !companies.length ? '请选择发薪公司后查看本步事项。' : completeCount === allRows.length ? '所选公司本步已有完成记录，可勾选“显示已完成的事项”回看。' : '当前没有可展示的本步事项，请核对公司范围和授权。' };
+  return { ...definition, whatToDo, completionSignal, rows, pendingCount, completeCount, other, hasKnownTasks,
+    emptyText: '请选择发薪公司后查看本步事项。' };
 }
 function sameLink(left: PayrollMonthlyLink, right: PayrollMonthlyLink): boolean {
   const query = (value: Record<string, string>) => Object.entries(value).sort(([a], [b]) => a.localeCompare(b));
