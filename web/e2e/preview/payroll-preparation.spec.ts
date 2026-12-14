@@ -44,13 +44,13 @@ test('公司支持全选、任选两家和清空，空选不扩大范围', async
   await page.getByRole('option', { name: companies[0]!.name, exact: true }).click();
   await page.getByRole('option', { name: companies[1]!.name, exact: true }).click();
   await page.keyboard.press('Escape'); await settled(page);
-  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+  await expect(page.locator('.workspace-context')).toContainText('2 家公司');
   await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(4);
   const selected = new URL(page.url()).searchParams.get('subjectIds')!.split(',');
   expect(new Set(selected)).toEqual(new Set(companies.slice(0, 2).map(c => c.id)));
   await page.screenshot({ path: info.outputPath('two-company-selection.png'), fullPage: false, animations: 'disabled' });
   await page.reload(); await settled(page);
-  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+  await expect(page.locator('.workspace-context')).toContainText('2 家公司');
   await select.locator('.el-select__wrapper').click(); await all.click();
   await page.keyboard.press('Escape'); await settled(page);
   await expect(page.locator('[data-testid="workspace-payroll-row"]:visible')).toHaveCount(8);
@@ -80,7 +80,7 @@ test('准备资料与名单在新标签办理，原页保留两家公司和名�
   await target.close(); await settled(page);
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids.split(',')));
   expect(new URL(page.url()).searchParams.get('stage')).toBe('prepare');
-  await expect(page.locator('.workspace-context')).toContainText('2家发薪公司');
+  await expect(page.locator('.workspace-context')).toContainText('2 家公司');
   const details = page.locator('.workspace-roster');
   await details.locator('summary').filter({ hasText: '查看本月发薪名单' }).click();
   await details.getByRole('button', { name: `${companies[0]!.name} · 查看名单`, exact: true }).click();

@@ -65,7 +65,7 @@ test('no assigned approval is never presented as all companies approved, and his
   const rows = [company('a', []), company('b', [], 'reconciliation')];
   const p = present(rows, 'approve');
   assert.equal(p.completeCount, 0); assert.equal(p.rows.length, 2); assert.ok(p.rows.every(row => row.item === null));
-  assert.match(p.rows[0].detail, /暂无|未提供/); assert.match(p.rows[1].detail, /历史.*不.*工资审批|历史.*无需.*工资审批/);
+  assert.equal(p.rows[0].statusLabel, '暂无事项'); assert.match(p.rows[1].detail, /历史.*不.*工资审批|历史.*无需.*工资审批/);
   assert.equal(p.pendingCount, 0); assert.equal(p.completeCount, 0);
   assert.equal(present([company('a', [])], 'check').completeCount, 0);
 });
@@ -109,15 +109,16 @@ test('completed calculation is only an existing version and completed rows stay 
   assert.equal(p.rows[0].statusLabel, '已核算'); assert.doesNotMatch(p.rows[0].statusLabel, /已发放|已结清/);
 });
 
-test('pending and completed companies are visible together with separate counts for waiting, unknown and read-only states', () => {
+test('company rows retain restricted or inapplicable states without redundant aggregate labels', () => {
   const ownerLink = link('/payroll/batches/fictional-batch', '查看工资流程');
   const rows = [company('done', [step('approval', 'complete')]), company('todo', [step('approval', 'pending', { to: ownerLink })]), company('blocked', [step('approval', 'blocked', { to: ownerLink })]),
     company('waiting', [step('approval', 'waiting')]), company('unknown', [step('approval', 'unavailable')]), company('restricted', []),
     company('history', [], 'reconciliation'), { ...company('loading', []), state: 'loading' }];
   const p = present(rows, 'approve');
   assert.equal(p.rows.length, 8); assert.equal(p.pendingCount, 2); assert.equal(p.completeCount, 1);
-  assert.ok(p.other.includes('等待中 1家')); assert.ok(p.other.includes('待核实 1家'));
-  assert.ok(p.other.includes('按授权查看 1家')); assert.ok(p.other.includes('无独立事项 1家')); assert.ok(p.other.includes('读取中 1家'));
+  assert.deepEqual(p.other, ['等待中 1家', '读取中 1家', '待核实 1家']);
+  assert.equal(p.rows.find(row => row.id === 'restricted').status, 'restricted');
+  assert.equal(p.rows.find(row => row.id === 'history').status, 'no_task');
 });
 
 test('read-only or missing actions are separated from my pending count while their real viewing link remains available', () => {

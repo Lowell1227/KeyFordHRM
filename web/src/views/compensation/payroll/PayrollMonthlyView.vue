@@ -82,7 +82,7 @@ function detailContext(value: { subjectId: string; month: string }) {
             <div class="workspace-field"><span>发薪公司</span><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || detailOpen" /></div>
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="detailOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
           </div>
-          <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : visibleSubjects.length + '家发薪公司 · 同月统一核对' }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
+          <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
           <nav class="workspace-process" aria-label="工资办理步骤">
             <button
               v-for="(item, index) in stages"

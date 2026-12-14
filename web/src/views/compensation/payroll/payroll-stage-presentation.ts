@@ -14,10 +14,10 @@ const compactActionLabels: Record<string, string> = {
   办理工资结果: '办理结果', 核对历史实付: '核对实付', 办理首月签收: '首月签收',
 };
 const definitions = {
-  calculate: { heading: '各公司工资计算', whatToDo: '按公司打开原工资计算记录，计算或重算本月工资；人员和金额在本步工资总表统一核对。', completionSignal: '各公司有完整的税后核算版本，待核问题已处理；原记录办理时仍会重验来源。' },
-  check: { heading: '各公司对账与核对', whatToDo: '核对待核人员和计算来源；历史对账还须补齐实付、实际扣缴及差异依据，再提交独立首月签收。', completionSignal: '待核问题已处理；历史对账以当前有效的首月签收记录为准，无待办不代表全部已核对。' },
-  approve: { heading: '各公司工资审批', whatToDo: '查看各公司的提交和审批事项；只有当前分配给你的节点，才在原工资流程办理审批。', completionSignal: '各公司当前工资版本明确显示已批准；暂无待我审批不等于工资已批准。' },
-  finish: { heading: '各公司结果办理', whatToDo: '按公司打开原工资结果详情，按授权下载工资表、发布工资条或登记实际付款；历史对账仅查看签收与归档记录。', completionSignal: '以原结果的实际办理记录和历史签收状态为准；批准、下载和工资条发布分别记录，实际付款须据实登记。' },
+  calculate: { heading: '公司工资计算', whatToDo: '按公司打开原工资计算记录，计算或重算本月工资；人员和金额在本步工资总表统一核对。', completionSignal: '各公司有完整的税后核算版本，待核问题已处理；原记录办理时仍会重验来源。' },
+  check: { heading: '公司对账与核对', whatToDo: '核对待核人员和计算来源；历史对账还须补齐实付、实际扣缴及差异依据，再提交独立首月签收。', completionSignal: '待核问题已处理；历史对账以当前有效的首月签收记录为准，无待办不代表全部已核对。' },
+  approve: { heading: '公司工资审批', whatToDo: '查看各公司的提交和审批事项；只有当前分配给你的节点，才在原工资流程办理审批。', completionSignal: '各公司当前工资版本明确显示已批准；暂无待我审批不等于工资已批准。' },
+  finish: { heading: '公司结果办理', whatToDo: '按公司打开原工资结果详情，按授权下载工资表、发布工资条或登记实际付款；历史对账仅查看签收与归档记录。', completionSignal: '以原结果的实际办理记录和历史签收状态为准；批准、下载和工资条发布分别记录，实际付款须据实登记。' },
 };
 function validSummary(company: WorkspaceCompany): boolean {
   const summary = company.summary;
@@ -66,7 +66,7 @@ export function stageCompanyState(company: WorkspaceCompany, stage: PayrollTaskS
   if (!steps.length) {
     if (stage === 'approve' && company.summary!.purpose === 'reconciliation') return { ...base, status: 'no_task', statusLabel: '历史对账', detail: '历史对账批次不进入工资审批；请在“核对结果”办理历史实付与首月签收。' };
     if (stage === 'check' && company.summary!.purpose !== 'reconciliation') return { ...base, status: 'no_task', statusLabel: '查看核对', detail: '在下方查看待核人员和计算依据。' };
-    return { ...base, status: 'restricted', statusLabel: '暂无事项', detail: '当前没有可供你查看的本步事项。需要确认公司整体进度时，请联系已授权经办人；暂无事项不代表已经完成。' };
+    return { ...base, status: 'restricted', statusLabel: '暂无事项', detail: '如需确认进度，请联系经办人。' };
   }
   if (steps.length !== 1 || !Object.prototype.hasOwnProperty.call(statusLabels, steps[0]!.status)) return { ...base, detail: '本步来源状态不明确，请刷新并核对原记录。' };
   const step = steps[0]!, to = validLink(step.to, company, key) ? step.to : null;
@@ -84,7 +84,7 @@ export function payrollStagePresentation(companies: WorkspaceCompany[], stage: P
   const pendingCount = rows.filter(row => row.canAct).length;
   const needsHandlerCount = rows.filter(row => ['pending', 'blocked'].includes(row.status) && !row.canAct).length;
   const other = [
-    ['waiting', '等待中'], ['loading', '读取中'], ['unavailable', '待核实'], ['restricted', '按授权查看'], ['no_task', '无独立事项'],
+    ['waiting', '等待中'], ['loading', '读取中'], ['unavailable', '待核实'],
   ].flatMap(([status, label]) => {
     const count = rows.filter(row => row.status === status).length;
     return count ? [`${label} ${count}家`] : [];

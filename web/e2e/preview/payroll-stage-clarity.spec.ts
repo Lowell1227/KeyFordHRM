@@ -58,6 +58,13 @@ async function expectTaskSection(section: Locator, mobile: boolean) {
   }
 }
 
+async function expectStageHeading(section: Locator, title: string) {
+  const heading = section.locator('.payroll-task-heading');
+  await expect(heading.getByRole('heading', { level: 3 })).toHaveText(title);
+  await expect(section.locator('.stage-company-count')).toHaveText('2 家公司');
+  await expect(heading).not.toContainText(/按授权查看\s*\d+\s*家/);
+}
+
 test('准备页没有提前跳步按钮，清单明确本月需要本人办理的事项', async ({ page }, info) => {
   await login(page); await page.goto('/payroll/monthly?month=2026-11&stage=prepare'); await settled(page);
   await expect(page.locator('.workspace-section-heading').getByRole('button')).toHaveCount(0);
@@ -197,6 +204,7 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
   const section = page.getByTestId('payroll-stage-tasks').locator('.payroll-task-section');
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
+  await expectStageHeading(section, '公司工资计算');
   await expectTaskSection(section, info.project.name === 'mobile');
   const tabsBefore = page.context().pages().length;
   const readyNext = page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true });
@@ -205,16 +213,19 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   expect(new URL(page.url()).searchParams.get('stage')).toBe('check');
   expect(new Set(new URL(page.url()).searchParams.get('subjectIds')!.split(','))).toEqual(new Set(ids));
   await expect(page.getByTestId('payroll-workspace-results')).toBeVisible();
+  await expectStageHeading(section, '公司对账与核对');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('workspace-next-step')).toBeVisible();
   await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：工资审批', exact: true })).toBeDisabled();
   await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText('当前没有可查看的工资审批记录。');
   await stage(page, '工资审批');
+  await expectStageHeading(section, '公司工资审批');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('approval-tasks.png'), fullPage: true, animations: 'disabled' });
   await stage(page, '归档与发放');
   await expect(page.getByTestId('workspace-next-step')).toHaveCount(0);
+  await expectStageHeading(section, '公司结果办理');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '办理结果', exact: true })).toHaveCount(2);

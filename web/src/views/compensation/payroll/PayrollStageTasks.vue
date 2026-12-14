@@ -22,7 +22,11 @@ function tone(status: string, canAct: boolean) { return status === 'complete' ? 
 <template>
   <div class="stage-tasks" data-testid="payroll-stage-tasks" :data-stage="stage" :aria-busy="suspended">
     <PayrollTaskSection :title="presentation.heading" :has-rows="presentation.rows.length > 0" guide-label="办理说明" :guide-disabled="suspended" @guide="openGuide">
-      <template #summary><PayrollTaskCounts v-if="presentation.hasKnownTasks" :pending="presentation.pendingCount" :complete="presentation.completeCount" :other="presentation.other" /><span v-else class="stage-other-status">{{ presentation.other.join(' · ') }}</span></template>
+      <template #summary>
+        <span v-if="presentation.rows.length" class="stage-company-count">{{ presentation.rows.length }} 家公司</span>
+        <PayrollTaskCounts v-if="presentation.hasKnownTasks" :pending="presentation.pendingCount" :complete="presentation.completeCount" :other="presentation.other" />
+        <span v-else-if="presentation.other.length" class="stage-other-status">{{ presentation.other.join(' · ') }}</span>
+      </template>
       <div v-for="row in presentation.rows" :key="row.id" class="stage-company payroll-task-row" :data-company-id="row.id">
         <strong class="stage-company-name">{{ row.companyName }}</strong><div class="stage-company-status"><el-tag size="small" :type="tone(row.status, row.canAct)">{{ row.statusLabel }}</el-tag></div>
         <div class="stage-company-detail"><p>{{ row.detail }}</p><p v-if="row.roleHelp" class="stage-role-help">{{ row.roleHelp }}</p><span v-if="row.handler">{{ row.status === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span><span v-if="row.item?.countText" class="stage-count">{{ row.item.countText }}</span></div>
@@ -37,7 +41,8 @@ function tone(status: string, canAct: boolean) { return status === 'complete' ? 
 <style scoped>
 .stage-tasks { min-width: 0; }
 .stage-company-detail p { margin: 0; }
-.stage-other-status, .stage-empty, .stage-no-action { font-size: 12px; line-height: 1.7; color: var(--el-text-color-secondary); }
+.stage-company-count, .stage-other-status, .stage-empty, .stage-no-action { font-size: 12px; line-height: 1.7; color: var(--el-text-color-secondary); }
+.stage-company-count { white-space: nowrap; }
 .stage-company-name { min-width: 0; font-size: 13px; line-height: 1.7; }
 .stage-company-detail { min-width: 0; font-size: 13px; line-height: 1.7; }
 .stage-role-help, .stage-company-detail > span { color: var(--el-text-color-secondary); font-size: 12px; }
