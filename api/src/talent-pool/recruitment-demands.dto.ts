@@ -58,7 +58,7 @@ export class UpdateLocalRecruitmentDemandDto extends PartialType(LocalRecruitmen
 
 export class LocalRecruitmentDemandActionDto {
   @IsInt() @Min(1) @Max(2147483646) expectedRevision!: number;
-  @IsIn(['submit', 'submit_approve', 'approve', 'return', 'withdraw']) action!: 'submit' | 'submit_approve' | 'approve' | 'return' | 'withdraw';
+  @IsIn(['submit', 'submit_approve', 'approve', 'return', 'withdraw', 'restore']) action!: 'submit' | 'submit_approve' | 'approve' | 'return' | 'withdraw' | 'restore';
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MaxLength(1000) reason?: string;
 }

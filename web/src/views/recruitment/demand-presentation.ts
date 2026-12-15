@@ -4,7 +4,7 @@ export const DEMAND_SOURCE_LABELS: Record<RecruitmentDemandSourceState, string> 
   draft: '草稿', pending: '审批中', approved: '已批准', rejected: '已拒绝 / 退回', withdrawn: '已撤销', unknown: '状态待核实',
 };
 export const LOCAL_DEMAND_ACTION_LABELS: Record<RecruitmentDemandLocalAction, string> = {
-  submit: '提交审核', submit_approve: '提交并通过', approve: '审核通过', return: '退回修改', withdraw: '撤销需求',
+  submit: '提交审核', submit_approve: '提交并通过', approve: '审核通过', return: '退回修改', withdraw: '撤销需求', restore: '恢复需求',
 };
 export const DEMAND_TRACKING_LABELS: Record<RecruitmentDemandTrackingState, string> = {
   recruiting: '招聘中', filled: '已招满', paused: '暂停招聘', cancelled: '取消招聘',
@@ -89,7 +89,8 @@ export function demandNextStep(value: RecruitmentDemandView): string {
 export function demandEventLabel(action: string): string {
   return ({ map: '核对部门、岗位和人数', sync: '同步原单', sync_failed: '同步未完成', superseded: '被更正单替代',
     local_create: '新建需求草稿', local_edit: '更新需求', local_update: '更新需求', local_submit: '提交需求审核', local_submit_approve: '提交并通过需求', local_approve: '需求审核通过',
-    local_return: '退回需求修改', local_withdraw: '撤销需求', logical_delete: '删除招聘需求', tracking_change: '登记招聘进度', rename: '修改招聘名称' } as Record<string, string>)[action] || '需求更新';
+    local_return: '退回需求修改', local_withdraw: '撤销需求', local_restore: '恢复需求', logical_delete: '删除招聘需求',
+    tracking_change: '登记招聘进度', rename: '修改招聘名称' } as Record<string, string>)[action] || '需求更新';
 }
 
 export function safeDemandSourceLink(value: string | null | undefined): string {

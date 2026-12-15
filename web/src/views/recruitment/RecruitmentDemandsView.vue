@@ -90,6 +90,9 @@ const formSubmitLabel = computed(() => {
 });
 const localAction = ref<RecruitmentDemandLocalAction | null>(null), localActionReason = ref(''), localActionError = ref(''), localActionBlocked = ref(false);
 const localActionRevision = ref(0), localActionDemandId = ref('');
+const localActionReasonLabels: Partial<Record<RecruitmentDemandLocalAction, string>> = { return: '退回原因', withdraw: '撤销原因', restore: '恢复原因' };
+const localActionReasonLabel = computed(() => (localAction.value && localActionReasonLabels[localAction.value]) || '办理意见');
+const localActionNeedsReason = computed(() => localActionReasonLabel.value !== '办理意见');
 const deleting = ref<RecruitmentDemandView | null>(null), deleteReason = ref(''), deleteReasonError = ref(''), deleteError = ref(''), deleteBlocked = ref(false);
 let deletionSession = 0;
 function canDeleteDemand(row: RecruitmentDemandView) { return canEdit.value && !row.deletedAt && !!row.allowedActions?.includes('delete'); }
@@ -422,6 +425,18 @@ async function beginLocalAction(action: RecruitmentDemandLocalAction) {
   ++localSession; localAction.value = action; localActionReason.value = ''; localActionError.value = ''; localActionBlocked.value = false;
   localActionRevision.value = current.value!.revision; localActionDemandId.value = current.value!.id;
 }
+async function reviewLocalAction() {
+  const action = localAction.value, token = localSession;
+  const latest = await reloadDetail();
+  if (action !== 'restore' || token !== localSession || latest?.id !== localActionDemandId.value) return;
+  if (latest.allowedActions?.includes('restore')) {
+    localActionRevision.value = latest.revision;
+    localActionBlocked.value = false;
+    localActionError.value = '';
+  } else {
+    localActionError.value = '已刷新详情，当前需求无法再次恢复。';
+  }
+}
 async function submitLocalAction() {
   const action = localAction.value;
   if (!action || saving.value || localActionBlocked.value || !canLocalAction(action)) return;
@@ -429,7 +444,7 @@ async function submitLocalAction() {
     localActionBlocked.value = true; localActionError.value = '需求已更新，意见已保留。请核对最新详情后重新发起操作。'; return;
   }
   const reason = localActionReason.value.trim();
-  localActionError.value = ['return', 'withdraw'].includes(action) && !reason ? '请填写原因' : reason.length > 1000 ? '原因最多1000字' : '';
+  localActionError.value = localActionNeedsReason.value && !reason ? `请填写${localActionReasonLabel.value}` : reason.length > 1000 ? '原因最多1000字' : '';
   if (localActionError.value) return;
   const token = localSession;
   saving.value = true; resultMessage.value = '';
@@ -437,7 +452,8 @@ async function submitLocalAction() {
     const result = await recruitmentDemandsApi.localAction(localActionDemandId.value, { expectedRevision: localActionRevision.value, action, ...(reason ? { reason } : {}) });
     if (token !== localSession) return;
     localAction.value = null;
-    await applyLocalResult(result, ({ submit: '需求已提交审核。', submit_approve: '需求已提交并通过，可供录用选用。', approve: '需求已审核通过，可供提交录用时选用。', return: '需求已退回修改。', withdraw: '需求已撤销，历史录用依据和已占名额保留。' })[action], token);
+    await applyLocalResult(result, ({ submit: '需求已提交审核。', submit_approve: '需求已提交并通过，可供录用选用。', approve: '需求已审核通过，可供提交录用时选用。', return: '需求已退回修改。', withdraw: '需求已撤销，历史录用依据和已占名额保留。',
+      restore: result.sourceState === 'draft' ? '需求已恢复为草稿，请核对后提交审核。' : '需求已恢复，原审批和办理记录可在详情中查看。' })[action], token);
   } catch (cause) {
     if (token !== localSession) return;
     const status = (cause as { response?: { status?: number } }).response?.status;
@@ -658,7 +674,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
           <el-button v-if="current && canDeleteDemand(current)" type="danger" plain :disabled="saving || detailLoading" @click="beginDelete(current)">删除</el-button>
           <el-button v-if="canEdit && current?.usable && !current.deletedAt && !mappingOpen" type="primary" :disabled="saving || detailLoading" @click="receiveResume(current)">添加简历</el-button>
           <el-button v-if="canEdit && canLocalAction('edit')" :disabled="saving || detailLoading" @click="beginLocalEdit">修改需求</el-button>
-          <template v-for="action in (['submit', 'submit_approve', 'approve', 'return', 'withdraw'] as const)" :key="action"><el-button v-if="canLocalAction(action)" :type="['approve', 'submit', 'submit_approve'].includes(action) ? 'primary' : 'default'" :disabled="saving || detailLoading" @click="beginLocalAction(action)">{{ LOCAL_DEMAND_ACTION_LABELS[action] }}</el-button></template>
+          <template v-for="action in (['submit', 'submit_approve', 'approve', 'return', 'withdraw', 'restore'] as const)" :key="action"><el-button v-if="canLocalAction(action)" :type="['approve', 'submit', 'submit_approve', 'restore'].includes(action) ? 'primary' : 'default'" :disabled="saving || detailLoading" @click="beginLocalAction(action)">{{ LOCAL_DEMAND_ACTION_LABELS[action] }}</el-button></template>
           <el-button v-if="canEdit && current && !current.deletedAt && !isLocalDemand(current) && !mappingOpen" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button><el-button v-if="canEdit && mappingOpen && !current?.deletedAt" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
         </template>
       </BusinessDetailDrawer>
@@ -701,8 +717,9 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
       <el-dialog :model-value="localAction !== null" :title="localAction ? LOCAL_DEMAND_ACTION_LABELS[localAction] : ''" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
         <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ demandName(current) }} · 申请 {{ current.requestedHeadcount }} 人</p>
         <el-alert v-if="localAction === 'withdraw'" title="撤销后不再供新录用选用；历史录用依据及已占名额保留。" type="warning" :closable="false" />
-        <el-alert v-if="localActionError" :title="localActionError" type="error" :closable="false"><el-button v-if="localActionBlocked" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留意见</el-button></el-alert>
-        <el-form label-position="top" :disabled="saving || localActionBlocked" @submit.prevent="submitLocalAction"><el-form-item :label="localAction === 'return' ? '退回原因' : localAction === 'withdraw' ? '撤销原因' : '办理意见'" :required="localAction === 'return' || localAction === 'withdraw'" :error="localActionError"><el-input v-model="localActionReason" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>
+        <el-alert v-if="localAction === 'restore'" :title="current?.approvedAt ? '恢复后沿用原审批、招聘进度和已占名额。' : '恢复为草稿，核对后重新提交审核。'" type="info" :closable="false" />
+        <el-alert v-if="localActionError && (localAction !== 'restore' || localActionBlocked)" :title="localActionError" type="error" :closable="false"><el-button v-if="localActionBlocked" link type="primary" :disabled="saving || detailLoading" @click="reviewLocalAction">刷新详情，保留意见</el-button></el-alert>
+        <el-form label-position="top" :disabled="saving || localActionBlocked" @submit.prevent="submitLocalAction"><el-form-item :label="localActionReasonLabel" :required="localActionNeedsReason" :error="localActionBlocked ? '' : localActionError"><el-input v-model="localActionReason" :aria-label="localActionReasonLabel" type="textarea" :rows="3" maxlength="1000" show-word-limit @input="localActionError = ''" /></el-form-item></el-form>
         <template #footer><el-button :disabled="saving" @click="closeLocal()">取消</el-button><el-button type="primary" :loading="saving" :disabled="localActionBlocked || !localAction || !canLocalAction(localAction)" @click="submitLocalAction">{{ localAction ? LOCAL_DEMAND_ACTION_LABELS[localAction] : '' }}</el-button></template>
       </el-dialog>
       <el-dialog v-model="syncOpen" title="同步钉钉招聘需求" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="async (done: () => void) => { if (await leave.prepareToLeave()) done(); }">

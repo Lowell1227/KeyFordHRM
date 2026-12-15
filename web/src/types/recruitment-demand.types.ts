@@ -2,7 +2,7 @@ import type { TalentApplicationStage } from './talent.types';
 
 export type RecruitmentDemandSourceKind = 'dingtalk' | 'local';
 export type RecruitmentDemandSourceState = 'draft' | 'pending' | 'approved' | 'rejected' | 'withdrawn' | 'unknown';
-export type RecruitmentDemandLocalAction = 'submit' | 'submit_approve' | 'approve' | 'return' | 'withdraw';
+export type RecruitmentDemandLocalAction = 'submit' | 'submit_approve' | 'approve' | 'return' | 'withdraw' | 'restore';
 export type RecruitmentDemandTrackingState = 'recruiting' | 'filled' | 'paused' | 'cancelled';
 
 export interface RecruitmentDemandEvent {

@@ -105,6 +105,7 @@ export class RecruitmentDemandsService {
       && (row.submittedById !== actor.id || row.createdById === actor.id)) actions.push('approve', 'return');
     if (edit && ['pending', 'approved'].includes(row.sourceState)) actions.push('withdraw');
     if (edit && row.sourceState === 'approved' && !this.issues(row).length) actions.push('rename');
+    if (edit && row.sourceState === 'withdrawn') actions.push('restore');
     return actions;
   }
 
@@ -371,7 +372,9 @@ export class RecruitmentDemandsService {
       if (input.action === 'submit') await this.assertReviewAvailable(tx, row.createdById, actor.id);
       if (!this.localActions(row, actor).includes(input.action)) throw new BadRequestException('当前系统创建需求的状态不支持此操作');
       const reason = input.reason?.trim() || null;
-      if ((['return', 'withdraw'].includes(input.action) && !reason) || (reason && reason.length > 1000)) throw new BadRequestException('请填写明确的退回或撤回原因，最多1000字');
+      if ((['return', 'withdraw', 'restore'].includes(input.action) && !reason) || (reason && reason.length > 1000)) {
+        throw new BadRequestException('请填写办理原因，最多1000字');
+      }
       const data: Prisma.RecruitmentDemandUncheckedUpdateInput = { revision: row.revision + 1 };
       if (['submit', 'approve', 'submit_approve'].includes(input.action)) {
         const fields = this.localFields({}, row); await this.localCatalog(tx, fields);
@@ -384,8 +387,21 @@ export class RecruitmentDemandsService {
         ...(input.action === 'submit_approve' ? { submittedById: actor.id } : {}) });
       if (input.action === 'return') data.sourceState = 'rejected';
       if (input.action === 'withdraw') data.sourceState = 'withdrawn';
+      if (input.action === 'restore') {
+        const restored = { ...row, sourceState: row.approvedAt ? 'approved' : 'draft', revision: row.revision + 1 };
+        if (row.approvedAt) {
+          const fields = this.localFields({}, row);
+          await this.localCatalog(tx, fields);
+          if (this.localFingerprint(fields) !== row.sourceFingerprint || this.issues(restored).length) {
+            throw new ConflictException('原需求的审批依据需要核对，暂不能恢复');
+          }
+        }
+        // The database checks the restore event before accepting the status change.
+        await this.record(tx, restored, actor.id, 'local_restore', reason);
+        Object.assign(data, { sourceState: restored.sourceState });
+      }
       const updated = await tx.recruitmentDemand.update({ where: { id }, data, include: directoryInclude });
-      await this.record(tx, updated, actor.id, `local_${input.action}`, reason);
+      if (input.action !== 'restore') await this.record(tx, updated, actor.id, `local_${input.action}`, reason);
       return (await attachRecruitmentDemandSeats(tx, [this.view(updated, undefined, actor)]))[0];
     }, transactionOptions);
   }

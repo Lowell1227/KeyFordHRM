@@ -35,7 +35,7 @@ function eventDetails(event: RecruitmentDemandEvent, previous?: RecruitmentDeman
   if (event.reason && !details.some(text => text === '招聘原因：' + event.reason)) {
     const label = ({ local_create: '招聘原因', local_update: '修改说明', local_edit: '修改说明',
       local_submit: '提交说明', local_submit_approve: '审核意见', local_approve: '审核意见',
-      local_return: '退回意见', local_withdraw: '撤销原因', tracking_change: '办理说明',
+      local_return: '退回意见', local_withdraw: '撤销原因', local_restore: '恢复原因', tracking_change: '办理说明',
       logical_delete: '删除原因', rename: '修改原因' } as Record<string, string>)[event.action] || '办理说明';
     details.push(label + '：' + event.reason);
   }

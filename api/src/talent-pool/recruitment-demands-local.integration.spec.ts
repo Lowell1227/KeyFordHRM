@@ -90,6 +90,47 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
   const rename = (actor: AuthUser, id: string, body: object) => request(app.getHttpServer())
     .patch(`/recruitment-demands/${id}/name`).set('x-test-user', actor.id).send(body);
 
+  it('restores the same approved demand and its existing application evidence after withdrawal', async () => {
+    const demand = await approvedLocal(), fixture = await applicationFixture();
+    await fixture.recruitment.act(fixture.application.id, { expectedRevision: 0, action: 'submit_hiring', note: 'Synthetic hiring decision',
+      recruitmentDemandId: demand.id, expectedDemandRevision: demand.revision }, editor);
+    const application = await db.talentApplication.findUniqueOrThrow({ where: { id: fixture.application.id } });
+    const withdrawn = (await api(editor).act(demand.id, { expectedRevision: demand.revision, action: 'withdraw', reason: 'Synthetic withdrawal' }).expect(201)).body;
+    const old = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
+    const beforeHistory = await db.recruitmentDemandEvent.findMany({ where: { demandId: demand.id }, orderBy: { revision: 'asc' } });
+    const restore = { expectedRevision: withdrawn.revision, action: 'restore', reason: 'Synthetic recruitment continues' };
+    await api(reader).act(demand.id, restore).expect(403);
+    await api(editor).act(demand.id, { ...restore, reason: '  ' }).expect(400);
+    await api(editor).act(demand.id, { ...restore, expectedRevision: demand.revision }).expect(409);
+    await expect(db.$transaction(tx => tx.recruitmentDemand.update({ where: { id: demand.id },
+      data: { sourceState: 'approved', revision: old.revision + 1 } }))).rejects.toThrow('requires its action record');
+    expect(await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } })).toEqual(old);
+    const outcomes = await Promise.all([api(editor).act(demand.id, restore), api(secondEditor).act(demand.id, restore)]);
+    expect(outcomes.map(outcome => outcome.status).sort()).toEqual([201, 409]);
+    const stored = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
+    expect(stored).toEqual({ ...old, sourceState: 'approved', revision: old.revision + 1, updatedAt: stored.updatedAt });
+    expect(await db.talentApplication.findUniqueOrThrow({ where: { id: application.id } })).toEqual(application);
+    const events = await db.recruitmentDemandEvent.findMany({ where: { demandId: demand.id }, orderBy: { revision: 'asc' } });
+    expect(events.slice(0, -1)).toEqual(beforeHistory);
+    expect(events.at(-1)).toMatchObject({ action: 'local_restore', reason: restore.reason, revision: stored.revision });
+    const next = await applicationFixture();
+    expect((await api(editor).get(`/options?applicationId=${next.application.id}&keyword=${demand.id}`).expect(200)).body.items).toEqual([expect.objectContaining({ id: demand.id, usable: true })]);
+  });
+
+  it('resumes a previously self-approved demand with its original approval and reopens unapproved demands as drafts', async () => {
+    const draft = (await api(selfReviewer).create(payload()).expect(201)).body;
+    const approved = (await api(selfReviewer).act(draft.id, { expectedRevision: draft.revision, action: 'submit_approve' }).expect(201)).body;
+    const withdrawn = (await api(editor).act(draft.id, { expectedRevision: approved.revision, action: 'withdraw', reason: 'Synthetic withdrawal' }).expect(201)).body;
+    const restored = (await api(editor).act(draft.id, { expectedRevision: withdrawn.revision, action: 'restore', reason: 'Synthetic correction' }).expect(201)).body;
+    expect(restored).toMatchObject({ sourceState: 'approved', approvedAt: approved.approvedAt, approvalMode: 'self_created', approvedById: selfReviewer.id });
+    const other = (await api(editor).create(payload()).expect(201)).body;
+    const pending = (await api(editor).act(other.id, { expectedRevision: other.revision, action: 'submit' }).expect(201)).body;
+    const stopped = (await api(editor).act(other.id, { expectedRevision: pending.revision, action: 'withdraw', reason: 'Synthetic review pause' }).expect(201)).body;
+    const draftAgain = (await api(editor).act(other.id, { expectedRevision: stopped.revision, action: 'restore', reason: 'Synthetic review resumption' }).expect(201)).body;
+    expect(draftAgain).toMatchObject({ id: other.id, sourceState: 'draft', approvedHeadcount: null, usable: false });
+    expect((await api(editor).act(other.id, { expectedRevision: draftAgain.revision, action: 'submit' }).expect(201)).body.sourceState).toBe('pending');
+  });
+
   it('renames only the recruitment label, finds previous partial names, and preserves hiring evidence and seats', async () => {
     const demand = await approvedLocal(), fixture = await applicationFixture();
     const original = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
