@@ -396,6 +396,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   }
   async create(input:CreateRecruitmentIntakeDto,user:AuthUser) {
     const id=await this.db.$transaction(async tx=>{
+      await lockRecruitmentSources(tx,user);
       await this.lock(tx,user);
       const fingerprint=sourceFingerprint(input),old=await tx.recruitmentIntake.findUnique({where:{requestId:input.requestId}});
       if(old) {
@@ -412,6 +413,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
   }
   async update(id:string,input:UpdateRecruitmentIntakeDto,user:AuthUser) {
     await this.db.$transaction(async tx=>{
+      await lockRecruitmentSources(tx,user);
       await this.lock(tx,user);const old=await this.row(tx,id);this.revision(old,input.expectedRevision);this.open(old);
       const fields=await this.context(tx,input,old);
       const issues=old.issues.filter(issue=>!(issue==='source_unverified'&&input.sourceChannel)&&!(issue==='posting_unverified'&&(input.demandId||input.postingId)));

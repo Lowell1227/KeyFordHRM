@@ -130,7 +130,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     const prior = (await api(editor).get(`/${source.id}`).expect(200)).body;
     expect(prior).toMatchObject({ mergedIntoId: target.id, positionId, approvedAt: source.approvedAt });
     const options = (await api(editor).get(`/options?applicationId=${sourceApp.id}&keyword=${source.id}`).expect(200)).body.items;
-    expect(options).toEqual([expect.objectContaining({ id: source.id, usable: true })]);
+    expect(options).toEqual([expect.objectContaining({ id: source.id, usable: true, hiredCount: 1, remainingCount: 0 })]);
     current = await recruitment.act(sourceApp.id, { action: 'submit_hiring', expectedRevision: sourceApp.revision, note: 'Fictional existing application',
       recruitmentDemandId: source.id, expectedDemandRevision: prior.revision }, editor);
     current = await recruitment.act(sourceApp.id, { action: 'approve_hiring', expectedRevision: current.revision }, hiringConfirmer);

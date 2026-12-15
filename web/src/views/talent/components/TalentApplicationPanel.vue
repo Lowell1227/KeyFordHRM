@@ -336,7 +336,9 @@ async function refreshHiringContext() {
   const token = demandSession;
   demandLoading.value = true;
   try {
-    const latest = await recruitmentDemandsApi.detail(selected.id);
+    const detail = await recruitmentDemandsApi.detail(selected.id);
+    const options = detail.mergedIntoId ? await recruitmentDemandsApi.options({ applicationId: row.id, keyword: selected.id }) : null;
+    const latest = options?.items.find(item => item.id === selected.id) ?? detail;
     if (token !== demandSession || current.value?.id !== row.id || command.value !== 'submit_hiring') return;
     selectedDemand.value = latest;
     demandRows.value = demandRows.value.map(item => item.id === latest.id ? latest : item);

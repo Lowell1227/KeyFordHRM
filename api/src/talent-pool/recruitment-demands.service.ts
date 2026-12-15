@@ -116,8 +116,8 @@ export class RecruitmentDemandsService {
     return actions;
   }
 
-  private view(row: Demand, application?: ApplicationReference, actor?: RecruitmentActor) {
-    const issues = this.issues(row, application);
+  private view(row: Demand, application?: ApplicationReference, actor?: RecruitmentActor, allowMergedSource = false) {
+    const issues = this.issues(row, application, allowMergedSource);
     return { id: row.id, revision: row.revision, sourceKind: row.sourceKind === 'local' ? 'local' as const : 'dingtalk' as const,
       instanceId: row.instanceId, sourceState: row.sourceState,
       rawDepartment: row.rawDepartment, rawPosition: row.rawPosition, rawHeadcount: row.rawHeadcount,
@@ -281,12 +281,12 @@ export class RecruitmentDemandsService {
     if (!application.recruitmentDemandId) return null;
     const row = await tx.recruitmentDemand.findUnique({ where: { id: application.recruitmentDemandId }, include: directoryInclude });
     if (!row) return null;
-    const full = this.view(row, undefined, actor);
-    if (canReadRecruitmentDemand(actor)) return (await attachRecruitmentDemandSeats(tx, [full]))[0];
+    const [full] = await attachRecruitmentDemandSeats(tx, [this.view(row, undefined, actor, true)]);
+    if (canReadRecruitmentDemand(actor)) return full;
     const { id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, recruitmentName, approvedHeadcount,
-      sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt } = full;
-    return (await attachRecruitmentDemandSeats(tx, [{ id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, recruitmentName,
-      approvedHeadcount, sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt }]))[0];
+      sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt, occupiedCount, acceptedCount, hiredCount, remainingCount, overCount } = full;
+    return { id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, recruitmentName,
+      approvedHeadcount, sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt, occupiedCount, acceptedCount, hiredCount, remainingCount, overCount };
   }
 
   private async get(tx: Prisma.TransactionClient, id: string) {
@@ -323,6 +323,12 @@ export class RecruitmentDemandsService {
     return this.prisma.$transaction(async tx => {
       await this.lock(tx);
       const actor = await this.editorAfterLock(tx, user);
+      const catalog = await tx.recruitmentDemand.findMany({ where: { id: { in: [sourceId, input.targetId] } },
+        select: { deptId: true, positionId: true } });
+      const departments = [...new Set(catalog.flatMap(row => row.deptId ? [row.deptId] : []))];
+      const positions = [...new Set(catalog.flatMap(row => row.positionId ? [row.positionId] : []))];
+      if (departments.length) await tx.$queryRaw`SELECT id FROM departments WHERE id IN (${Prisma.join(departments.map(id => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR SHARE`;
+      if (positions.length) await tx.$queryRaw`SELECT id FROM positions WHERE id IN (${Prisma.join(positions.map(id => Prisma.sql`${id}::uuid`))}) ORDER BY id FOR SHARE`;
       const { source, target, preview } = await this.inspectMerge(tx, sourceId, input.targetId);
       const reason = input.reason.trim();
       if (!reason || reason.length > 1000) throw new BadRequestException('请填写归并原因');
