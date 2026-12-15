@@ -7,7 +7,7 @@ import { PrismaService } from '@/prisma/prisma.service';
 import type { RecruitmentAnalyticsQueryDto } from './recruitment-lifecycle.dto';
 import { RECRUITMENT_ANALYTICS_METRICS, type RecruitmentAnalyticsApplication, type RecruitmentChannelCounts, type RecruitmentChannelSummary } from './recruitment-lifecycle.types';
 import { assertRecruitmentReader } from './talent-recruitment-policy';
-import { currentRecruitmentDemandSql, recruitmentSeatJoin } from './recruitment-progress-sql';
+import { currentRecruitmentDemandSql, inRecruitmentDemandScope, recruitmentSeatJoin } from './recruitment-progress-sql';
 
 const facts = Prisma.sql`WITH facts AS (
   SELECT a.id, a.candidate_id, a.position_name, a.stage, a.created_at,
@@ -42,7 +42,7 @@ function matching(query: RecruitmentAnalyticsQueryDto) {
   if (from && lastDay && from > lastDay) throw new BadRequestException('开始日期不能晚于结束日期');
   const to = lastDay ? new Date(lastDay.getTime() + 86400000) : undefined;
   const conditions: Prisma.Sql[] = [Prisma.sql`TRUE`];
-  if (query.demandId) conditions.push(Prisma.sql`f.demand_id = ${query.demandId}::uuid`);
+  if (query.demandId) conditions.push(inRecruitmentDemandScope(Prisma.sql`f.demand_id`, query.demandId));
   if (source) conditions.push(Prisma.sql`f.source_channel = ${source}`);
   if (query.unknownSource) conditions.push(Prisma.sql`f.source_channel IS NULL`);
   if (from) conditions.push(Prisma.sql`f.created_at >= ${from}`);

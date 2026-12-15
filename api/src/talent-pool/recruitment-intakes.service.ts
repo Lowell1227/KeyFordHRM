@@ -26,6 +26,7 @@ import {CheckRecruitmentIntakesMergeDto,UndoRecruitmentIntakesMergeDto} from './
 import {checkIntakeIdentity,IntakeIdentitySource} from './recruitment-intake-identity';
 import {captureMergeUndo,resolveMergeUndo,assertMergeUndoSafe} from './recruitment-intake-merge-undo';
 import {classifyFiling,searchFilingCandidates} from './recruitment-intake-matching';
+import { inRecruitmentDemandScope } from './recruitment-progress-sql';
 
 const include = { files: { orderBy: { createdAt: 'asc' } } } satisfies Prisma.RecruitmentIntakeInclude;
 type Intake = Prisma.RecruitmentIntakeGetPayload<{ include: typeof include }>;
@@ -114,8 +115,9 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
       const demandId=input.demandId !== undefined ? input.demandId : posting?.verifiedIdentity ? posting.demandId : old?.demandId ?? null;
       if (posting?.verifiedIdentity && demandId && posting.demandId!==demandId) throw new ConflictException('所选需求与已核对职位的当前归属不一致');
       for (const associatedDemandId of new Set([demandId,posting?.demandId].filter((id):id is string=>!!id))) {
-        const demand=await tx.recruitmentDemand.findUnique({where:{id:associatedDemandId},select:{id:true,deletedAt:true}});
+        const demand=await tx.recruitmentDemand.findUnique({where:{id:associatedDemandId},select:{id:true,deletedAt:true,mergedIntoId:true}});
         if (!demand || demand.deletedAt) throw new BadRequestException('需求不存在或已删除，请选择当前招聘需求');
+        if (demand.mergedIntoId && posting?.verifiedIdentity !== true) throw new BadRequestException('需求已归并，请选择主需求');
       }
       data.postingId=postingId; data.demandId=demandId;
       data.postingSnapshot=posting ? json({postingId:posting.id,revision:posting.revision,demandId:posting.verifiedIdentity ? posting.demandId : null,
@@ -347,7 +349,7 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
     if(query.processingScope==='processed')clauses.push(Prisma.sql`(i.state IN ('completed','closed') OR i.material_expired_at IS NOT NULL)`);
     if(query.state)clauses.push(Prisma.sql`i.state=${query.state}`);
     if(query.ownerId)clauses.push(Prisma.sql`i.owner_id=${query.ownerId}::uuid`);
-    if(query.demandId)clauses.push(Prisma.sql`i.demand_id=${query.demandId}::uuid`);
+    if(query.demandId)clauses.push(inRecruitmentDemandScope(Prisma.sql`i.demand_id`, query.demandId));
     if(query.postingId)clauses.push(Prisma.sql`i.posting_id=${query.postingId}::uuid`);
     if(query.sourceChannel)clauses.push(Prisma.sql`i.source_channel=${query.sourceChannel}`);
     if(keyword){
@@ -654,11 +656,11 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         const same=await tx.talentApplication.findMany({where:{candidateId,positionName:fields.positionName.trim(),deptId:fields.deptId??null},select:{id:true}});
         if(input.existingApplicationId) {
           if(!same.some(app=>app.id===input.existingApplicationId))throw new ConflictException('选择复用的应聘与本人才、部门或岗位不一致');
-          await this.recruitment.reuseForIntake(tx,input.existingApplicationId,candidateId,fields,input.expectedExistingApplicationRevision,user);
+          await this.recruitment.reuseForIntake(tx,input.existingApplicationId,candidateId,fields,input.expectedExistingApplicationRevision,user,old.demandId);
           applicationId=input.existingApplicationId;
         } else {
           if(same.length)throw new ConflictException({message:'该人才已有同部门同岗位应聘，请明确选择原应聘办理',data:{reason:'TALENT_APPLICATION_EXISTS',applicationIds:same.map(app=>app.id)}});
-          applicationId=(await this.recruitment.createInTransaction(tx,candidateId,{...fields,requestId:undefined},user)).id;
+          applicationId=(await this.recruitment.createInTransaction(tx,candidateId,{...fields,requestId:undefined},user,old.demandId)).id;
         }
       }
       const fileIdsBefore=(await tx.talentResumeFile.findMany({where:{candidateId},select:{id:true}})).map(file=>file.id);

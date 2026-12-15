@@ -10,14 +10,15 @@ import { type RecruitmentDemandGateway, type RecruitmentDemandSource, type Recru
 import { attachRecruitmentDemandSeats } from './recruitment-demand-seats';
 import { isUUID } from 'class-validator';
 import { recruitmentDemandWorkbenchWhere } from './talent-workbench.service';
-import { RenameRecruitmentDemandDto } from './recruitment-demands.dto';
+import { RecruitDemandMergeDto, RecruitDemandUnmergeDto, RenameRecruitmentDemandDto } from './recruitment-demands.dto';
 
 const directoryInclude = {
   department: { select: { id: true, name: true, fullPath: true, isActive: true } },
   position: { select: { id: true, name: true, isActive: true } },
+  mergedSource: { select: { id: true } },
 } satisfies Prisma.RecruitmentDemandInclude;
 type Demand = Prisma.RecruitmentDemandGetPayload<{ include: typeof directoryInclude }>;
-type ApplicationReference = { deptId: string | null; positionName: string };
+type ApplicationReference = { deptId: string | null; positionName: string; intentDemandId?: string | null; recruitmentDemandId?: string | null };
 const activeReviewerWhere = { status: { in: ['active', 'probation'] }, archivedAt: null, deletedAt: null,
   isAssessorOnly: false, hrCapabilities: { has: 'recruitment_demand_review' } } satisfies Prisma.UserWhereInput;
 const transactionOptions = { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted, timeout: 30000, maxWait: 10000 };
@@ -66,8 +67,11 @@ export class RecruitmentDemandsService {
     return this.sourceStatus();
   }
 
-  private issues(row: Demand, application?: ApplicationReference): string[] {
+  private issues(row: Demand, application?: ApplicationReference, allowMergedSource = false): string[] {
     const issues: string[] = [];
+    if (row.mergedIntoId && !allowMergedSource && application?.intentDemandId !== row.id && application?.recruitmentDemandId !== row.id) {
+      issues.push('招聘需求已归并，请选择主需求');
+    }
     if (row.deletedAt) issues.push('招聘需求已删除，不能用于新的应聘关联或录用提交');
     const local = row.sourceKind === 'local';
     if (!local) {
@@ -98,14 +102,17 @@ export class RecruitmentDemandsService {
   private localActions(row: Demand, actor?: RecruitmentActor): string[] {
     if (row.deletedAt || row.sourceKind !== 'local' || !actor) return [];
     const edit = canEditRecruitment(actor);
+    if (row.mergedIntoId) return [];
     if (['draft', 'rejected'].includes(row.sourceState)) return edit ? ['edit',
       canReviewRecruitmentDemand(actor) && row.createdById === actor.id ? 'submit_approve' : 'submit', 'withdraw'] : [];
     const actions: string[] = [];
     if (row.sourceState === 'pending' && canReviewRecruitmentDemand(actor) && row.submittedById
       && (row.submittedById !== actor.id || row.createdById === actor.id)) actions.push('approve', 'return');
-    if (edit && ['pending', 'approved'].includes(row.sourceState)) actions.push('withdraw');
+    if (edit && !row.mergedSource && ['pending', 'approved'].includes(row.sourceState)) actions.push('withdraw');
     if (edit && row.sourceState === 'approved' && !this.issues(row).length) actions.push('rename');
     if (edit && row.sourceState === 'withdrawn') actions.push('restore');
+    if (edit && row.sourceState === 'approved' && !row.mergedSource && !this.issues(row).length) actions.push('merge');
+    if (edit && row.mergedSource) actions.push('unmerge');
     return actions;
   }
 
@@ -116,13 +123,14 @@ export class RecruitmentDemandsService {
       rawDepartment: row.rawDepartment, rawPosition: row.rawPosition, rawHeadcount: row.rawHeadcount,
       deptId: row.deptId, departmentName: row.department?.name ?? null, departmentFullPath: row.department?.fullPath ?? null,
       positionId: row.positionId, positionName: row.position?.name ?? null, recruitmentName: row.recruitmentName ?? null, trackingState: row.trackingState ?? 'recruiting',
+      mergedIntoId: row.mergedIntoId ?? null, mergedSourceId: row.mergedSource?.id ?? null,
       approvedHeadcount: row.approvedHeadcount, usable: issues.length === 0, issues, approvedAt: row.approvedAt?.toISOString() ?? null,
       sourceLink: row.sourceLink, lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
       requestedHeadcount: row.requestedHeadcount ?? null, requestReason: row.requestReason ?? null, createdById: row.createdById ?? null,
       submittedById: row.submittedById ?? null, approvedById: row.approvedById ?? null, approvalMode: row.approvalMode ?? null,
       createdAt: row.createdAt?.toISOString() ?? null, deletedAt: row.deletedAt?.toISOString() ?? null,
       deletedById: row.deletedById ?? null, deletionReason: row.deletionReason ?? null,
-      allowedActions: [...this.localActions(row, actor), ...(!row.deletedAt && actor && canEditRecruitment(actor) ? ['delete'] : [])] };
+      allowedActions: [...this.localActions(row, actor), ...(!row.deletedAt && !row.mergedIntoId && !row.mergedSource && actor && canEditRecruitment(actor) ? ['delete'] : [])] };
   }
 
   private async withReviewContext(tx: Prisma.TransactionClient, rows: Array<ReturnType<RecruitmentDemandsService['view']>>, viewer?: RecruitmentActor) {
@@ -155,13 +163,14 @@ export class RecruitmentDemandsService {
     }
   }
 
-  private keyword(keyword?: string): Prisma.RecruitmentDemandWhereInput {
+  private keyword(keyword?: string, includeMergedSource = true): Prisma.RecruitmentDemandWhereInput {
     const value = keyword?.trim();
     return value ? { OR: [
       ...['instanceId', 'rawDepartment', 'rawPosition', 'recruitmentName'].map(field => ({ [field]: { contains: value, mode: 'insensitive' } })),
       { nameHistory: { some: { name: { contains: value, mode: 'insensitive' } } } },
       { department: { is: { name: { contains: value, mode: 'insensitive' } } } },
       { position: { is: { name: { contains: value, mode: 'insensitive' } } } },
+      ...(includeMergedSource ? [{ mergedSource: { is: this.keyword(value, false) } }] : []),
       ...(isUUID(value) ? [{ id: value }] : []),
     ] } : {};
   }
@@ -169,6 +178,7 @@ export class RecruitmentDemandsService {
   async list(query: RecruitmentDemandQueryDto, user: AuthUser) {
     const actor = await assertRecruitmentDemandReader(this.prisma, user);
     const filters: Prisma.RecruitmentDemandWhereInput = { deletedAt: query.recordScope === 'deleted' ? { not: null } : null,
+      mergedIntoId: query.recordScope === 'merged' ? { not: null } : null,
       ...this.keyword(query.keyword), ...(query.status ? { sourceState: query.status } : {}),
       ...(query.trackingState ? { trackingState: query.trackingState,
         AND: [{ OR: [{ sourceState: 'approved' }, { approvedAt: { not: null } }, { trackingChangedAt: { not: null } }] }] } : {}) };
@@ -194,13 +204,16 @@ export class RecruitmentDemandsService {
 
   async options(query: RecruitmentDemandOptionsQueryDto, user: AuthUser) {
     const actor = await assertRecruitmentReader(this.prisma, user);
-    const app = await this.prisma.talentApplication.findUnique({ where: { id: query.applicationId }, select: { deptId: true, positionName: true, stage: true, candidate: { select: { deletedAt: true } } } });
+    const app = await this.prisma.talentApplication.findUnique({ where: { id: query.applicationId }, select: { deptId: true, positionName: true, stage: true,
+      intentDemandId: true, recruitmentDemandId: true, candidate: { select: { deletedAt: true } } } });
     if (!app || app.candidate.deletedAt) throw new NotFoundException('应聘记录不存在');
     if (!app.deptId || !['screening', 'interviewing'].includes(app.stage)) return { items: [], total: 0, page: query.page, pageSize: query.pageSize };
     const origins: Prisma.RecruitmentDemandWhereInput[] = [{ sourceKind: 'local', approvedById: { not: null }, submittedById: { not: null } }];
     if (this.sourceStatus().configured) origins.push({ sourceKind: 'dingtalk', ...this.sourceStatus().scope! });
     // mappedFingerprint equality is a column comparison, not a client-provided value.
-    const where: Prisma.RecruitmentDemandWhereInput = { AND: [this.keyword(query.keyword), { OR: origins }], deptId: app.deptId, sourceState: 'approved', syncIssue: null,
+    const existing = [app.intentDemandId, app.recruitmentDemandId].filter((id): id is string => !!id);
+    const where: Prisma.RecruitmentDemandWhereInput = { AND: [this.keyword(query.keyword), { OR: origins },
+      { OR: [{ mergedIntoId: null }, { id: { in: existing } }] }], deptId: app.deptId, sourceState: 'approved', syncIssue: null,
       deletedAt: null, supersededByInstanceId: null, mappedFingerprint: { equals: this.prisma.recruitmentDemand.fields.sourceFingerprint }, approvedHeadcount: { gt: 0 },
       department: { is: { isActive: true } }, position: { is: { isActive: true, name: app.positionName.trim() } } };
     const [rows, total] = await Promise.all([
@@ -227,7 +240,7 @@ export class RecruitmentDemandsService {
         details: { departmentName: string('departmentFullPath') || string('departmentName'), positionName: string('positionName'),
           recruitmentName: string('recruitmentName'), previousRecruitmentName: string('previousRecruitmentName'),
           requestedHeadcount: number('requestedHeadcount'), approvedHeadcount: number('approvedHeadcount'), requestReason: string('requestReason'),
-          trackingState: tracking('trackingState'), previousTrackingState: tracking('previousTrackingState') } };
+          trackingState: tracking('trackingState'), previousTrackingState: tracking('previousTrackingState'), relatedDemandName: string('relatedDemandName') } };
     }) };
   }
 
@@ -236,6 +249,7 @@ export class RecruitmentDemandsService {
     const origins: Prisma.RecruitmentDemandWhereInput[] = [{ sourceKind: 'local', approvedById: { not: null }, submittedById: { not: null } }];
     if (this.sourceStatus().configured) origins.push({ sourceKind: 'dingtalk', ...this.sourceStatus().scope! });
     const where: Prisma.RecruitmentDemandWhereInput = { AND: [this.keyword(query.keyword), { OR: origins }],
+      mergedIntoId: null,
       ...(query.deptId ? { deptId: query.deptId } : {}), sourceState: 'approved', syncIssue: null,
       deletedAt: null, supersededByInstanceId: null, mappedFingerprint: { equals: this.prisma.recruitmentDemand.fields.sourceFingerprint }, approvedHeadcount: { gt: 0 },
       department: { is: { isActive: true } }, position: { is: { isActive: true, ...(query.positionName ? { name: query.positionName.trim() } : {}) } } };
@@ -246,13 +260,13 @@ export class RecruitmentDemandsService {
     return { items: rows.map(row => this.view(row, undefined, actor)), total, page: query.page, pageSize: query.pageSize };
   }
 
-  async assertIntent(tx: Prisma.TransactionClient, id: string, application: ApplicationReference, user: AuthUser) {
+  async assertIntent(tx: Prisma.TransactionClient, id: string, application: ApplicationReference, user: AuthUser, intakeDemandId?: string | null) {
     await this.lock(tx);
     await this.editorAfterLock(tx, user);
     const reference = await this.get(tx, id);
     if (reference.deptId) await tx.$queryRaw`SELECT id FROM departments WHERE id = ${reference.deptId}::uuid FOR SHARE`;
     if (reference.positionId) await tx.$queryRaw`SELECT id FROM positions WHERE id = ${reference.positionId}::uuid FOR SHARE`;
-    const issues = this.issues(await this.get(tx, id), application);
+    const issues = this.issues(await this.get(tx, id), application, intakeDemandId === id);
     if (issues.length) throw new BadRequestException(issues.join('；'));
   }
 
@@ -279,6 +293,85 @@ export class RecruitmentDemandsService {
     const row = await tx.recruitmentDemand.findUnique({ where: { id }, include: directoryInclude });
     if (!row) throw new NotFoundException('招聘需求不存在');
     return row;
+  }
+
+  private async inspectMerge(tx: Prisma.TransactionClient, sourceId: string, targetId: string) {
+    if (sourceId.toLowerCase() === targetId.toLowerCase()) throw new BadRequestException('请选择另一条需求作为主单');
+    const source = await this.get(tx, sourceId), target = await this.get(tx, targetId);
+    if (source.sourceKind !== 'local' || target.sourceKind !== 'local' || source.mergedSource || target.mergedSource
+      || this.issues(source).length || this.issues(target).length || source.deptId !== target.deptId
+      || source.approvedHeadcount !== target.approvedHeadcount) {
+      throw new BadRequestException('请选择同部门、批准人数相同且尚未归并的有效 HRM 需求');
+    }
+    const [seats] = await attachRecruitmentDemandSeats(tx, [{ id: target.id, mergedSourceId: source.id,
+      approvedHeadcount: target.approvedHeadcount, usable: true }]);
+    if (seats.overCount) throw new BadRequestException('两张需求的已占名额超过主单批准人数，暂不能归并');
+    const summary = (row: Demand) => ({ id: row.id, revision: row.revision, name: row.recruitmentName || row.position!.name,
+      formalPositionName: row.position!.name, createdAt: row.createdAt.toISOString() });
+    return { source, target, preview: { source: summary(source), target: summary(target), approvedHeadcount: target.approvedHeadcount!,
+      occupiedCount: seats.occupiedCount, hiredCount: seats.hiredCount, remainingCount: seats.remainingCount! } };
+  }
+
+  async mergePreview(sourceId: string, targetId: string, user: AuthUser) {
+    return this.prisma.$transaction(async tx => {
+      await assertRecruitmentEditor(tx, user);
+      return (await this.inspectMerge(tx, sourceId, targetId)).preview;
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+  }
+
+  async merge(sourceId: string, input: RecruitDemandMergeDto, user: AuthUser) {
+    return this.prisma.$transaction(async tx => {
+      await this.lock(tx);
+      const actor = await this.editorAfterLock(tx, user);
+      const { source, target, preview } = await this.inspectMerge(tx, sourceId, input.targetId);
+      const reason = input.reason.trim();
+      if (!reason || reason.length > 1000) throw new BadRequestException('请填写归并原因');
+      this.revision(source, input.sourceRevision);
+      this.revision(target, input.targetRevision);
+      if (preview.occupiedCount !== input.occupiedCount) throw new ConflictException('已占名额变化，请刷新核对后再归并');
+      const updated = await tx.recruitmentDemand.update({ where: { id: source.id },
+        data: { mergedIntoId: target.id, revision: source.revision + 1 }, include: directoryInclude });
+      const main = await tx.recruitmentDemand.update({ where: { id: target.id },
+        data: { revision: target.revision + 1 }, include: directoryInclude });
+      await this.record(tx, updated, actor.id, 'merge_source', reason, { relatedDemandName: preview.target.name, relatedDemandId: main.id });
+      await this.record(tx, main, actor.id, 'merge_target', reason, { relatedDemandName: preview.source.name, relatedDemandId: updated.id });
+      return { id: main.id };
+    }, transactionOptions);
+  }
+
+  async unmerge(targetId: string, input: RecruitDemandUnmergeDto, user: AuthUser) {
+    return this.prisma.$transaction(async tx => {
+      await this.lock(tx);
+      const actor = await this.editorAfterLock(tx, user);
+      const target = await this.get(tx, targetId);
+      this.revision(target, input.expectedRevision);
+      const reason = input.reason.trim();
+      if (!target.mergedSource || !reason || reason.length > 1000) throw new BadRequestException('请选择归并主单并填写取消原因');
+      const source = await this.get(tx, target.mergedSource.id);
+      const restored = await tx.recruitmentDemand.update({ where: { id: source.id },
+        data: { mergedIntoId: null, revision: source.revision + 1 }, include: directoryInclude });
+      const main = await tx.recruitmentDemand.update({ where: { id: target.id },
+        data: { revision: target.revision + 1 }, include: directoryInclude });
+      await this.record(tx, restored, actor.id, 'unmerge', reason, { relatedDemandName: target.recruitmentName || target.position!.name, relatedDemandId: target.id });
+      await this.record(tx, main, actor.id, 'unmerge', reason, { relatedDemandName: source.recruitmentName || source.position!.name, relatedDemandId: source.id });
+      return { id: main.id };
+    }, transactionOptions);
+  }
+
+  async assertMergedSeatAvailable(tx: Prisma.TransactionClient, id: string | null, applicationId: string, candidateId: string) {
+    if (!id) return;
+    const row = await this.get(tx, id);
+    const main = row.mergedIntoId ? await this.get(tx, row.mergedIntoId) : row;
+    if (!main.mergedSource) return;
+    if (this.issues(main).length) throw new BadRequestException('归并主单当前无效，请核对招聘需求');
+    const seats = await tx.talentApplication.findMany({
+      where: { id: { not: applicationId }, recruitmentDemandId: { in: [main.id, main.mergedSource.id] } },
+      select: { candidateId: true, events: { where: { action: { in: ['accept_offer', 'terminate_offer'] } },
+        orderBy: { version: 'desc' }, take: 1, select: { action: true } } },
+    });
+    const occupied = seats.filter(app => app.events[0]?.action === 'accept_offer');
+    if (occupied.some(app => app.candidateId === candidateId)) throw new ConflictException('该候选人已占用此需求名额，请查看原录用记录');
+    if (occupied.length >= main.approvedHeadcount!) throw new ConflictException('归并需求的名额已用完，请核对主需求');
   }
 
   private revision(row: Demand, expected: number) {
@@ -437,7 +530,7 @@ export class RecruitmentDemandsService {
     const reference = await this.get(this.prisma, id);
     this.revision(reference, expectedRevision);
     if (reference.sourceKind === 'local') {
-      const issues = this.issues(reference);
+      const issues = this.issues(reference, undefined, true);
       if (issues.length) throw new BadRequestException(issues.join('；'));
       const proof: RecruitmentDemandSubmissionProof = Object.freeze({ sourceKind: 'local' as const, demandId: reference.id, revision: reference.revision,
         sourceFingerprint: reference.sourceFingerprint, actorId: user.id, organizationKey: null, processCode: null, verifiedAt: new Date().toISOString() });
@@ -545,7 +638,8 @@ export class RecruitmentDemandsService {
       mainInstanceId: text(source.mainInstanceId, 200), bizAction: text(source.bizAction, 50), supersedesInstanceId };
   }
 
-  private async record(tx: Prisma.TransactionClient, row: Demand, actorId: string, action: string, reason: string | null = null, extra: { previousRecruitmentName?: string } = {}) {
+  private async record(tx: Prisma.TransactionClient, row: Demand, actorId: string, action: string, reason: string | null = null,
+    extra: { previousRecruitmentName?: string; relatedDemandName?: string; relatedDemandId?: string } = {}) {
     const snapshot = { ...this.view(row), sourceFingerprint: row.sourceFingerprint, mappedFingerprint: row.mappedFingerprint,
       supersedesInstanceId: row.supersedesInstanceId, supersededByInstanceId: row.supersededByInstanceId, syncIssue: row.syncIssue,
       processCode: row.processCode, mainInstanceId: row.mainInstanceId, bizAction: row.bizAction,
@@ -554,7 +648,8 @@ export class RecruitmentDemandsService {
     await tx.auditLog.create({ data: { userId: actorId, action: `recruitment_demand_${action}`, entityType: 'recruitment_demand', entityId: row.id,
       ...(extra.previousRecruitmentName ? { oldValue: { recruitmentName: extra.previousRecruitmentName } } : {}),
       newValue: { revision: row.revision, sourceState: row.sourceState, sourceFingerprint: row.sourceFingerprint, syncIssue: row.syncIssue,
-        ...(action === 'rename' ? { recruitmentName: row.recruitmentName, reason } : {}) } } });
+        ...(action === 'rename' ? { recruitmentName: row.recruitmentName, reason } : {}),
+        ...(extra.relatedDemandId ? { relatedDemandId: extra.relatedDemandId, mergedIntoId: row.mergedIntoId, reason } : {}) } } });
   }
 
   private async markIssue(tx: Prisma.TransactionClient, row: Demand, actorId: string, issue: string) {

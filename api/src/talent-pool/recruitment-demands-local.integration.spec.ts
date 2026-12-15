@@ -74,8 +74,8 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     get: (path: string) => request(app.getHttpServer()).get(`/recruitment-demands${path}`).set('x-test-user', actor.id),
   });
 
-  async function approvedLocal(actor = editor) {
-    const draft = (await api(actor).create(payload()).expect(201)).body;
+  async function approvedLocal(actor = editor, fields = {}) {
+    const draft = (await api(actor).create(payload(fields)).expect(201)).body;
     const submitted = (await api(actor).act(draft.id, { expectedRevision: draft.revision, action: 'submit' }).expect(201)).body;
     return (await api(reviewer).act(draft.id, { expectedRevision: submitted.revision, action: 'approve' }).expect(201)).body;
   }
@@ -89,6 +89,58 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
 
   const rename = (actor: AuthUser, id: string, body: object) => request(app.getHttpServer())
     .patch(`/recruitment-demands/${id}/name`).set('x-test-user', actor.id).send(body);
+
+  it('combines one approved capacity while preserving old applications, intakes, and approval evidence', async () => {
+    const targetPosition = await db.position.create({ data: { code: 'LOCAL-CONSOL', name: 'Synthetic main position' } });
+    const source = await approvedLocal(editor, { headcount: 1 });
+    const target = await approvedLocal(editor, { positionId: targetPosition.id, headcount: 1 });
+    const { recruitment, application } = await applicationFixture();
+    const sourceApp = await recruitment.update(application.id, { expectedRevision: application.revision, intentDemandId: source.id,
+      positionName: 'Synthetic local position', deptId: departmentId, intentChangeReason: 'Fixture linked to the original demand' }, editor);
+    const mainApp = await recruitment.create(application.candidateId, { positionName: targetPosition.name, deptId: departmentId }, editor);
+    let current = await recruitment.act(mainApp.id, { action: 'submit_hiring', expectedRevision: mainApp.revision, note: 'Fictional hiring decision',
+      recruitmentDemandId: target.id, expectedDemandRevision: target.revision }, editor);
+    current = await recruitment.act(mainApp.id, { action: 'approve_hiring', expectedRevision: current.revision }, hiringConfirmer);
+    await recruitment.act(mainApp.id, { action: 'accept_offer', expectedRevision: current.revision }, editor);
+    const arrived = await db.talentApplication.update({ where: { id: mainApp.id }, data: { stage: 'hired' } });
+    const receipts = await Promise.all([source.id, target.id].map(demandId => db.recruitmentIntake.create({ data: {
+      transport: 'manual', state: 'pending_review', createdById: editor.id, ownerId: editor.id, demandId,
+    } })));
+    const preview = (await api(editor).get(`/${source.id}/merge-preview?targetId=${target.id}`).expect(200)).body;
+    expect(preview).toMatchObject({ approvedHeadcount: 1, occupiedCount: 1, hiredCount: 1, remainingCount: 0,
+      source: { formalPositionName: 'Synthetic local position' }, target: { formalPositionName: 'Synthetic main position' } });
+    await api(reader).get(`/${source.id}/merge-preview?targetId=${target.id}`).expect(403);
+    const merge = (actor: AuthUser, data: object) => request(app.getHttpServer())
+      .post(`/recruitment-demands/${source.id}/merge`).set('x-test-user', actor.id).send(data);
+    const body = { targetId: target.id, sourceRevision: source.revision, targetRevision: target.revision, occupiedCount: 1, reason: 'Same fictional headcount' };
+    await merge(reader, body).expect(403);
+    await merge(editor, { ...body, occupiedCount: 0 }).expect(409);
+    await merge(editor, body).expect(201);
+    const summary = (await api(editor).get(`/${target.id}`).expect(200)).body;
+    expect(summary).toMatchObject({ approvedHeadcount: 1, hiredCount: 1, remainingCount: 0, mergedSourceId: source.id });
+    expect((await api(editor).get(`/${target.id}/progress`).expect(200)).body).toMatchObject({
+      applications: { screening: 1, hired: 1 }, intakes: { pending_review: 2 },
+    });
+    expect((await api(editor).get(`/${target.id}/applications`).expect(200)).body.items.map(row => row.id)).toEqual(expect.arrayContaining([sourceApp.id, mainApp.id]));
+    expect((await api(editor).get(`?keyword=${source.id}`).expect(200)).body.items.map(row => row.id)).toEqual([target.id]);
+    expect((await api(editor).get(`?recordScope=merged&keyword=${source.id}`).expect(200)).body.items.map(row => row.id)).toEqual([source.id]);
+    expect(await db.talentApplication.findUniqueOrThrow({ where: { id: mainApp.id } })).toEqual(arrived);
+    expect(await db.recruitmentIntake.findMany({ where: { id: { in: receipts.map(row => row.id) } }, orderBy: { id: 'asc' } }))
+      .toEqual([...receipts].sort((a, b) => a.id.localeCompare(b.id)));
+    const prior = (await api(editor).get(`/${source.id}`).expect(200)).body;
+    expect(prior).toMatchObject({ mergedIntoId: target.id, positionId, approvedAt: source.approvedAt });
+    const options = (await api(editor).get(`/options?applicationId=${sourceApp.id}&keyword=${source.id}`).expect(200)).body.items;
+    expect(options).toEqual([expect.objectContaining({ id: source.id, usable: true })]);
+    current = await recruitment.act(sourceApp.id, { action: 'submit_hiring', expectedRevision: sourceApp.revision, note: 'Fictional existing application',
+      recruitmentDemandId: source.id, expectedDemandRevision: prior.revision }, editor);
+    current = await recruitment.act(sourceApp.id, { action: 'approve_hiring', expectedRevision: current.revision }, hiringConfirmer);
+    await expect(recruitment.act(sourceApp.id, { action: 'accept_offer', expectedRevision: current.revision }, editor))
+      .rejects.toThrow('该候选人已占用此需求名额');
+    await request(app.getHttpServer()).post(`/recruitment-demands/${target.id}/unmerge`).set('x-test-user', editor.id)
+      .send({ expectedRevision: summary.revision, reason: 'Undo fictional merge' }).expect(201);
+    expect((await api(editor).get(`/${source.id}`).expect(200)).body).toMatchObject({ mergedIntoId: null, usable: true, approvedAt: source.approvedAt });
+    expect(await db.talentApplication.findUniqueOrThrow({ where: { id: mainApp.id } })).toEqual(arrived);
+  });
 
   it('restores the same approved demand and its existing application evidence after withdrawal', async () => {
     const demand = await approvedLocal(), fixture = await applicationFixture();
@@ -245,7 +297,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
       expect(narrow.recruitmentDemandCurrent).not.toHaveProperty(field);
     }
     expect(full.recruitmentDemandCurrent).toMatchObject({ requestReason: 'Synthetic local business justification', requestedHeadcount: 2,
-      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw', 'rename', 'delete'] });
+      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw', 'rename', 'merge', 'delete'] });
     expect(narrow.recruitmentDemandSnapshot).toEqual(submitted.recruitmentDemandSnapshot);
     await api(hiringConfirmer).get('').expect(403);
     await request(app.getHttpServer()).get(path).set('x-test-user', reviewer.id).expect(403);

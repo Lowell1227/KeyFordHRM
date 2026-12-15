@@ -7,7 +7,7 @@ import { RECRUITMENT_TRACKING_STATES, type RecruitmentLifecycleSummary, type Rec
 import { assertRecruitmentReader, canEditRecruitment, type RecruitmentActor } from './talent-recruitment-policy';
 import { lockRecruitmentSources, recruitmentSourceTx } from './recruitment-postings.service';
 import { attachRecruitmentDemandSeats } from './recruitment-demand-seats';
-import { currentRecruitmentDemandSql, recruitmentSeatJoin } from './recruitment-progress-sql';
+import { currentRecruitmentDemandSql, inRecruitmentDemandScope, recruitmentSeatJoin } from './recruitment-progress-sql';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
 
 @Injectable()
@@ -15,7 +15,7 @@ export class RecruitmentLifecycleService {
   constructor(private readonly prisma: PrismaService, private readonly demands: RecruitmentDemandsService) {}
 
   private async get(tx: Prisma.TransactionClient, id: string) {
-    const row = await tx.recruitmentDemand.findUnique({ where: { id } });
+    const row = await tx.recruitmentDemand.findUnique({ where: { id }, include: { mergedSource: { select: { id: true } } } });
     if (!row) throw new NotFoundException('招聘需求不存在');
     return row;
   }
@@ -23,17 +23,17 @@ export class RecruitmentLifecycleService {
   private async summary(tx: Prisma.TransactionClient, row: RecruitmentDemand, actor: RecruitmentActor): Promise<RecruitmentLifecycleSummary> {
     const current = await this.demands.currentIntent(tx, row.id, actor);
     const [seats] = await attachRecruitmentDemandSeats(tx, [{ id: row.id, approvedHeadcount: row.approvedHeadcount,
-      usable: current?.usable ?? false }]);
+      usable: current?.usable ?? false, mergedSourceId: current?.mergedSourceId }]);
     const [pending] = await tx.$queryRaw<Array<{ inProgressCount: bigint }>>(Prisma.sql`
       SELECT COUNT(*)::bigint AS "inProgressCount" FROM talent_applications a ${recruitmentSeatJoin}
-      WHERE (${currentRecruitmentDemandSql}) = ${row.id}::uuid AND a.stage <> 'hired'
+      WHERE ${inRecruitmentDemandScope(currentRecruitmentDemandSql, row.id)} AND a.stage <> 'hired'
         AND (a.stage IN ('screening', 'interviewing', 'reserve', 'hiring_review', 'offered', 'accepted', 'onboarding') OR seat.action = 'accept_offer')`);
     return { approvedHeadcount: row.approvedHeadcount, occupiedCount: seats.occupiedCount, acceptedCount: seats.acceptedCount,
       hiredCount: seats.hiredCount, remainingCount: seats.remainingCount, overCount: seats.overCount, inProgressCount: Number(pending.inProgressCount) };
   }
 
   private async view(tx: Prisma.TransactionClient, row: RecruitmentDemand, actor: RecruitmentActor, summary: RecruitmentLifecycleSummary): Promise<RecruitmentLifecycleView> {
-    const editor = canEditRecruitment(actor), canEdit = editor && !row.deletedAt;
+    const editor = canEditRecruitment(actor), canEdit = editor && !row.deletedAt && !row.mergedIntoId;
     const postings = editor ? await tx.recruitmentPosting.findMany({ where: { demandId: row.id },
       select: { id: true, channel: true, name: true, url: true, active: true, ownerId: true }, orderBy: [{ active: 'desc' }, { updatedAt: 'desc' }, { id: 'asc' }] }) : [];
     const events = await tx.recruitmentDemandEvent.findMany({ where: { demandId: row.id, action: 'tracking_change' }, orderBy: { revision: 'asc' } });
@@ -64,6 +64,7 @@ export class RecruitmentLifecycleService {
       const actor = await lockRecruitmentSources(tx, user);
       const old = await this.get(tx, id);
       if (old.deletedAt) throw new ConflictException('招聘需求已删除，历史记录不可修改');
+      if (old.mergedIntoId) throw new ConflictException('请在归并主单登记招聘进度');
       const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
       if (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 1 || input.expectedRevision > 2147483646 || !RECRUITMENT_TRACKING_STATES.includes(input.trackingState)
         || !reason || reason.length > 2000) throw new BadRequestException('请选择招聘进度并填写变更原因');
@@ -88,6 +89,7 @@ export class RecruitmentLifecycleService {
       const actor = await lockRecruitmentSources(tx, user);
       const old = await this.get(tx, id);
       if (old.deletedAt) return { id, revision: old.revision, deletedAt: old.deletedAt.toISOString(), deletedById: old.deletedById, deletionReason: old.deletionReason };
+      if (old.mergedIntoId || old.mergedSource) throw new ConflictException('请先取消需求归并，再删除单条需求');
       if (old.revision !== input.expectedRevision) throw new ConflictException('招聘需求已更新，删除原因已保留，请重新核对后再删除');
       const now = new Date();
       const row = await tx.recruitmentDemand.update({ where: { id }, data: {

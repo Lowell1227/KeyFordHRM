@@ -12,6 +12,7 @@ import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import RecruitmentDemandSeats from './components/RecruitmentDemandSeats.vue';
 import RecruitmentDemandHistory from './components/RecruitmentDemandHistory.vue';
 import RecruitmentDemandRename from './components/RecruitmentDemandRename.vue';
+import RecruitmentDemandMerge from './components/RecruitmentDemandMerge.vue';
 import { demandName } from './demand-presentation';
 import RecruitmentDemandApplications from './components/RecruitmentDemandApplications.vue';
 import RecruitmentDemandLifecycle from './components/RecruitmentDemandLifecycle.vue';
@@ -35,7 +36,7 @@ const lifecyclePanel = ref<InstanceType<typeof RecruitmentDemandLifecycle>>();
 const loading = ref(false), detailLoading = ref(false), saving = ref(false);
 const loadError = ref(''), detailError = ref(''), statusError = ref(''), resultMessage = ref('');
 const connection = ref<RecruitmentDemandStatus | null>(null);
-const filters = reactive({ recordScope: 'current' as 'current' | 'deleted', keyword: '', status: '' as RecruitmentDemandSourceState | '', trackingState: '' as RecruitmentDemandTrackingState | '' });
+const filters = reactive({ recordScope: 'current' as 'current' | 'merged' | 'deleted', keyword: '', status: '' as RecruitmentDemandSourceState | '', trackingState: '' as RecruitmentDemandTrackingState | '' });
 const { page, pageSize, total, pageSizeOptions, reset } = usePagination();
 const workQueue = computed(() => route.query.workQueue === 'review' || route.query.workQueue === 'returned' ? route.query.workQueue : undefined);
 function queryPage(value: unknown, fallback: number) {
@@ -44,7 +45,7 @@ function queryPage(value: unknown, fallback: number) {
 }
 function readListQuery() {
   const size = queryPage(route.query.pageSize, 20), status = route.query.status, trackingState = route.query.trackingState;
-  return { recordScope: route.query.recordScope === 'deleted' ? 'deleted' as const : 'current' as const, keyword: typeof route.query.keyword === 'string' ? route.query.keyword : '',
+  return { recordScope: route.query.recordScope === 'deleted' ? 'deleted' as const : route.query.recordScope === 'merged' ? 'merged' as const : 'current' as const, keyword: typeof route.query.keyword === 'string' ? route.query.keyword : '',
     status: typeof status === 'string' && Object.prototype.hasOwnProperty.call(DEMAND_SOURCE_LABELS, status) ? status as RecruitmentDemandSourceState : '',
     trackingState: typeof trackingState === 'string' && Object.prototype.hasOwnProperty.call(DEMAND_TRACKING_LABELS, trackingState) ? trackingState as RecruitmentDemandTrackingState : '',
     page: queryPage(route.query.page, 1), pageSize: pageSizeOptions.includes(size) ? size : 20 };
@@ -54,6 +55,7 @@ Object.assign(filters, { recordScope: initialListQuery.recordScope, keyword: ini
 page.value = initialListQuery.page; pageSize.value = initialListQuery.pageSize;
 const drawerOpen = ref(false), mappingOpen = ref(false), mappingConflict = ref(false);
 const renamePanel = ref<InstanceType<typeof RecruitmentDemandRename> | null>(null);
+const mergePanel = ref<InstanceType<typeof RecruitmentDemandMerge> | null>(null);
 const selectedId = ref('');
 const directories = ref<RecruitmentDemandDirectories>({ departments: [], positions: [] });
 const directoryLoading = ref(false), directoryError = ref('');
@@ -125,7 +127,7 @@ async function loadList() {
   const token = ++listSession;
   loading.value = true; loadError.value = '';
   try {
-    const result = await recruitmentDemandsApi.list({ ...(filters.recordScope === 'deleted' ? { recordScope: 'deleted' as const } : {}), keyword: filters.keyword.trim() || undefined,
+    const result = await recruitmentDemandsApi.list({ ...(filters.recordScope !== 'current' ? { recordScope: filters.recordScope } : {}), keyword: filters.keyword.trim() || undefined,
       status: filters.status || undefined, ...(filters.trackingState ? { trackingState: filters.trackingState } : {}), workQueue: workQueue.value, page: page.value, pageSize: pageSize.value });
     if (token !== listSession) return;
     rows.value = result.items; total.value = result.total;
@@ -140,7 +142,7 @@ async function loadConnection() {
   catch (cause) { if (token === connectionSession) { connection.value = null; statusError.value = demandErrorMessage(cause); } }
 }
 async function changePage(clearWorkQueue = false) {
-  await router.replace({ query: { ...route.query, ...(clearWorkQueue ? { workQueue: undefined } : {}), recordScope: filters.recordScope === 'deleted' ? 'deleted' : undefined, keyword: filters.keyword.trim() || undefined, status: filters.status || undefined, trackingState: filters.trackingState || undefined,
+  await router.replace({ query: { ...route.query, ...(clearWorkQueue ? { workQueue: undefined } : {}), recordScope: filters.recordScope === 'current' ? undefined : filters.recordScope, keyword: filters.keyword.trim() || undefined, status: filters.status || undefined, trackingState: filters.trackingState || undefined,
     page: String(page.value), pageSize: String(pageSize.value) } });
   await loadList();
 }
@@ -225,6 +227,7 @@ async function loadDetail(id: string) {
 }
 async function closeDetail(done?: () => void) {
   if (renamePanel.value && !await renamePanel.value.prepareToLeave()) return;
+  if (mergePanel.value && !await mergePanel.value.prepareToLeave()) return;
   if (lifecyclePanel.value && !await lifecyclePanel.value.prepareToLeave()) return;
   if (!await leave.prepareToLeave()) return;
   const failure = await router.push({ query: { ...route.query, demandId: undefined } });
@@ -243,6 +246,12 @@ async function reloadDetail() {
   finally { if (token === detailSession) detailLoading.value = false; }
 }
 async function reloadLifecycle() { await Promise.all([reloadDetail(), loadList()]); }
+async function onMergeCompleted(id: string, unmerged: boolean) {
+  resultMessage.value = unmerged ? '已取消归并，两条需求分别统计。' : '已归并，主单汇总两条需求的进度。';
+  if (id !== selectedId.value) await router.replace({ query: { ...route.query, demandId: id } });
+  else await reloadDetail();
+  await loadList();
+}
 async function beginMapping() {
   if (!canEdit.value || !current.value || isLocalDemand(current.value) || saving.value || detailLoading.value) return;
   mappingOpen.value = true; mappingConflict.value = false; directoryError.value = ''; detailError.value = '';
@@ -571,7 +580,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
     <template #filters>
       <QueryFilterPanel>
         <el-form :inline="true" @submit.prevent="search">
-          <el-form-item label="记录范围"><el-select v-model="filters.recordScope" aria-label="招聘需求记录范围" @change="changeRecordScope"><el-option label="当前记录" value="current" /><el-option label="已删除" value="deleted" /></el-select></el-form-item>
+          <el-form-item label="记录范围"><el-select v-model="filters.recordScope" aria-label="招聘需求记录范围" @change="changeRecordScope"><el-option label="当前记录" value="current" /><el-option label="已归并" value="merged" /><el-option label="已删除" value="deleted" /></el-select></el-form-item>
           <el-form-item label="办理范围"><el-select :model-value="workQueue || ''" aria-label="招聘需求办理范围" @change="changeWorkQueue"><el-option label="全部需求" value="" /><el-option v-if="canReviewDemand || workQueue === 'review'" label="待我审核" value="review" /><el-option v-if="canEdit || workQueue === 'returned'" label="退回待我修改" value="returned" /></el-select></el-form-item>
           <el-form-item label="关键字"><el-input v-model="filters.keyword" clearable placeholder="部门、岗位或单号" /></el-form-item>
           <el-form-item label="审核状态"><el-select v-model="filters.status" clearable placeholder="全部状态" aria-label="招聘需求状态"><el-option v-for="(label, key) in DEMAND_SOURCE_LABELS" :key="key" :value="key" :label="label" /></el-select></el-form-item>
@@ -621,6 +630,12 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
       <BusinessDetailDrawer v-model="drawerOpen" title="招聘需求详情" :variant="hasRecruitingHistory && canReadTalent ? 'workflow' : 'standard'" :loading="detailLoading" :saving="saving" :before-close="closeDetail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false"><el-button v-if="selectedId" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留核对输入</el-button></el-alert>
         <template v-if="current">
+          <el-alert v-if="current.mergedIntoId" title="此需求已归并，主单汇总两条需求的名额与进度" type="info" :closable="false">
+            <el-button link type="primary" @click="router.push({ query: { ...route.query, demandId: current.mergedIntoId } })">查看主单</el-button>
+          </el-alert>
+          <el-alert v-else-if="current.mergedSourceId" title="已归并为同一招聘需求" type="info" :closable="false">
+            <el-button link type="primary" @click="router.push({ query: { ...route.query, demandId: current.mergedSourceId } })">查看来源需求</el-button>
+          </el-alert>
           <el-alert v-if="current.deletedAt" data-testid="demand-deleted-notice" title="招聘需求已删除，以下为历史记录" type="info" :closable="false"><p>{{ current.deletedByName || '—' }} · {{ formatDate(current.deletedAt) }}</p><p class="event-reason">{{ current.deletionReason }}</p></el-alert>
           <section class="demand-summary" aria-label="招聘需求概要" data-testid="demand-summary">
             <header><div class="demand-name"><h2>{{ demandName(current) }}</h2><RecruitmentDemandRename ref="renamePanel" :demand="current" :editable="canEdit && !saving && !detailLoading" @updated="reloadLifecycle" /></div><el-tag :type="!current.deletedAt && isApproved ? 'success' : 'info'">{{ demandStateLabel(current) }}</el-tag></header>
@@ -670,6 +685,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
           </el-collapse>
         </template>
         <template #footer>
+          <RecruitmentDemandMerge v-if="current && canEdit" ref="mergePanel" :demand="current" :disabled="saving || detailLoading" @completed="onMergeCompleted" />
           <el-button :disabled="saving" @click="closeDetail()">关闭</el-button>
           <el-button v-if="current && canDeleteDemand(current)" type="danger" plain :disabled="saving || detailLoading" @click="beginDelete(current)">删除</el-button>
           <el-button v-if="canEdit && current?.usable && !current.deletedAt && !mappingOpen" type="primary" :disabled="saving || detailLoading" @click="receiveResume(current)">添加简历</el-button>

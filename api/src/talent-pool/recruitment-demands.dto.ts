@@ -5,7 +5,7 @@ import { PartialType } from '@nestjs/mapped-types';
 import { RECRUITMENT_TRACKING_STATES, type RecruitmentTrackingState } from './recruitment-lifecycle.types';
 
 export class RecruitmentDemandQueryDto extends PaginationDto {
-  @IsOptional() @IsIn(['current', 'deleted']) recordScope?: 'current' | 'deleted';
+  @IsOptional() @IsIn(['current', 'merged', 'deleted']) recordScope?: 'current' | 'merged' | 'deleted';
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MaxLength(100) keyword?: string;
   @IsOptional() @IsIn(['draft', 'pending', 'approved', 'rejected', 'withdrawn', 'unknown']) status?: string;
@@ -67,6 +67,24 @@ export class RenameRecruitmentDemandDto {
   @IsInt() @Min(1) @Max(2147483646) expectedRevision!: number;
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MinLength(1) @MaxLength(100) @Matches(/^[^\u0000-\u001f\u007f]+$/u) name!: string;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(1) @MaxLength(1000) reason!: string;
+}
+
+export class RecruitDemandMergeQueryDto {
+  @IsUUID() targetId!: string;
+}
+
+export class RecruitDemandMergeDto extends RecruitDemandMergeQueryDto {
+  @IsInt() @Min(1) @Max(2147483646) sourceRevision!: number;
+  @IsInt() @Min(1) @Max(2147483646) targetRevision!: number;
+  @IsInt() @Min(0) @Max(2147483647) occupiedCount!: number;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(1) @MaxLength(1000) reason!: string;
+}
+
+export class RecruitDemandUnmergeDto {
+  @IsInt() @Min(1) @Max(2147483646) expectedRevision!: number;
   @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MinLength(1) @MaxLength(1000) reason!: string;
 }

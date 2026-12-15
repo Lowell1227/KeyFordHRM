@@ -19,6 +19,8 @@ function setup() {
   const currentActor = { ...actor };
   const reviewer = { ...actor, id: 'independent-reviewer', name: 'Synthetic demand reviewer', hrCapabilities: ['recruitment_demand_review'] };
   const matches = (row: any, where: any) => !where || Object.entries(where).every(([key, value]: any) => {
+    if (key === 'mergedSource') return false;
+    if (key === 'mergedIntoId' && value === null) return row[key] == null;
     if (key === 'AND') return (Array.isArray(value) ? value : [value]).every(condition => matches(row, condition));
     if (key === 'OR') return value.some(condition => matches(row, condition));
     if (key === 'organizationKey_instanceId') return row.organizationKey === value.organizationKey && row.instanceId === value.instanceId;

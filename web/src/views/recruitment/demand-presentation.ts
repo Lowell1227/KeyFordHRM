@@ -19,8 +19,9 @@ export function demandOriginLabel(value: DemandOrigin): string { return isLocalD
 export function demandReference(value: DemandOrigin): string {
   return isLocalDemand(value) ? [value.departmentName, value.recruitmentName || value.positionName].filter(Boolean).join(' / ') || 'HRM招聘需求' : value.instanceId || '原单号未取得';
 }
-export function demandStateLabel(value: DemandOrigin & { sourceState: RecruitmentDemandSourceState; deletedAt?: string | null }): string {
+export function demandStateLabel(value: DemandOrigin & { sourceState: RecruitmentDemandSourceState; deletedAt?: string | null; mergedIntoId?: string | null }): string {
   if (value.deletedAt) return '已删除';
+  if (value.mergedIntoId) return '已归并';
   if (isLocalDemand(value)) return ({ pending: '待审核', approved: '已审核通过', rejected: '已退回' } as Partial<Record<RecruitmentDemandSourceState, string>>)[value.sourceState] || DEMAND_SOURCE_LABELS[value.sourceState];
   return value.sourceState === 'rejected' ? '已拒绝' : DEMAND_SOURCE_LABELS[value.sourceState];
 }
@@ -72,6 +73,8 @@ export function demandDetailIssues(value: Pick<RecruitmentDemandView, 'sourceKin
 }
 export function demandNextStep(value: RecruitmentDemandView): string {
   if (value.deletedAt) return '仅查看历史，原有应聘继续保留';
+  if (value.mergedIntoId) return '查看归并主单';
+  if (value.mergedSourceId && value.remainingCount === 0 && value.hiredCount && value.usable) return '已到岗，核对招聘结果';
   if (value.sourceState === 'withdrawn') return '不再新增录用，在办应聘继续办理';
   if (isLocalDemand(value) && value.sourceState !== 'approved') {
     if (value.sourceState === 'unknown') return '核对需求状态';
@@ -90,7 +93,7 @@ export function demandEventLabel(action: string): string {
   return ({ map: '核对部门、岗位和人数', sync: '同步原单', sync_failed: '同步未完成', superseded: '被更正单替代',
     local_create: '新建需求草稿', local_edit: '更新需求', local_update: '更新需求', local_submit: '提交需求审核', local_submit_approve: '提交并通过需求', local_approve: '需求审核通过',
     local_return: '退回需求修改', local_withdraw: '撤销需求', local_restore: '恢复需求', logical_delete: '删除招聘需求',
-    tracking_change: '登记招聘进度', rename: '修改招聘名称' } as Record<string, string>)[action] || '需求更新';
+    tracking_change: '登记招聘进度', rename: '修改招聘名称', merge_source: '归并到主单', merge_target: '归并招聘需求', unmerge: '取消归并' } as Record<string, string>)[action] || '需求更新';
 }
 
 export function safeDemandSourceLink(value: string | null | undefined): string {

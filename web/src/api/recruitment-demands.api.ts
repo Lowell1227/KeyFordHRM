@@ -1,11 +1,21 @@
 import http from './http';
 import type { Paginated } from '@/types/api.types';
 import type { RecruitmentDemandDeletion, RecruitmentDemandIntentQuery, RecruitmentDemandProgress } from '@/types/recruitment-demand.types';
+import type { RecruitmentDemandMergePreview } from '@/types/recruitment-demand.types';
 import type { RecruitmentDemandApplication, RecruitmentDemandApplicationQuery, RecruitmentDemandDirectories, RecruitmentDemandLocalCreate, RecruitmentDemandLocalUpdate, RecruitmentDemandLocalCommand, RecruitmentDemandMapping, RecruitmentDemandQuery, RecruitmentDemandStatus, RecruitmentDemandSyncInput, RecruitmentDemandSyncResult, RecruitmentDemandView } from '@/types/recruitment-demand.types';
 
 const base = '/recruitment-demands';
 const localError = { skipErrorMessage: true };
 export const recruitmentDemandsApi = {
+  mergePreview(id: string, targetId: string): Promise<RecruitmentDemandMergePreview> {
+    return http.get(`${base}/${encodeURIComponent(id)}/merge-preview`, { params: { targetId }, ...localError }) as unknown as Promise<RecruitmentDemandMergePreview>;
+  },
+  merge(id: string, body: { targetId: string; sourceRevision: number; targetRevision: number; occupiedCount: number; reason: string }): Promise<{ id: string }> {
+    return http.post(`${base}/${encodeURIComponent(id)}/merge`, body, localError) as unknown as Promise<{ id: string }>;
+  },
+  unmerge(id: string, body: { expectedRevision: number; reason: string }): Promise<{ id: string }> {
+    return http.post(`${base}/${encodeURIComponent(id)}/unmerge`, body, localError) as unknown as Promise<{ id: string }>;
+  },
   rename(id: string, body: { expectedRevision: number; name: string; reason: string }): Promise<RecruitmentDemandView> {
     return http.patch(`${base}/${encodeURIComponent(id)}/name`, body, localError) as unknown as Promise<RecruitmentDemandView>;
   },

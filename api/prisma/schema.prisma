@@ -2709,6 +2709,7 @@ model TalentApplication {
 model RecruitmentDemand {
   id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   recruitmentName       String?   @map("recruitment_name") @db.VarChar(100)
+  mergedIntoId          String?   @unique @map("merged_into_id") @db.Uuid
   sourceKind            String    @default("dingtalk") @map("source_kind") @db.VarChar(20)
   organizationKey       String?   @map("organization_key") @db.VarChar(200)
   processCode           String?   @map("process_code") @db.VarChar(200)
@@ -2755,6 +2756,8 @@ model RecruitmentDemand {
   position Position? @relation(fields: [positionId], references: [id], onDelete: Restrict)
   events RecruitmentDemandEvent[]
   nameHistory RecruitmentDemandName[]
+  mergedInto RecruitmentDemand? @relation("RecruitmentDemandMerge", fields: [mergedIntoId], references: [id], onDelete: Restrict)
+  mergedSource RecruitmentDemand? @relation("RecruitmentDemandMerge")
   applications TalentApplication[] @relation("ConfirmedRecruitmentDemand")
   intendedApplications TalentApplication[] @relation("IntendedRecruitmentDemand")
 

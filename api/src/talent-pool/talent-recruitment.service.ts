@@ -238,10 +238,12 @@ export class TalentRecruitmentService {
     return value;
   }
 
-  private async intent(tx: Prisma.TransactionClient, id: string | null | undefined, application: { deptId: string | null; positionName: string }, user: AuthUser) {
+  private async intent(tx: Prisma.TransactionClient, id: string | null | undefined, application: { deptId: string | null; positionName: string },
+    user: AuthUser, intakeDemandId?: string | null) {
     if (!id) return;
     if (!this.demands) throw new ServiceUnavailableException('招聘需求关联尚未就绪，请稍后重试');
-    await this.demands.assertIntent(tx, id, application, user);
+    if (intakeDemandId) await this.demands.assertIntent(tx, id, application, user, intakeDemandId);
+    else await this.demands.assertIntent(tx, id, application, user);
   }
 
   async create(candidateId: string, input: CreateTalentApplicationDto, user: AuthUser) {
@@ -249,7 +251,7 @@ export class TalentRecruitmentService {
   }
 
   /** Source confirmation shares this transaction and the original creation/event rules. */
-  async createInTransaction(tx: Prisma.TransactionClient, candidateId: string, input: CreateTalentApplicationDto, user: AuthUser) {
+  async createInTransaction(tx: Prisma.TransactionClient, candidateId: string, input: CreateTalentApplicationDto, user: AuthUser, intakeDemandId?: string | null) {
       await this.lockLedger(tx);
       await this.lockCandidate(tx, candidateId);
       if (input.requestId) {
@@ -279,7 +281,7 @@ export class TalentRecruitmentService {
         }
       }
       const fields = await this.editableFields(tx, { ownerId, deptId: input.deptId });
-      await this.intent(tx, intentDemandId, { deptId: (fields.deptId as string | null) ?? null, positionName }, user);
+      await this.intent(tx, intentDemandId, { deptId: (fields.deptId as string | null) ?? null, positionName }, user, intakeDemandId);
       const row = await tx.talentApplication.create({ data: {
         candidateId, createdById: actor.id, ownerId, stage: 'screening', revision: 0,
         requestId: input.requestId ?? null, creationFingerprint, positionName, recruitmentBatch, expectedEntryDate, intentDemandId, sourceChannel,
@@ -323,7 +325,7 @@ export class TalentRecruitmentService {
   }
 
   async reuseForIntake(tx: Prisma.TransactionClient, id: string, candidateId: string,
-    input: CreateTalentApplicationDto, expectedRevision: number | undefined, user: AuthUser) {
+    input: CreateTalentApplicationDto, expectedRevision: number | undefined, user: AuthUser, intakeDemandId?: string | null) {
     await this.lockLedger(tx);
     const row = await this.applicationForUpdate(tx, id);
     const actor = await this.actor(tx, user); this.assertWrite(actor);
@@ -336,7 +338,7 @@ export class TalentRecruitmentService {
       throw new ConflictException('原应聘已有不同意向或已进入录用，请打开原应聘核对，不会自动更换招聘需求');
     }
     if (expectedRevision === undefined) throw new ConflictException('请重新选择并核对原应聘的当前版本，再关联本次意向需求');
-    await this.intent(tx, input.intentDemandId, row, user);
+    await this.intent(tx, input.intentDemandId, row, user, intakeDemandId);
     await this.changeApplication(tx, row, { intentDemandId: input.intentDemandId });
     await this.event(tx, { ...row, revision: row.revision + 1 }, actor.id, 'change_intent', row.stage, '收件核对后关联意向需求');
     await this.audit(tx, actor.id, 'update_application', 'talent_application', row.id,
@@ -382,6 +384,9 @@ export class TalentRecruitmentService {
           || !hasActiveTalentAcceptance(row.events)) throw new BadRequestException('本次录用没有可释放的有效占用，或已经到岗，不能终止释放。');
       }
       if (!allowedApplicationActions(actor, row, activeOnboarding).includes(input.action)) throw new BadRequestException('当前阶段不支持此操作，或候选人仍有进行中的入职申请');
+      if (input.action === 'accept_offer' && row.recruitmentDemandId && this.demands) {
+        await this.demands.assertMergedSeatAvailable(tx, row.recruitmentDemandId, row.id, row.candidateId);
+      }
       const note = this.text(input.note, '操作说明', 4000, ['submit_hiring', 'return_hiring', 'reject', 'terminate_offer'].includes(input.action));
       const reserveReasons = input.reserveReasons ?? [];
       if (!Array.isArray(reserveReasons) || reserveReasons.length > 4 || new Set(reserveReasons).size !== reserveReasons.length

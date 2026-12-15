@@ -17,6 +17,12 @@ export const currentRecruitmentDemandSql = Prisma.sql`CASE
       ELSE a.recruitment_demand_id END
   ELSE COALESCE(a.recruitment_demand_id, a.intent_demand_id) END`;
 
+export function inRecruitmentDemandScope(field: Prisma.Sql, demandId: string) {
+  return Prisma.sql`(${field}) IN (
+    SELECT d.id FROM recruitment_demands d WHERE d.id = ${demandId}::uuid OR d.merged_into_id = ${demandId}::uuid
+  )`;
+}
+
 export const recruitmentProgressCategorySql = Prisma.sql`CASE
   WHEN seat.action = 'accept_offer' AND a.stage = 'hired' THEN 'hired'
   WHEN seat.action = 'accept_offer' THEN 'accepted'

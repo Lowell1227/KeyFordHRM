@@ -16,6 +16,7 @@ function eventDetails(event: RecruitmentDemandEvent, previous?: RecruitmentDeman
     ['requestedHeadcount', '申请人数'], ['approvedHeadcount', '批准人数'], ['requestReason', '招聘原因'],
   ] as const;
   const details: string[] = [];
+  if (current?.relatedDemandName) details.push('关联需求：' + current.relatedDemandName);
   if (event.action === 'rename' && current?.recruitmentName) {
     details.push('招聘名称：' + (current.previousRecruitmentName ? current.previousRecruitmentName + ' → ' : '') + current.recruitmentName);
   }
@@ -36,7 +37,8 @@ function eventDetails(event: RecruitmentDemandEvent, previous?: RecruitmentDeman
     const label = ({ local_create: '招聘原因', local_update: '修改说明', local_edit: '修改说明',
       local_submit: '提交说明', local_submit_approve: '审核意见', local_approve: '审核意见',
       local_return: '退回意见', local_withdraw: '撤销原因', local_restore: '恢复原因', tracking_change: '办理说明',
-      logical_delete: '删除原因', rename: '修改原因' } as Record<string, string>)[event.action] || '办理说明';
+      logical_delete: '删除原因', rename: '修改原因', merge_source: '归并原因', merge_target: '归并原因',
+      unmerge: '取消原因' } as Record<string, string>)[event.action] || '办理说明';
     details.push(label + '：' + event.reason);
   }
   return details;

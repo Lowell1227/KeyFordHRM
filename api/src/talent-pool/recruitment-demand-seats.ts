@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 
-interface DemandCapacity { id: string; approvedHeadcount: number | null; usable: boolean }
+interface DemandCapacity { id: string; approvedHeadcount: number | null; usable: boolean; mergedSourceId?: string | null }
 interface ApplicationSeatFact {
   id: string; recruitmentDemandId: string | null; stage: string;
   events: ReadonlyArray<{ action: string; version: number }>;
@@ -14,7 +14,8 @@ export function summarizeRecruitmentDemandSeats(demand: DemandCapacity, applicat
   let occupiedCount = 0, hiredCount = 0;
   const counted = new Set<string>();
   for (const application of applications) {
-    if (application.recruitmentDemandId !== demand.id || counted.has(application.id)) continue;
+    if ((application.recruitmentDemandId !== demand.id && application.recruitmentDemandId !== demand.mergedSourceId)
+      || counted.has(application.id)) continue;
     counted.add(application.id);
     const latest = application.events.filter(event => ['accept_offer', 'terminate_offer'].includes(event.action))
       .sort((a, b) => b.version - a.version)[0];
@@ -33,7 +34,7 @@ export async function attachRecruitmentDemandSeats<T extends DemandCapacity>(
 ): Promise<Array<T & RecruitmentDemandSeatCounts>> {
   if (!rows.length) return [];
   const applications = await db.talentApplication.findMany({
-    where: { recruitmentDemandId: { in: [...new Set(rows.map(row => row.id))] } },
+    where: { recruitmentDemandId: { in: [...new Set(rows.flatMap(row => row.mergedSourceId ? [row.id, row.mergedSourceId] : [row.id]))] } },
     select: { id: true, recruitmentDemandId: true, stage: true, events: {
       where: { action: { in: ['accept_offer', 'terminate_offer'] } }, orderBy: { version: 'desc' }, take: 1,
       select: { action: true, version: true },
@@ -46,5 +47,7 @@ export async function attachRecruitmentDemandSeats<T extends DemandCapacity>(
     group.push(application);
     byDemand.set(application.recruitmentDemandId, group);
   }
-  return rows.map(row => ({ ...row, ...summarizeRecruitmentDemandSeats(row, byDemand.get(row.id) ?? []) }));
+  return rows.map(row => ({ ...row, ...summarizeRecruitmentDemandSeats(row, [
+    ...(byDemand.get(row.id) ?? []), ...(row.mergedSourceId ? byDemand.get(row.mergedSourceId) ?? [] : []),
+  ]) }));
 }

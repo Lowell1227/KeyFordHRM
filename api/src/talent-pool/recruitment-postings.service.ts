@@ -82,7 +82,9 @@ export class RecruitmentPostingsService {
   async list(query: RecruitmentPostingQueryDto, user: AuthUser) {
     await assertRecruitmentEditor(this.db, user);
     const keyword = query.keyword?.trim();
-    const where: Prisma.RecruitmentPostingWhereInput = { ...(query.demandId ? { demandId: query.demandId } : {}), ...(keyword ? { OR:
+    const mergedSource = query.demandId ? await this.db.recruitmentDemand.findUnique({ where: { mergedIntoId: query.demandId }, select: { id: true } }) : null;
+    const demandFilter = mergedSource && query.demandId ? { in: [query.demandId, mergedSource.id] } : query.demandId;
+    const where: Prisma.RecruitmentPostingWhereInput = { ...(demandFilter ? { demandId: demandFilter } : {}), ...(keyword ? { OR:
       ['name', 'channel', 'url', 'externalId'].map(field => ({ [field]: { contains: keyword, mode: 'insensitive' } })) } : {}) };
     const [rows, total] = await this.db.$transaction([this.db.recruitmentPosting.findMany({ where, orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       skip: (query.page - 1) * query.pageSize, take: query.pageSize }), this.db.recruitmentPosting.count({ where })]);

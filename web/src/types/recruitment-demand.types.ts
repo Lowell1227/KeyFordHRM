@@ -18,6 +18,7 @@ export interface RecruitmentDemandEvent {
     positionName?: string | null;
     recruitmentName?: string | null;
     previousRecruitmentName?: string | null;
+    relatedDemandName?: string | null;
     requestedHeadcount?: number | null;
     approvedHeadcount?: number | null;
     requestReason?: string | null;
@@ -41,6 +42,8 @@ export interface RecruitmentDemandView {
   positionId: string | null;
   positionName: string | null;
   recruitmentName?: string | null;
+  mergedIntoId?: string | null;
+  mergedSourceId?: string | null;
   approvedHeadcount: number | null;
   requestedHeadcount?: number | null;
   requestReason?: string | null;
@@ -101,7 +104,16 @@ export interface RecruitmentDemandDirectories {
   departments: Array<{ id: string; name: string; fullPath?: string }>;
   positions: Array<{ id: string; code: string; name: string }>;
 }
-export interface RecruitmentDemandQuery { recordScope?: 'current' | 'deleted'; keyword?: string; status?: RecruitmentDemandSourceState; trackingState?: RecruitmentDemandTrackingState; page?: number; pageSize?: number }
+export interface RecruitmentDemandQuery { recordScope?: 'current' | 'merged' | 'deleted'; keyword?: string; status?: RecruitmentDemandSourceState; trackingState?: RecruitmentDemandTrackingState; page?: number; pageSize?: number }
+interface RecruitmentDemandMergeSide { id: string; revision: number; name: string; formalPositionName: string; createdAt: string }
+export interface RecruitmentDemandMergePreview {
+  source: RecruitmentDemandMergeSide;
+  target: RecruitmentDemandMergeSide;
+  approvedHeadcount: number;
+  occupiedCount: number;
+  hiredCount: number;
+  remainingCount: number;
+}
 export interface RecruitmentDemandDeletion { id: string; revision: number; deletedAt: string; deletedById: string; deletionReason: string }
 export interface RecruitmentDemandMapping { expectedRevision: number; deptId: string; positionId: string; approvedHeadcount: number; reason: string }
 export type RecruitmentDemandApplicationCategory = 'screening' | 'interviewing' | 'hiring_review' | 'awaiting_reply' | 'accepted' | 'terminated' | 'hired';

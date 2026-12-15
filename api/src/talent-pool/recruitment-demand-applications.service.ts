@@ -6,7 +6,7 @@ import { PaginationDto, type Paginated } from '@/common/dto/pagination.dto';
 import { PrismaService } from '@/prisma/prisma.service';
 import { assertRecruitmentReader, canEditRecruitment } from './talent-recruitment-policy';
 import { summarizeRecruitmentDemandSeats } from './recruitment-demand-seats';
-import { recruitmentSeatJoin as latestSeat, currentRecruitmentDemandSql, recruitmentProgressCategorySql as categoryExpression } from './recruitment-progress-sql';
+import { recruitmentSeatJoin as latestSeat, currentRecruitmentDemandSql, inRecruitmentDemandScope, recruitmentProgressCategorySql as categoryExpression } from './recruitment-progress-sql';
 
 export const RECRUITMENT_DEMAND_APPLICATION_CATEGORIES = ['screening', 'interviewing', 'hiring_review', 'awaiting_reply', 'accepted', 'terminated', 'hired'] as const;
 export type RecruitmentDemandApplicationCategory = typeof RECRUITMENT_DEMAND_APPLICATION_CATEGORIES[number];
@@ -39,17 +39,18 @@ export class RecruitmentDemandApplicationsService {
   async progress(id: string, user: AuthUser) {
     return this.prisma.$transaction(async tx => {
       const actor = await assertRecruitmentReader(tx, user);
-      if (!await tx.recruitmentDemand.findUnique({ where: { id }, select: { id: true } })) throw new NotFoundException('招聘需求不存在');
+      const demand = await tx.recruitmentDemand.findUnique({ where: { id }, select: { mergedSource: { select: { id: true } } } });
+      if (!demand) throw new NotFoundException('招聘需求不存在');
       const rows = await tx.$queryRaw<Array<{ category: string | null; total: bigint }>>(Prisma.sql`
         SELECT (${categoryExpression}) AS category, COUNT(*)::bigint AS total
         FROM talent_applications a ${latestSeat}
-        WHERE (${currentRecruitmentDemandSql}) = ${id}::uuid GROUP BY (${categoryExpression})`);
+        WHERE ${inRecruitmentDemandScope(currentRecruitmentDemandSql, id)} GROUP BY (${categoryExpression})`);
       const applications: Record<string, number> = Object.fromEntries(RECRUITMENT_DEMAND_APPLICATION_CATEGORIES.map(key => [key, 0]));
       for (const row of rows) applications[row.category ?? 'other'] = Number(row.total);
       let intakes: Record<string, number> | null = null;
       if (canEditRecruitment(actor)) {
         intakes = { awaiting_resume: 0, pending_review: 0, needs_material: 0 };
-        const intakeRows = await tx.recruitmentIntake.groupBy({ by: ['state'], where: { demandId: id, deletedAt:null,materialExpiredAt:null,
+        const intakeRows = await tx.recruitmentIntake.groupBy({ by: ['state'], where: { demandId: demand.mergedSource ? { in: [id, demand.mergedSource.id] } : id, deletedAt:null,materialExpiredAt:null,
           state: { in: ['awaiting_resume', 'pending_review', 'needs_material'] }, associatedToId: null }, _count: { _all: true } });
         for (const row of intakeRows) intakes[row.state] = row._count._all;
       }
@@ -64,7 +65,7 @@ export class RecruitmentDemandApplicationsService {
       if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 || !Number.isSafeInteger(skip)
         || (query.category !== undefined && !RECRUITMENT_DEMAND_APPLICATION_CATEGORIES.includes(query.category))) throw new BadRequestException('关联进度筛选或分页参数无效');
       if (!await tx.recruitmentDemand.findUnique({ where: { id }, select: { id: true } })) throw new NotFoundException('招聘需求不存在');
-      const matching = Prisma.sql`(${currentRecruitmentDemandSql}) = ${id}::uuid
+      const matching = Prisma.sql`${inRecruitmentDemandScope(currentRecruitmentDemandSql, id)}
         ${query.category ? Prisma.sql`AND (${categoryExpression}) = ${query.category}` : Prisma.empty}`;
       // Count and page use the same event classification inside one consistent read snapshot.
       const [count] = await tx.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
