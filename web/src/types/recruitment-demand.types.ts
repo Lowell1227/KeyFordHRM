@@ -16,6 +16,8 @@ export interface RecruitmentDemandEvent {
   details?: {
     departmentName?: string | null;
     positionName?: string | null;
+    recruitmentName?: string | null;
+    previousRecruitmentName?: string | null;
     requestedHeadcount?: number | null;
     approvedHeadcount?: number | null;
     requestReason?: string | null;
@@ -38,6 +40,7 @@ export interface RecruitmentDemandView {
   departmentFullPath?: string | null;
   positionId: string | null;
   positionName: string | null;
+  recruitmentName?: string | null;
   approvedHeadcount: number | null;
   requestedHeadcount?: number | null;
   requestReason?: string | null;

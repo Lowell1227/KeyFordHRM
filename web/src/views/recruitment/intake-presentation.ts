@@ -62,7 +62,7 @@ export function intakeListAction(row: RecruitmentIntake) {
   return { awaiting_resume: '补充简历', pending_review: '核对入库', needs_material: '补充资料', closed: '查看详情' }[row.state];
 }
 export function intakeListDemand(row: RecruitmentIntake) {
-  return { position: row.demand?.positionName || row.positionName || '岗位待确认',
+  return { position: row.demand?.recruitmentName || row.demand?.positionName || row.positionName || '岗位待确认',
     context: !row.demandId ? '未选需求' : !row.demand ? '需求待核实' : row.demand.deleted ? '需求已删除' : row.demand.departmentName || '需求部门待核实' };
 }
 export function intakeCanMerge(row:RecruitmentIntake){return !row.deletedAt&&!row.materialExpiredAt&&!row.associatedToId&&!row.candidateId&&row.parseStatus!=='processing'&&['awaiting_resume','pending_review','needs_material'].includes(row.state);}

@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { type INestApplication, ValidationPipe } from '@nestjs/common';
@@ -13,6 +13,8 @@ import { RecruitmentDemandsService } from './recruitment-demands.service';
 import { RecruitmentDemandApplicationsService } from './recruitment-demand-applications.service';
 import { TalentRecruitmentService } from './talent-recruitment.service';
 import { TalentRecruitmentController } from './talent-recruitment.controller';
+import { RecruitmentPostingsController } from './recruitment-postings.controller';
+import { RecruitmentPostingsService } from './recruitment-postings.service';
 
 describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
   let container: StartedPostgreSqlContainer | undefined;
@@ -25,7 +27,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     listIds: jest.fn(), readInstance: jest.fn(), verifyForSubmission: jest.fn() };
 
   beforeAll(async () => {
-    container = await new PostgreSqlContainer('postgres:15-alpine').withDatabase('hrm_local_demands_owned_test').withStartupTimeout(60000).start();
+    container = await new PostgreSqlContainer('postgres:14-alpine').withDatabase('hrm_local_demands_owned_test').withStartupTimeout(60000).start();
     const databaseUrl = container.getConnectionUri(), url = new URL(databaseUrl);
     if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.pathname !== '/hrm_local_demands_owned_test') throw new Error('Owned loopback database required');
     try {
@@ -49,9 +51,10 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     departmentId = (await db.department.create({ data: { name: 'Synthetic local department' } })).id;
     positionId = (await db.position.create({ data: { code: 'LOCAL-SYN', name: 'Synthetic local position' } })).id;
     service = new RecruitmentDemandsService(db, gateway);
-    const module = await Test.createTestingModule({ controllers: [RecruitmentDemandsController, TalentRecruitmentController], providers: [
+    const module = await Test.createTestingModule({ controllers: [RecruitmentDemandsController, TalentRecruitmentController, RecruitmentPostingsController], providers: [
       { provide: RecruitmentDemandsService, useValue: service }, { provide: RecruitmentDemandApplicationsService, useValue: new RecruitmentDemandApplicationsService(db) },
       { provide: TalentRecruitmentService, useValue: new TalentRecruitmentService(db, service) },
+      { provide: RecruitmentPostingsService, useValue: new RecruitmentPostingsService(db, service) },
     ] }).compile();
     app = module.createNestApplication({ logger: false });
     app.use((req, _res, next) => { req.user = identities.get(req.headers['x-test-user']); next(); });
@@ -84,6 +87,111 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     return { recruitment, application };
   }
 
+  const rename = (actor: AuthUser, id: string, body: object) => request(app.getHttpServer())
+    .patch(`/recruitment-demands/${id}/name`).set('x-test-user', actor.id).send(body);
+
+  it('renames only the recruitment label, finds previous partial names, and preserves hiring evidence and seats', async () => {
+    const demand = await approvedLocal(), fixture = await applicationFixture();
+    const original = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
+    const submitted = await fixture.recruitment.act(fixture.application.id, { expectedRevision: 0, action: 'submit_hiring', note: 'Synthetic hiring decision',
+      recruitmentDemandId: demand.id, expectedDemandRevision: demand.revision }, editor);
+    const beforeEvents = await db.recruitmentDemandEvent.findMany({ where: { demandId: demand.id }, orderBy: { revision: 'asc' } });
+    const first = (await rename(editor, demand.id, { expectedRevision: demand.revision, name: '  Synthetic tennis designer  ', reason: 'Synthetic label clarification' }).expect(200)).body;
+    expect(first).toMatchObject({ id: demand.id, recruitmentName: 'Synthetic tennis designer', positionId, positionName: 'Synthetic local position',
+      sourceState: 'approved', approvedHeadcount: 2, revision: demand.revision + 1 });
+    const second = (await rename(editor, demand.id, { expectedRevision: first.revision, name: 'Synthetic sports designer', reason: 'Synthetic second clarification' }).expect(200)).body;
+    for (const keyword of ['TENNIS', 'sports', 'local position']) {
+      const result = (await api(editor).get(`?keyword=${encodeURIComponent(keyword)}`).expect(200)).body;
+      expect(result.items.some(row => row.id === demand.id)).toBe(true);
+    }
+    const stored = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
+    for (const key of ['positionId', 'deptId', 'approvedHeadcount', 'approvedAt', 'sourceFingerprint', 'mappedFingerprint', 'approvedById', 'submittedById', 'sourceState']) {
+      expect(stored[key]).toEqual(original[key]);
+    }
+    const after = await db.talentApplication.findUniqueOrThrow({ where: { id: fixture.application.id } });
+    expect(after.recruitmentDemandSnapshot).toEqual(submitted.recruitmentDemandSnapshot);
+    expect(await db.recruitmentDemandEvent.findMany({ where: { id: { in: beforeEvents.map(event => event.id) } }, orderBy: { revision: 'asc' } })).toEqual(beforeEvents);
+    const detail = (await api(editor).get(`/${demand.id}`).expect(200)).body;
+    expect(detail.events.at(-1)).toMatchObject({ action: 'rename', reason: 'Synthetic second clarification',
+      details: { previousRecruitmentName: 'Synthetic tennis designer', recruitmentName: 'Synthetic sports designer' } });
+    expect(detail).toMatchObject({ remainingCount: 2 });
+    const next = await applicationFixture();
+    expect((await api(editor).get(`/options?applicationId=${next.application.id}&keyword=sports`).expect(200)).body.items.some(row => row.id === demand.id)).toBe(true);
+    await expect(next.recruitment.act(next.application.id, { expectedRevision: 0, action: 'submit_hiring', note: 'Synthetic later submission',
+      recruitmentDemandId: demand.id, expectedDemandRevision: second.revision }, editor)).resolves.toMatchObject({ stage: 'hiring_review' });
+  });
+
+  it('rejects unauthorized, stale, invalid, non-approved and source-owned name changes', async () => {
+    const demand = await approvedLocal();
+    const body = { expectedRevision: demand.revision, name: 'Synthetic new label', reason: 'Synthetic reason' };
+    await rename(reader, demand.id, body).expect(403);
+    await rename(reviewer, demand.id, body).expect(403);
+    await rename(editor, demand.id, { ...body, expectedRevision: demand.revision - 1 }).expect(409);
+    for (const name of ['', '   ', 'x'.repeat(101), 'invalid\nname']) await rename(editor, demand.id, { ...body, name }).expect(400);
+    await rename(editor, demand.id, { ...body, reason: '  ' }).expect(400);
+    await rename(editor, demand.id, { ...body, positionId: randomUUID() }).expect(400);
+    const draft = (await api(editor).create(payload()).expect(201)).body;
+    await rename(editor, draft.id, { ...body, expectedRevision: draft.revision }).expect(400);
+    const external = await db.recruitmentDemand.create({ data: { sourceKind: 'dingtalk', organizationKey: 'fictional', processCode: 'fictional',
+      instanceId: randomUUID(), lastSyncedAt: new Date(), sourceState: 'approved', sourceFingerprint: 'a'.repeat(64), deptId: departmentId, positionId, approvedHeadcount: 2 } });
+    await rename(editor, external.id, { ...body, expectedRevision: external.revision }).expect(400);
+  });
+
+  it('serializes concurrent renames and treats the unchanged label as a no-op', async () => {
+    const demand = await approvedLocal();
+    const body = { expectedRevision: demand.revision, name: 'Synthetic race label', reason: 'Synthetic reason' };
+    const results = await Promise.all([rename(editor, demand.id, body), rename(secondEditor, demand.id, { ...body, name: 'Synthetic other race label' })]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+    const latest = (await api(editor).get(`/${demand.id}`).expect(200)).body;
+    const same = (await rename(editor, demand.id, { ...body, name: latest.recruitmentName, expectedRevision: latest.revision }).expect(200)).body;
+    expect(same.revision).toBe(latest.revision);
+    expect(await db.recruitmentDemandEvent.count({ where: { demandId: demand.id, action: 'rename' } })).toBe(1);
+    await api(editor).act(demand.id, { expectedRevision: latest.revision, action: 'withdraw', reason: 'Synthetic closure' }).expect(201);
+    await rename(editor, demand.id, { ...body, expectedRevision: latest.revision + 1 }).expect(400);
+  });
+
+  (process.env.RECRUITMENT_NAME_UI === '1' ? it : it.skip)('uses real isolated HTTP and PostgreSQL for the three-size rename UI', async () => {
+    const web = path.resolve(__dirname, '../../../web');
+    const { chromium } = require(path.join(web, 'node_modules/playwright'));
+    const vite = spawn(process.execPath, [path.join(web, 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '5202', '--strictPort'], { cwd: web, windowsHide: true, stdio: 'ignore' });
+    let browser: any;
+    try {
+      for (let n = 0; n < 80; n++) { try { if ((await fetch('http://127.0.0.1:5202')).ok) break; } catch {} await new Promise(resolve => setTimeout(resolve, 250)); }
+      await app.listen(0, '127.0.0.1'); const origin = await app.getUrl();
+      const demand = await approvedLocal(); let title = 'Synthetic local position';
+      browser = await chromium.launch();
+      for (const width of [1440, 1024, 390]) {
+        const context = await browser.newContext({ viewport: { width, height: 900 } }), page = await context.newPage();
+        await page.addInitScript(() => { localStorage.setItem('token', 'synthetic-isolated-identity'); localStorage.setItem('expiresAt', String(Date.now()+600000)); });
+        await page.route('**/api/v1/**', async route => {
+          const url = new URL(route.request().url()), pathname = url.pathname.replace('/api/v1', '');
+          if (pathname === '/auth/me') return route.fulfill({ json: { code: 0, data: { ...editor, businessCapabilities: {} } } });
+          const response = await route.fetch({ url: origin + pathname + url.search, headers: { ...route.request().headers(), 'x-test-user': editor.id } });
+          const data = await response.json();
+          return route.fulfill({ status: response.status(), json: response.ok() ? { code: 0, data } : data });
+        });
+        await page.goto(`http://127.0.0.1:5202/recruitment/demands?demandId=${demand.id}`);
+        const detail = page.getByRole('dialog', { name: '招聘需求详情', exact: true });
+        await detail.getByRole('button', { name: '修改名称', exact: true }).click();
+        const dialog = page.getByRole('dialog', { name: '修改名称', exact: true });
+        const name = `Synthetic UI designer ${width}`;
+        await dialog.getByRole('textbox', { name: '新名称', exact: true }).fill(name);
+        await dialog.getByRole('textbox', { name: '修改原因', exact: true }).fill('Synthetic UI label correction');
+        expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+        await page.screenshot({ path: path.join(web, `test-results/demand-rename/real-form-${width}.png`), animations: 'disabled' });
+        await dialog.getByRole('button', { name: '保存', exact: true }).click();
+        await dialog.waitFor({ state: 'hidden' });
+        await detail.getByRole('heading', { name, exact: true }).waitFor();
+        await detail.getByText('办理记录', { exact: true }).click();
+        await detail.getByText(`招聘名称：${title} → ${name}`, { exact: true }).waitFor();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth+1)).toBe(true);
+        const stored = await db.recruitmentDemand.findUniqueOrThrow({ where: { id: demand.id } });
+        expect(stored).toMatchObject({ recruitmentName: name, positionId, sourceState: 'approved', approvedHeadcount: 2 });
+        title = name; await context.close();
+      }
+    } finally { await browser?.close(); vite.kill(); }
+  }, 120000);
+
   it('gives narrow hiring confirmers only approved association evidence, not the local demand request context', async () => {
     const demand = await approvedLocal(), fixture = await applicationFixture();
     const submitted = await fixture.recruitment.act(fixture.application.id, { expectedRevision: 0, action: 'submit_hiring', note: 'Synthetic hiring decision',
@@ -96,7 +204,7 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
       expect(narrow.recruitmentDemandCurrent).not.toHaveProperty(field);
     }
     expect(full.recruitmentDemandCurrent).toMatchObject({ requestReason: 'Synthetic local business justification', requestedHeadcount: 2,
-      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw', 'delete'] });
+      createdById: editor.id, submittedById: editor.id, approvedById: reviewer.id, allowedActions: ['withdraw', 'rename', 'delete'] });
     expect(narrow.recruitmentDemandSnapshot).toEqual(submitted.recruitmentDemandSnapshot);
     await api(hiringConfirmer).get('').expect(403);
     await request(app.getHttpServer()).get(path).set('x-test-user', reviewer.id).expect(403);

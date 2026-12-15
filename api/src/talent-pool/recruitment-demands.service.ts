@@ -10,6 +10,7 @@ import { type RecruitmentDemandGateway, type RecruitmentDemandSource, type Recru
 import { attachRecruitmentDemandSeats } from './recruitment-demand-seats';
 import { isUUID } from 'class-validator';
 import { recruitmentDemandWorkbenchWhere } from './talent-workbench.service';
+import { RenameRecruitmentDemandDto } from './recruitment-demands.dto';
 
 const directoryInclude = {
   department: { select: { id: true, name: true, fullPath: true, isActive: true } },
@@ -103,6 +104,7 @@ export class RecruitmentDemandsService {
     if (row.sourceState === 'pending' && canReviewRecruitmentDemand(actor) && row.submittedById
       && (row.submittedById !== actor.id || row.createdById === actor.id)) actions.push('approve', 'return');
     if (edit && ['pending', 'approved'].includes(row.sourceState)) actions.push('withdraw');
+    if (edit && row.sourceState === 'approved' && !this.issues(row).length) actions.push('rename');
     return actions;
   }
 
@@ -112,7 +114,7 @@ export class RecruitmentDemandsService {
       instanceId: row.instanceId, sourceState: row.sourceState,
       rawDepartment: row.rawDepartment, rawPosition: row.rawPosition, rawHeadcount: row.rawHeadcount,
       deptId: row.deptId, departmentName: row.department?.name ?? null, departmentFullPath: row.department?.fullPath ?? null,
-      positionId: row.positionId, positionName: row.position?.name ?? null, trackingState: row.trackingState ?? 'recruiting',
+      positionId: row.positionId, positionName: row.position?.name ?? null, recruitmentName: row.recruitmentName ?? null, trackingState: row.trackingState ?? 'recruiting',
       approvedHeadcount: row.approvedHeadcount, usable: issues.length === 0, issues, approvedAt: row.approvedAt?.toISOString() ?? null,
       sourceLink: row.sourceLink, lastSyncedAt: row.lastSyncedAt?.toISOString() ?? null,
       requestedHeadcount: row.requestedHeadcount ?? null, requestReason: row.requestReason ?? null, createdById: row.createdById ?? null,
@@ -155,7 +157,8 @@ export class RecruitmentDemandsService {
   private keyword(keyword?: string): Prisma.RecruitmentDemandWhereInput {
     const value = keyword?.trim();
     return value ? { OR: [
-      ...['instanceId', 'rawDepartment', 'rawPosition'].map(field => ({ [field]: { contains: value, mode: 'insensitive' } })),
+      ...['instanceId', 'rawDepartment', 'rawPosition', 'recruitmentName'].map(field => ({ [field]: { contains: value, mode: 'insensitive' } })),
+      { nameHistory: { some: { name: { contains: value, mode: 'insensitive' } } } },
       { department: { is: { name: { contains: value, mode: 'insensitive' } } } },
       { position: { is: { name: { contains: value, mode: 'insensitive' } } } },
       ...(isUUID(value) ? [{ id: value }] : []),
@@ -221,6 +224,7 @@ export class RecruitmentDemandsService {
       return { id: event.id, action: event.action, revision: event.revision, actorId: event.actorId,
         createdAt: event.createdAt.toISOString(), actorName: names.get(event.actorId) ?? null, reason: event.reason,
         details: { departmentName: string('departmentFullPath') || string('departmentName'), positionName: string('positionName'),
+          recruitmentName: string('recruitmentName'), previousRecruitmentName: string('previousRecruitmentName'),
           requestedHeadcount: number('requestedHeadcount'), approvedHeadcount: number('approvedHeadcount'), requestReason: string('requestReason'),
           trackingState: tracking('trackingState'), previousTrackingState: tracking('previousTrackingState') } };
     }) };
@@ -264,9 +268,9 @@ export class RecruitmentDemandsService {
     if (!row) return null;
     const full = this.view(row, undefined, actor);
     if (canReadRecruitmentDemand(actor)) return (await attachRecruitmentDemandSeats(tx, [full]))[0];
-    const { id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, approvedHeadcount,
+    const { id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, recruitmentName, approvedHeadcount,
       sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt } = full;
-    return (await attachRecruitmentDemandSeats(tx, [{ id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName,
+    return (await attachRecruitmentDemandSeats(tx, [{ id, revision, sourceKind, instanceId, deptId, departmentName, positionId, positionName, recruitmentName,
       approvedHeadcount, sourceState, usable, issues, approvedAt, sourceLink, lastSyncedAt, deletedAt }]))[0];
   }
 
@@ -324,6 +328,22 @@ export class RecruitmentDemandsService {
         requestedHeadcount: fields.headcount, requestReason: fields.reason, createdById: actor.id }, include: directoryInclude });
       await this.record(tx, row, actor.id, 'local_create', fields.reason);
       return (await attachRecruitmentDemandSeats(tx, [this.view(row, undefined, actor)]))[0];
+    }, transactionOptions);
+  }
+
+  async rename(id: string, input: RenameRecruitmentDemandDto, user: AuthUser) {
+    return this.prisma.$transaction(async tx => {
+      await this.lock(tx); const actor = await this.editorAfterLock(tx, user);
+      const row = await this.get(tx, id); this.revision(row, input.expectedRevision);
+      if (!this.localActions(row, actor).includes('rename')) throw new BadRequestException('仅有效且已审核通过的HRM需求可修改招聘名称');
+      const name = typeof input.name === 'string' ? input.name.trim() : '', reason = typeof input.reason === 'string' ? input.reason.trim() : '';
+      if (!name || name.length > 100 || /[\u0000-\u001f\u007f]/u.test(name) || !reason || reason.length > 1000) throw new BadRequestException('请填写100字以内的新名称和修改原因');
+      const previousRecruitmentName = row.recruitmentName || row.position!.name;
+      if (name === previousRecruitmentName) return (await attachRecruitmentDemandSeats(tx, [this.view(row, undefined, actor)]))[0];
+      await tx.recruitmentDemandName.createMany({ data: [{ demandId: id, name: previousRecruitmentName }], skipDuplicates: true });
+      const updated = await tx.recruitmentDemand.update({ where: { id }, data: { recruitmentName: name, revision: row.revision + 1 }, include: directoryInclude });
+      await this.record(tx, updated, actor.id, 'rename', reason, { previousRecruitmentName });
+      return (await attachRecruitmentDemandSeats(tx, [this.view(updated, undefined, actor)]))[0];
     }, transactionOptions);
   }
 
@@ -509,14 +529,16 @@ export class RecruitmentDemandsService {
       mainInstanceId: text(source.mainInstanceId, 200), bizAction: text(source.bizAction, 50), supersedesInstanceId };
   }
 
-  private async record(tx: Prisma.TransactionClient, row: Demand, actorId: string, action: string, reason: string | null = null) {
+  private async record(tx: Prisma.TransactionClient, row: Demand, actorId: string, action: string, reason: string | null = null, extra: { previousRecruitmentName?: string } = {}) {
     const snapshot = { ...this.view(row), sourceFingerprint: row.sourceFingerprint, mappedFingerprint: row.mappedFingerprint,
       supersedesInstanceId: row.supersedesInstanceId, supersededByInstanceId: row.supersededByInstanceId, syncIssue: row.syncIssue,
       processCode: row.processCode, mainInstanceId: row.mainInstanceId, bizAction: row.bizAction,
-      sourceCreatedAt: row.sourceCreatedAt?.toISOString() ?? null, sourceUpdatedAt: row.sourceUpdatedAt?.toISOString() ?? null };
+      sourceCreatedAt: row.sourceCreatedAt?.toISOString() ?? null, sourceUpdatedAt: row.sourceUpdatedAt?.toISOString() ?? null, ...extra };
     await tx.recruitmentDemandEvent.create({ data: { demandId: row.id, actorId, action, revision: row.revision, snapshot, reason } });
     await tx.auditLog.create({ data: { userId: actorId, action: `recruitment_demand_${action}`, entityType: 'recruitment_demand', entityId: row.id,
-      newValue: { revision: row.revision, sourceState: row.sourceState, sourceFingerprint: row.sourceFingerprint, syncIssue: row.syncIssue } } });
+      ...(extra.previousRecruitmentName ? { oldValue: { recruitmentName: extra.previousRecruitmentName } } : {}),
+      newValue: { revision: row.revision, sourceState: row.sourceState, sourceFingerprint: row.sourceFingerprint, syncIssue: row.syncIssue,
+        ...(action === 'rename' ? { recruitmentName: row.recruitmentName, reason } : {}) } } });
   }
 
   private async markIssue(tx: Prisma.TransactionClient, row: Demand, actorId: string, issue: string) {

@@ -8,7 +8,7 @@ import { recruitmentAnalyticsApi, type RecruitmentAnalyticsApplication, type Rec
 import { recruitmentDemandsApi } from '@/api/recruitment-demands.api';
 import type { RecruitmentDemandView } from '@/types/recruitment-demand.types';
 import { APPLICATION_STAGE_LABELS, TALENT_SOURCE_LABELS, type TalentApplicationStage, type TalentSourceChannel } from '@/types/talent.types';
-import { demandErrorMessage } from '../demand-presentation';
+import { demandErrorMessage, demandName } from '../demand-presentation';
 import { formatDate } from '@/utils/date';
 import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
@@ -90,7 +90,7 @@ onBeforeUnmount(() => { ++epoch; ++summarySequence; ++detailSequence; ++director
     <el-alert v-if="!canRead" title="当前无权查看招聘渠道分析" type="warning" :closable="false" />
     <template v-else>
       <el-form class="filters" label-position="top" @submit.prevent="search">
-        <el-form-item v-if="!demandId" label="招聘需求" :error="directoryError"><el-select v-model="filters.demandId" clearable filterable remote :remote-method="findDemands" :loading="demandLoading" :fit-input-width="true" placeholder="全部需求" aria-label="分析招聘需求"><el-option v-for="demand in demands" :key="demand.id" :value="demand.id" :label="`${demand.departmentName || '部门待核对'} / ${demand.positionName || '岗位待核对'} · ${demand.id.slice(0, 8)}`" /></el-select></el-form-item>
+        <el-form-item v-if="!demandId" label="招聘需求" :error="directoryError"><el-select v-model="filters.demandId" clearable filterable remote :remote-method="findDemands" :loading="demandLoading" :fit-input-width="true" placeholder="全部需求" aria-label="分析招聘需求"><el-option v-for="demand in demands" :key="demand.id" :value="demand.id" :label="`${demand.departmentName || '部门待核对'} / ${demandName(demand)} · ${demand.id.slice(0, 8)}`" /></el-select></el-form-item>
         <el-form-item label="应聘来源"><el-select v-model="filters.source" clearable :fit-input-width="true" placeholder="全部来源" aria-label="分析应聘来源"><el-option label="待确认来源" value="__unknown__" /><el-option v-for="(label, source) in TALENT_SOURCE_LABELS" :key="source" :value="source" :label="label" /></el-select></el-form-item>
         <el-form-item label="登记开始日"><el-date-picker v-model="filters.from" type="date" value-format="YYYY-MM-DD" placeholder="开始日期" aria-label="应聘登记开始日" /></el-form-item>
         <el-form-item label="登记结束日"><el-date-picker v-model="filters.to" type="date" value-format="YYYY-MM-DD" placeholder="结束日期" aria-label="应聘登记结束日" /></el-form-item>
