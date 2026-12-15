@@ -38,7 +38,7 @@ function select(row: any, fields?: any): any {
     [key, value === true ? structuredClone(row[key]) : select(row[key], value.select)]));
 }
 function fixture() {
-  const user = (id: string, key: string) => ({ id, name: 'Fictional', sysRole: 'employee', deptId: null,
+  const user = (id: string, key: string) => ({ id, name: 'Fictional', accountType: 'employee', sysRole: 'employee', deptId: null,
     isAssessorOnly: false, canViewAll: false, hrCapabilities: [], status: 'active', deletedAt: null, archivedAt: null,
     employeeNo: `FAKE-${id}`, dingtalkId: `private-${key}`, dingtalkUnionId: `private-union-${key}` });
   const policy: any = { id: randomUUID(), subjectId, domain: 'formal', status: 'active', version: 1,
@@ -465,6 +465,14 @@ describe('formal attendance durable jobs (fictional persistence and gateway only
   it.each(['complete', 'employeeIds', 'bindings', 'input', 'observationVersion', 'operator', 'cells', 'issues', 'completedCells', 'pendingCells', 'cursor'])('rejects forged client field %s', async key => {
     const f = fixture(); await expect(f.service.start({ subjectId, month, requestId: randomUUID(), [key]: true } as any, actor)).rejects.toBeInstanceOf(BadRequestException);
     expect(f.state.jobs).toHaveLength(0);
+  });
+  it('does not request formal attendance for a test identity in an approved rule', async () => {
+    const f = fixture();
+    f.state.users[1].accountType = 'test';
+    expect(await f.start()).toMatchObject({ status: 'blocked', totalCells: 0, issues: [{ code: 'SCOPE_REQUIRED' }] });
+    await f.service.dispatch();
+    expect(f.gateway.readRange).not.toHaveBeenCalled();
+    expect(f.dingtalk.fetchUserDetail).not.toHaveBeenCalled();
   });
   it('never infers an operator binding from the target and rejects real sync in preview', async () => {
     const f = fixture(); f.cfg.HRM_PREVIEW = 'true';

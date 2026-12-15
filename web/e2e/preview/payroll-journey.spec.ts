@@ -17,7 +17,7 @@ async function login(page: Page, employeeNo = 'HR001') {
 }
 async function ready(page: Page) {
   await expect(page.getByTestId('payroll-workspace')).toHaveAttribute('aria-busy','false');
-  await expect(page.getByTestId('monthly-purpose')).toHaveText('隔离验证');
+  await expect(page.getByTestId('monthly-purpose')).toHaveText(['隔离验证']);
   await expect(page.getByTestId('payroll-current-role')).toBeVisible();
 }
 const step = (page: Page, name: string) => page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: new RegExp(name) });
@@ -43,6 +43,34 @@ test('首屏按权显示当月职责，按公司定位名单，前置未满足�
   await company.getByRole('button').click();
   const roster = page.getByTestId('monthly-roster');
   await expect(roster.locator('.roster-filter').first()).toContainText('发薪公司乙');
+  await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await expect(roster.locator('.roster-company')).toHaveCount(1);
+  await expect(roster.locator('.roster-company')).toContainText('0 人已纳入');
+  await expect(roster.locator('.roster-company')).toContainText('档案匹配 2 人待核');
+  await expect(roster).not.toContainText('0 条变动或异常');
+  await expect(roster).not.toContainText('PAY-GAPS-3-');
+  await expect(roster).toContainText('PAY-GAPS-2-');
+  await expect(roster.getByRole('button', { name: '确认本月名单' })).toHaveCount(0);
+  const popup = await newTab(page, () => roster.getByRole('button', { name: '设置发薪归属', exact: true }).click());
+  await expect(popup).toHaveURL(/\/payroll\/standards\?/);
+  expect(new URL(popup.url()).searchParams.get('month')).toBe('2026-12');
+  expect(new URL(popup.url()).searchParams.get('subjectId')).toBe(new URL(page.url()).searchParams.get('rosterCompany'));
+  await popup.close();
+  const toggle = roster.getByTestId('roster-scope-toggle');
+  const request = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith('/payroll/monthly/roster') && url.searchParams.get('scope') === 'pending';
+  });
+  await toggle.click();
+  expect((await request).ok()).toBe(true);
+  await expect(roster).toHaveAttribute('aria-busy', 'false');
+  await expect(roster).toContainText('暂无跨公司待核人员');
+  await expect(roster).not.toContainText('PAY-GAPS-2-');
+  await expect(roster.getByRole('button', { name: '设置发薪归属' })).toHaveCount(0);
+  await toggle.click();
+  await expect(roster.locator('.roster-filter').first()).toContainText('发薪公司乙');
+  await expect(roster).toContainText('PAY-GAPS-2-');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.goBack();
   await expect(roster).toHaveCount(0);
   await expect(page.getByTestId('payroll-company-select')).toContainText('全选');

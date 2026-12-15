@@ -60,6 +60,9 @@ function availableTask(company: WorkspaceCompany, step: PayrollMonthlyStep): Pre
 function has(company: WorkspaceCompany, capability: string) { return company.subject.capabilities.includes(capability); }
 function nonblockingCandidates(company: WorkspaceCompany, step: PayrollMonthlyStep) {
   const included = company.summary?.roster?.included;
+  const suggested = company.summary?.roster?.suggestedCount;
+  if (suggested !== undefined) return step.key === 'roster' && step.status === 'pending'
+    && !!included && included > 0 && suggested > 0 && suggested === step.count;
   return step.key === 'roster' && step.status === 'pending' && Number.isInteger(included) && included! > 0
     && /^\d+名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪$/.test(step.detail);
 }
@@ -139,6 +142,7 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
   return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
     detail: awaitingCalculation ? '个人缴费和个税资料已审核。' : sharedCandidates !== undefined
       ? `本公司已确认 ${company.summary!.roster.included} 人。跨公司共 ${sharedCandidates} 人待定归属，暂不计薪。${candidatesOptional ? '已确认人员可继续办理。' : ''}`
+      : candidatesOptional && company.summary?.roster.suggestedCount ? `${step.detail}已纳入人员可继续办理。`
       : candidatesOptional ? '未定归属人员暂不计薪。已确认人员可继续办理。' : step.detail,
     handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
     contact: decision === 'authorized-person' && !handler ? '请联系已授权人员。' : '' };

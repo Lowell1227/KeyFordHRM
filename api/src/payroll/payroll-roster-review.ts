@@ -26,7 +26,7 @@ export function payrollRosterReview(
     const changes: string[] = [];
     if (row.status === 'included' && !before) changes.push('本月新增纳入');
     if (row.status !== 'included' && before) changes.push('上月纳入，本月需核对');
-    if (row.relevantToSubject || before) {
+    if (row.relevantToSubject || row.suggestedByArchive || before) {
       const records = employmentByEmployee.get(row.employeeId) ?? [];
       const priorRecords = priorEmploymentByEmployee.get(row.employeeId) ?? [];
       if (records.some(record => inMonth(record.entryDate))) changes.push('本月入职');
@@ -36,7 +36,7 @@ export function payrollRosterReview(
       if (companies.size > 1 || before && companies.size > 0 && previousCompanies.size > 0
         && [...companies].some(company => !previousCompanies.has(company))) changes.push('任职公司变动');
     }
-    const sharedCandidate = !row.relevantToSubject && !before && (row.status === 'unassigned' || row.status === 'conflict');
+    const sharedCandidate = !row.relevantToSubject && !row.suggestedByArchive && !before && (row.status === 'unassigned' || row.status === 'conflict');
     return { ...row, changeLabels: changes, sharedCandidate };
   });
   const currentIds = new Set(rows.map(row => row.employeeId));

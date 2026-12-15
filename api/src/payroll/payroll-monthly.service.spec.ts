@@ -134,13 +134,17 @@ describe('monthly payroll access and roster paging', () => {
       expect(s.db.employmentRecord.findMany).not.toHaveBeenCalled();
     }
   });
-  it('routes an unassigned payer to salary scope, not employee archive editing', async () => {
+  it('keeps cross-company exceptions separate and never assigns them to the query company', async () => {
     const s = setup(), id = randomUUID();
     s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
       user: { id, name: 'Fictional unassigned', employeeNo: 'F002' } }]);
-    const result = await s.service.roster({ subjectId: subject, month: '2026-10', page: 1, pageSize: 20 }, s.person as any);
-    expect(result.rows.find(row => row.employeeId === id)?.action?.path).toBe('/payroll/standards');
-    expect(JSON.stringify(result)).not.toMatch(/relevantToSubject|archiveConflict/);
+    const query = { subjectId: subject, month: '2026-10', page: 1, pageSize: 20 };
+    const result = await s.service.roster({ ...query, scope: 'pending' }, s.person as any);
+    expect(result.rows).toMatchObject([{ employeeId: id, sharedCandidate: true, action: { path: '/users', query: { employeeId: id } } }]);
+    expect(JSON.stringify(result)).not.toMatch(/relevantToSubject|archiveConflict|archiveSubjectId|handledElsewhere/);
+    const reader = setup(['payroll_view'], false);
+    await expect(reader.service.roster({ ...query, scope: 'pending' }, reader.person as any)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(reader.db.employmentRecord.findMany).not.toHaveBeenCalled();
   });
   it.each(['employment', 'payer'])('routes a %s conflict to the responsible original page', async kind => {
     const s = setup();
@@ -166,12 +170,55 @@ describe('monthly roster review and confirmation', () => {
       ? [s.employment] : [s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
         user: { id, name: 'Fictional shared candidate', employeeNo: 'OWNER-UNASSIGNED' } }]);
     const result = await s.service.roster({ ...query, status: 'changes' }, s.person as any);
-    expect(result.rows).toEqual(expect.arrayContaining([
+    expect(result.rows).toEqual([
       expect.objectContaining({ employeeId: employee, changeLabels: ['本月新增纳入', '本月入职'], sharedCandidate: false }),
-      expect.objectContaining({ employeeId: id, status: 'unassigned', sharedCandidate: true }),
-    ]));
-    expect(result).toMatchObject({ changeCount: 1, total: 2 });
+    ]);
+    expect(result).toMatchObject({ changeCount: 1, total: 1, pendingCount: 1, summary: { unassigned: 0 } });
     expect(result.confirmation).toMatchObject({ state: 'pending', canConfirm: true });
+  });
+  it('groups effective archive matches before paging without making them payable or repeating other companies', async () => {
+    const s = setup(), local = randomUUID(), unknown = randomUUID();
+    s.access.getAccess.mockResolvedValue({ enabled: true, subjects: [subject, other].map(id => ({ id, capabilities: ['payroll_edit'] })) });
+    s.db.payrollPolicy.findMany.mockResolvedValue([]);
+    s.db.employmentRecord.findMany.mockResolvedValue([s.employment,
+      { ...s.employment, userId: local, contractSubjectId: subject, employeeStatus: 'resigned', leaveDate: date('2026-10-15'),
+        user: { id: local, name: 'Local', employeeNo: 'LOCAL' } },
+      { ...s.employment, userId: unknown, contractSubjectId: null, user: { id: unknown, name: 'Unknown', employeeNo: 'UNKNOWN' } }]);
+    const result = await s.service.roster({ ...query, status: 'changes', pageSize: 1, page: 3 }, s.person as any);
+    expect(result).toMatchObject({ page: 1, total: 1, changeCount: 1, suggestedCount: 1, pendingCount: 1,
+      summary: { included: 0, unassigned: 1 }, confirmation: { canConfirm: false },
+      rows: [{ employeeId: local, status: 'unassigned', suggestedByArchive: true, sharedCandidate: false, workDates: [] }] });
+    expect(JSON.stringify(result)).not.toContain(other);
+    const pending = await s.service.roster({ ...query, scope: 'pending' }, s.person as any);
+    expect(pending).toMatchObject({ total: 1, rows: [{ employeeId: unknown, action: { path: '/users' } }] });
+    expect((await s.service.board(query, s.person as any)).roster).toMatchObject({ included: 0, unassigned: 1, suggestedCount: 1, pendingCount: 1 });
+  });
+  it('does not restore a filtered user from an explicitly named rule', async () => {
+    const s = setup();
+    s.db.employmentRecord.findMany.mockResolvedValue([]);
+    s.db.user.findMany.mockImplementation(async ({ where }: any) => where.accountType === 'employee' && where.deletedAt === null ? [] : [s.employment.user]);
+    const result = await s.service.roster(query, s.person as any);
+    expect(result.rows).toEqual([]);
+    expect(result.confirmation.canConfirm).toBe(false);
+    expect(s.db.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ accountType: 'employee', deletedAt: null }) }));
+  });
+  it('does not re-suggest a person explicitly excluded by another payer, even when the archive matches', async () => {
+    const s = setup();
+    s.employment.contractSubjectId = subject;
+    const policy = { ...s.policy, subjectId: other, config: { employeeScope: { employeeIds: [],
+      affiliationCompanyIds: [subject], excludedEmployeeIds: [employee], evidenceRef: 'Fictional exclusion' } } };
+    s.db.payrollPolicy.findMany.mockResolvedValue([policy]);
+    s.db.payrollParameterRelease.findMany.mockResolvedValue([{ ...s.release, snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) }]);
+    const result = await s.service.roster(query, s.person as any);
+    expect(result).toMatchObject({ rows: [], pendingCount: 0, suggestedCount: 0 });
+  });
+  it('keeps transfers with multiple archive affiliations in the shared directory only', async () => {
+    const s = setup();
+    s.db.payrollPolicy.findMany.mockResolvedValue([]);
+    s.db.employmentRecord.findMany.mockResolvedValue([{ ...s.employment, effectiveTo: date('2026-10-10') },
+      { ...s.employment, contractSubjectId: subject, effectiveFrom: date('2026-10-11'), id: randomUUID() }]);
+    expect(await s.service.roster(query, s.person as any)).toMatchObject({ rows: [], pendingCount: 1, suggestedCount: 0 });
+    expect(await s.service.roster({ ...query, scope: 'pending' }, s.person as any)).toMatchObject({ total: 1, rows: [{ employeeId: employee }] });
   });
 
   it('keeps a removal visible only in the comparison view and out of current totals', async () => {
@@ -329,8 +376,8 @@ describe('monthly payroll board projection', () => {
     if (ownConflict) rows.push({ ...s.employment, id: randomUUID() });
     s.db.employmentRecord.findMany.mockResolvedValue(rows);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
-    expect(result.roster).toMatchObject({ conflict: ownConflict ? 2 : 1, unassigned: 1 });
-    expect(result.steps.find(row => row.key === 'roster')).toMatchObject({ status: ownConflict ? 'blocked' : 'pending', count: ownConflict ? 1 : 2 });
+    expect(result.roster).toMatchObject({ conflict: ownConflict ? 1 : 0, unassigned: 0, pendingCount: 2 });
+    expect(result.steps.find(row => row.key === 'roster')).toMatchObject({ status: ownConflict ? 'blocked' : 'complete', count: ownConflict ? 1 : 0 });
     if (!ownConflict) expect(result.blockedReasons.some(reason => reason.includes('候选'))).toBe(false);
   });
   it('does not mark deductions complete when only an old net snapshot remains and current people are empty', async () => {
@@ -517,7 +564,8 @@ describe('monthly payroll board projection', () => {
     s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: unassigned,
       user: { id: unassigned, name: 'Fictional unassigned', employeeNo: 'F-UNASSIGNED' } }]);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
-    expect(result.steps.find(row => row.key === 'roster')?.status).toBe('pending');
+    expect(result.steps.find(row => row.key === 'roster')?.status).toBe('complete');
+    expect(result.roster.pendingCount).toBe(1);
     expect(result.steps.find(row => row.key === 'standards')?.status).toBe('blocked');
     expect(result.nextAction?.label).toBe('维护工资资料');
   });

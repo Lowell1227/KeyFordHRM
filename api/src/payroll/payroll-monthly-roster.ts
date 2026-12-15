@@ -14,7 +14,8 @@ export type MonthlyRosterEmployment = {
 export type MonthlyRosterPolicy = { id: string; subjectId: string; effectiveFrom: Date; effectiveTo: Date | null; config: unknown };
 export type MonthlyRosterRow = { employeeId: string; name: string; employeeNo: string | null; status: MonthlyRosterStatus;
   reason: string; workDates: string[]; assignmentSource: 'company' | 'individual' | null;
-  relevantToSubject?: boolean; archiveConflict?: boolean };
+  relevantToSubject?: boolean; archiveConflict?: boolean; archiveSubjectId?: string; suggestedByArchive?: boolean;
+  handledElsewhere?: boolean };
 export type MonthlyRosterInput = { subjectId: string; month: string; includeUnassigned: boolean;
   policies: MonthlyRosterPolicy[]; releases: Array<{ ruleId: string | null; previousParameterId: string | null }>;
   employments: MonthlyRosterEmployment[]; people?: MonthlyRosterPerson[] };
@@ -42,12 +43,22 @@ export function projectPayrollMonthlyRoster(input: MonthlyRosterInput): MonthlyR
     let conflict = false, missing = false, deliberateExclusion = false, hasEmployment = false, nominated = false;
     let relevantToSubject = false, archiveConflict = false;
     let companyAssignment = false, individualAssignment = false;
+    const affiliations = new Set<string | null>();
+    let handledElsewhere = false;
     for (const day of dates) {
       const own = day.policies.filter(row => row.subjectId === input.subjectId);
       const ownScopes = own.flatMap(row => scopes.get(row.id) ?? []);
       const explicitlyNamed = ownScopes.some(scope => scope.employeeIds.includes(id));
       if (explicitlyNamed) nominated = true;
       const selected = selectEmploymentAt(history, day.at);
+      // A reviewed exclusion, partial assignment or conflict stays with its payer.
+      // It must not be suggested again to an unrelated payer or in the shared queue.
+      if (input.includeUnassigned && !handledElsewhere) handledElsewhere = day.policies.some(policy => {
+        if (policy.subjectId === input.subjectId) return false;
+        const scope = scopes.get(policy.id);
+        return !!scope && (scope.employeeIds.includes(id) || selected.matches.some(record =>
+          record.contractSubjectId && scope.affiliationCompanyIds?.includes(record.contractSubjectId)));
+      });
       const relevant = explicitlyNamed || selected.matches.some(row => ownScopes.some(scope =>
         payrollScopeMatches(scope, id, row.contractSubjectId)));
       if (relevant) relevantToSubject = true;
@@ -59,6 +70,7 @@ export function projectPayrollMonthlyRoster(input: MonthlyRosterInput): MonthlyR
       if (!employment || !['active', 'probation', 'resigned'].includes(employment.employeeStatus)
         || employment.entryDate && employment.entryDate > day.at || employment.leaveDate && employment.leaveDate < day.at) continue;
       hasEmployment = true;
+      affiliations.add(employment.contractSubjectId);
       const matches = day.policies.filter(row => {
         const scope = scopes.get(row.id);
         return scope && payrollScopeMatches(scope, id, employment.contractSubjectId);
@@ -66,7 +78,7 @@ export function projectPayrollMonthlyRoster(input: MonthlyRosterInput): MonthlyR
       const ownMatches = matches.filter(row => row.subjectId === input.subjectId);
       const excluded = ownScopes.some(scope => employment.contractSubjectId && scope.affiliationCompanyIds?.includes(employment.contractSubjectId)
         && scope.excludedEmployeeIds?.includes(id));
-      if (excluded) deliberateExclusion = true;
+      if (excluded) { deliberateExclusion = true; relevantToSubject = true; }
       if (ownMatches.length) {
         if (matches.length !== 1) conflict = true;
         workDates.push(day.date);
@@ -85,7 +97,12 @@ export function projectPayrollMonthlyRoster(input: MonthlyRosterInput): MonthlyR
       : status === 'excluded' ? '已审发薪范围明确排除，按原规则保留确认依据'
       : individualAssignment ? '按已审人员例外纳入，仅计算有效任职且已分配的日期'
       : '按已审归属公司映射纳入，仅计算有效任职且已分配的日期';
+    // A stable archive affiliation is a suggestion only. It never produces assigned dates.
+    const archiveSubjectId = status === 'unassigned' && !relevantToSubject && !handledElsewhere && affiliations.size === 1
+      ? [...affiliations][0] : null;
     result.push({ employeeId: id, name: person.name, employeeNo: person.employeeNo, status, reason, workDates,
+      ...(archiveSubjectId ? { archiveSubjectId, suggestedByArchive: archiveSubjectId === input.subjectId } : {}),
+      ...(handledElsewhere ? { handledElsewhere: true } : {}),
       assignmentSource: individualAssignment ? 'individual' : companyAssignment ? 'company' : null, relevantToSubject, archiveConflict });
   }
   return result.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.employeeId.localeCompare(b.employeeId));

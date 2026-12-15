@@ -5,5 +5,5 @@ export default defineConfig({
   ...preview,
   testMatch: 'payroll-journey.spec.ts',
   outputDir: '../test-results/payroll-journey',
-  use: { ...preview.use, screenshot: 'off' },
+  use: { ...preview.use, baseURL: 'http://127.0.0.1:5190', screenshot: 'off' },
 });

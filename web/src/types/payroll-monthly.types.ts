@@ -23,13 +23,14 @@ export interface PayrollMonthlySummary {
   month: string;
   domain: PayrollMonthlyDomain;
   purpose: PayrollMonthlyPurpose;
-  roster: Record<PayrollRosterStatus, number | null> & { scopeCoverage: PayrollRosterCoverage; canRead: boolean };
+  roster: Record<PayrollRosterStatus, number | null> & { scopeCoverage: PayrollRosterCoverage; canRead: boolean; pendingCount?: number; suggestedCount?: number };
   steps: PayrollMonthlyStep[];
   nextAction: PayrollMonthlyLink | null;
   blockedReasons: string[];
   canReadRoster: boolean;
 }
 export interface PayrollMonthlyRosterQuery {
+  scope?: 'company' | 'pending';
   subjectId: string;
   month: string;
   page: number;
@@ -47,6 +48,7 @@ export interface PayrollMonthlyRosterRow {
   action: PayrollMonthlyLink | null;
   changeLabels?: string[];
   sharedCandidate?: boolean;
+  suggestedByArchive?: boolean;
 }
 export interface PayrollRosterConfirmation {
   state: 'pending' | 'confirmed' | 'changed';
@@ -55,6 +57,9 @@ export interface PayrollRosterConfirmation {
   reason: string | null;
 }
 export interface PayrollMonthlyRosterResult {
+  scope: 'company' | 'pending';
+  pendingCount?: number;
+  suggestedCount?: number;
   subjectId: string;
   month: string;
   domain: PayrollMonthlyDomain;

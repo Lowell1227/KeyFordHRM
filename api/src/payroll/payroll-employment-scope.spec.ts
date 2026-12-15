@@ -2,7 +2,8 @@ import { ConflictException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { payrollHash } from './payroll-transaction';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
-import { assertFormalPayrollScopeAvailable, readFormalPayrollAssignments, readFormalPayrollEmployments } from './payroll-employment-scope';
+import { assertFormalPayrollRuleEmployments, assertFormalPayrollScopeAvailable, readFormalPayrollAssignments, readFormalPayrollEmployments,
+  readPayrollScopeCandidates } from './payroll-employment-scope';
 
 const employee = randomUUID(), otherEmployee = randomUUID(), subject = randomUUID(), otherSubject = randomUUID();
 const date = (value: string) => new Date(value);
@@ -18,13 +19,60 @@ function fixture() {
   const p = policy('original'), state = { policies: [p], releases: [approved(p)], employments: [{ id: 'employment', userId: employee,
     contractSubjectId: otherSubject, effectiveFrom: date('2026-11-10'), effectiveTo: date('2026-11-20'), createdAt: date('2026-01-01'),
     employeeStatus: 'active', entryDate: date('2026-11-12'), leaveDate: date('2026-11-18'), employeeNo: 'FICTIONAL',
-    user: { id: employee, name: 'Fictional employee', employeeNo: 'FICTIONAL' } }] as any[] };
+    user: { id: employee, name: 'Fictional employee', employeeNo: 'FICTIONAL', accountType: 'employee', deletedAt: null } }] as any[] };
   const tx: any = { payrollPolicy: { findMany: jest.fn(async ({ where }) => state.policies.filter(row => (!where.subjectId || row.subjectId === where.subjectId) && row.status === 'active')) },
     payrollParameterRelease: { findMany: jest.fn(async ({ where }) => state.releases.filter(row => row.status === 'approved' && (!where.subjectId || row.subjectId === where.subjectId))) },
-    employmentRecord: { findMany: jest.fn(async () => state.employments) } };
+    employmentRecord: { findMany: jest.fn(async ({ where }) => state.employments.filter(({ user, userId }) => {
+      const account = where.user?.accountType;
+      const ids = where.AND.find((part: any) => part.userId)?.userId.in;
+      return (!ids || ids.includes(userId))
+        && (!account || (account.in ? account.in.includes(user.accountType) : account === user.accountType))
+        && (where.user?.deletedAt !== null || user.deletedAt === null);
+    })) } };
   return { state, tx };
 }
+function mixedAccounts() {
+  const s = fixture(), employment = s.state.employments[0];
+  employment.employeeStatus = 'resigned';
+  employment.user.archivedAt = date('2026-11-19');
+  for (const accountType of ['test', 'service', 'employee']) {
+    const userId = randomUUID();
+    s.state.employments.push({ ...employment, id: randomUUID(), userId, employeeStatus: 'active',
+      user: { id: userId, accountType, deletedAt: accountType === 'employee' ? date('2026-11-19') : null } });
+  }
+  return s;
+}
 describe('explicit reviewed formal payer scope', () => {
+  it.each(['named', 'affiliation'])('filters non-employees and deletions but preserves resigned employees for %s rules', async source => {
+    const s = mixedAccounts(), scope = s.state.policies[0].config.employeeScope;
+    if (source === 'named') scope.employeeIds = s.state.employments.map(row => row.userId);
+    else Object.assign(scope, { employeeIds: [], affiliationCompanyIds: [otherSubject] });
+    s.state.releases[0] = approved(s.state.policies[0]);
+    const assignments = await readFormalPayrollAssignments(s.tx, subject, '2026-11');
+    expect([...assignments.keys()]).toEqual([employee]);
+    expect(assignments.get(employee)).toHaveLength(7);
+    expect((await readFormalPayrollEmployments(s.tx, subject, '2026-11')).map(row => row.userId)).toEqual([employee]);
+    for (const [query] of s.tx.employmentRecord.findMany.mock.calls) {
+      expect(query.where.user).toEqual({ accountType: 'employee', deletedAt: null });
+    }
+  });
+  it('cannot publish an explicit formal rule for a test identity with an employment record', async () => {
+    const s = mixedAccounts(), rule = policy('invalid', subject, [s.state.employments[1].userId]);
+    rule.config.workCalendars = { '2026-11': {} };
+    await expect(assertFormalPayrollRuleEmployments(s.tx, rule)).rejects.toThrow(ConflictException);
+  });
+  it('allows test identities only for validation, in both company nomination and timeline queries', async () => {
+    const s = mixedAccounts(), scope = { employeeIds: [], affiliationCompanyIds: [otherSubject], evidenceRef: 'Fixture' };
+    const rows = await readPayrollScopeCandidates(s.tx, '2026-11', [scope], 'validation');
+    expect(rows.map(row => row.userId)).toEqual([employee, s.state.employments[1].userId, s.state.employments[2].userId]);
+  });
+  it('ignores an old explicit nomination of a test account when checking overlaps with a company rule', async () => {
+    const s = mixedAccounts(), old = s.state.policies[0], candidate = policy('candidate', otherSubject, []);
+    old.config.employeeScope.employeeIds = [s.state.employments[1].userId];
+    s.state.releases[0] = approved(old);
+    candidate.config.employeeScope.affiliationCompanyIds = [otherSubject];
+    await expect(assertFormalPayrollScopeAvailable(s.tx, candidate, null)).resolves.toBeUndefined();
+  });
   it('has no contract fallback when assignments are missing or unreviewed', async () => {
     const s = fixture(); s.state.releases = [];
     expect((await readFormalPayrollAssignments(s.tx, subject, '2026-11')).size).toBe(0);
@@ -41,6 +89,9 @@ describe('explicit reviewed formal payer scope', () => {
   });
   it('uses an expired successor to shadow its predecessor rather than reviving the old scope', async () => {
     const s = fixture(), next = policy('next', subject, [otherEmployee], '2026-11-10', '2026-11-15');
+    Object.assign(s.state.employments[0], { effectiveFrom: date('2026-11-01'), entryDate: date('2026-11-01') });
+    s.state.employments.push({ ...s.state.employments[0], id: 'successor-employment', userId: otherEmployee,
+      user: { ...s.state.employments[0].user, id: otherEmployee } });
     s.state.policies.push(next); s.state.releases.push(approved(next, 'original'));
     const days = await readFormalPayrollAssignments(s.tx, subject, '2026-11');
     expect(days.get(employee)).toHaveLength(9); expect(days.get(otherEmployee)).toHaveLength(6);

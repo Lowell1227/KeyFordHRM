@@ -14,7 +14,7 @@ const summary = (subjectId = '11111111-1111-4111-8111-111111111111', month = '20
   roster: { included: canReadRoster ? 21 : null, unassigned: canReadRoster ? 1 : null, conflict: canReadRoster ? 1 : null, excluded: canReadRoster ? 0 : null, scopeCoverage: 'subject_only', canRead: canReadRoster },
   steps: [{ key: 'roster', label: '名单核对', status: 'blocked', count: 2, detail: 'Fictional missing assignments', handler: 'Fictional handler', to: { path: '/payroll/standards', query: { tab: 'rules' }, label: '核对工资规则' } }],
   nextAction: { path: '/payroll/standards', query: { tab: 'rules' }, label: '核对工资规则' }, blockedReasons: ['Fictional missing assignments'], canReadRoster });
-const roster = (subjectId = '11111111-1111-4111-8111-111111111111', month = '2026-10', page = 1, total = 21) => ({ subjectId, month, domain: 'formal', sourceHash: 'fictional-source', scopeCoverage: 'subject_only',
+const roster = (subjectId = '11111111-1111-4111-8111-111111111111', month = '2026-10', page = 1, total = 21) => ({ subjectId, month, scope: 'company', domain: 'formal', sourceHash: 'fictional-source', scopeCoverage: 'subject_only',
   summary: { included: total, unassigned: 0, conflict: 0, excluded: 0 }, total, page, pageSize: 20, canConfigure: true,
   rows: [{ employeeId: `fictional-${page}`, name: `Fictional person ${page}`, employeeNo: null, status: 'included', reason: 'Fictional approved assignment', workDates: ['2026-10-01'], assignmentSource: 'company', action: null }] });
 const rosterCompany = (subjectId = summary().subjectId, canRead = true) => ({
@@ -316,16 +316,39 @@ test('roster uses remote status/pagination and reaches the last partial page', a
   assert.equal(f.calls.at(-1)[1].status, 'conflict'); assert.equal(f.calls.at(-1)[1].page, 1);
 });
 
-test('the combined roster keeps a company-specific exception without repeating its shared candidate', async t => {
+test('company rosters never mix in the shared directory and pending is fetched only once with its own pager', async t => {
   const own = rosterCompany(), other = rosterCompany('22222222-2222-4222-8222-222222222222');
-  const f = fixture(t, 'PayrollMonthlyRoster.vue', { roster: async input => ({
-    ...roster(input.subjectId, input.month, 1, 1),
-    rows: [{ ...roster().rows[0], status: 'unassigned', sharedCandidate: input.subjectId === other.subject.id }],
-  }) });
+  own.summary.roster.scopeCoverage = other.summary.roster.scopeCoverage = 'all_candidates';
+  const requests = [];
+  const f = fixture(t, 'PayrollMonthlyRoster.vue', { roster: async input => {
+    requests.push(input);
+    return { ...roster(input.subjectId, input.month, input.page, 23), scope: input.scope,
+      rows: [{ ...roster().rows[0], status: 'unassigned', sharedCandidate: input.scope === 'pending' || input.subjectId === other.subject.id }] };
+  } });
   f.props.companies = [own, other]; await flush();
   assert.deepEqual(f.state.rows.value.map(row => [row.company.id, row.sharedCandidate]), [[own.subject.id, false]]);
   f.state.companyFilter.value = other.subject.id; await flush();
-  assert.deepEqual(f.state.rows.value.map(row => [row.company.id, row.sharedCandidate]), [[other.subject.id, true]]);
+  assert.deepEqual(f.state.rows.value, []);
+  f.state.pendingView.value = true; await flush();
+  assert.equal(requests.filter(row => row.scope === 'pending').length, 1);
+  assert.equal(requests.at(-1).status, undefined);
+  assert.equal(f.state.rows.value[0].sharedCandidate, true);
+  assert.equal(f.state.confirmationCandidates.value.length, 0);
+  assert.equal(f.state.changeSummary({ suggestedCount: 2, changeCount: 2 }), '');
+  assert.equal(f.state.changeSummary({ suggestedCount: 2, changeCount: 3 }), '另有 1 条变动或异常');
+  await f.state.loadCompany(own, 2); assert.equal(requests.at(-1).page, 2);
+  f.state.pendingView.value = false; await flush();
+  assert.equal(requests.at(-1).subjectId, other.subject.id);
+  assert.equal(requests.at(-1).scope, 'company');
+  assert.equal(requests.at(-1).page, 1);
+  assert.equal(requests.at(-1).status, 'changes');
+  f.state.pendingView.value = true; await flush();
+  f.props.companies.forEach(company => { company.summary.roster.scopeCoverage = 'subject_only'; });
+  await flush();
+  assert.equal(f.state.pendingView.value, false);
+  assert.equal(f.state.pendingReader.value, undefined);
+  assert.equal(requests.at(-1).scope, 'company');
+  assert.equal(f.state.rows.value.some(row => row.sharedCandidate), false);
 });
 
 test('roster revocation clears rows immediately and makes no further roster calls', async t => {

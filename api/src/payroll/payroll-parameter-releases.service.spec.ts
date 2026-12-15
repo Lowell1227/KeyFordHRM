@@ -37,7 +37,8 @@ function fixture() {
     update: jest.fn(async ({ where, data }) => { const row = requests.find(value => value.id === where.id); Object.assign(row, data); return { ...row }; }),
   };
   const tx: any = { $queryRaw: jest.fn(async () => []), payrollStandard: model, payrollPolicy: model, payrollParameterRelease: releases,
-    user: { findFirst: jest.fn(async ({ where }) => where.id === 'hr' && state.eligible ? { directManagerId: state.managerId }
+    user: { count: jest.fn(async ({ where }) => where.id.in.length),
+      findFirst: jest.fn(async ({ where }) => where.id === 'hr' && state.eligible ? { directManagerId: state.managerId }
       : ['manager', 'new-manager'].includes(where.id) && state.eligible ? { id: where.id } : null) },
     payrollEvent: { create: jest.fn(async ({ data }) => { events.push(data); return data; }) } };
   const prisma: any = { ...tx, $transaction: jest.fn(async work => work(tx)) };
@@ -91,6 +92,32 @@ describe('payroll parameters require the submitting HR direct manager', () => {
     expect(queries).toHaveLength(2); expect(queries[0]).toContain('pg_advisory_xact_lock'); expect(queries[1]).toContain('FOR SHARE');
     expect(s.rows.map(row => row.status)).toEqual(statuses); expect(s.events).toHaveLength(count);
     expect(s.access.assert.mock.invocationCallOrder[0]).toBeLessThan(s.tx.$queryRaw.mock.invocationCallOrder[0]);
+  });
+  it('rejects an ineligible employee before formal submission and rechecks before approval while allowing return', async () => {
+    const s = fixture();
+    for (const row of s.rows) row.domain = 'formal';
+    s.access.assertDomain.mockResolvedValue('formal');
+    s.tx.user.count.mockResolvedValueOnce(0);
+    await expect(s.submit()).rejects.toThrow(/员工/);
+    expect(s.requests).toHaveLength(0);
+    expect(s.tx.user.count).toHaveBeenCalledWith({ where: { accountType: 'employee', deletedAt: null, id: { in: ['employee'] } } });
+    const request = await s.submit();
+    s.tx.user.count.mockResolvedValue(0);
+    await expect(s.decide(request.id)).rejects.toThrow(/员工/);
+    expect(s.rows[1].status).toBe('pending');
+    await expect(s.decide(request.id, { decision: 'return', note: 'Check employment' })).resolves.toMatchObject({ status: 'returned' });
+    expect(s.rows[0].status).toBe('active');
+  });
+  it('rechecks all explicit rule identities including manual performance before publishing a frozen snapshot', async () => {
+    const s = formalRuleSetup(), additional = randomUUID();
+    s.row.config.performance = { '2036-11': { sourceKind: 'manual', manualAmounts: { [additional]: '10' }, evidenceRef: 'Fictional' } };
+    const request = await s.submitRule(), frozen = JSON.stringify(request.snapshot);
+    s.tx.user.count.mockResolvedValue(1);
+    await expect(s.decide(request.id)).rejects.toThrow(/员工/);
+    expect(s.tx.user.count).toHaveBeenLastCalledWith({ where: { accountType: 'employee', deletedAt: null,
+      id: { in: expect.arrayContaining([s.person, additional]) } } });
+    expect(s.row.status).toBe('pending');
+    expect(JSON.stringify(s.requests[0].snapshot)).toBe(frozen);
   });
   it('requires an explicit formal payer scope at submission rather than approving a contract-derived default', async () => {
     const s = formalRuleSetup(); delete s.row.config.employeeScope;
