@@ -35,7 +35,7 @@ import type { RecruitmentDemandDirectories, RecruitmentDemandView } from '@/type
 import { INTAKE_FIELD_LABELS, INTAKE_PARSE_LABELS, INTAKE_STATE_LABELS, intakeError, intakeEventLabel, intakeIssueLabel, intakeMappingHistory, intakeResultTarget, intakeListName, intakeListTime, intakeListMaterial, intakeHasMaterial, intakeListParse, intakeListState, intakeListAction, intakeListDemand } from './intake-presentation';
 import { formatDate } from '@/utils/date';
 import { formatInterviewTime as formatFollowUpTime } from '@/views/talent/interview-time';
-import { demandOptionLabel } from './demand-presentation';
+import { demandName, demandOptionLabel } from './demand-presentation';
 import { formatRecruitmentTime } from './recruitment-time';
 
 const auth = useAuthStore(), route = useRoute(), router = useRouter(), { canEdit } = useTalentPermissions();
@@ -112,7 +112,7 @@ async function loadContextScope() {
   contextScopeName.value = typeof postingId === 'string' ? '指定外部职位' : typeof demandId === 'string' ? '指定招聘需求' : '';
   try {
     if (typeof postingId === 'string') { const row = await recruitmentPostingsApi.detail(postingId); if (route.query.postingId === postingId) contextScopeName.value = `外部职位：${row.name}`; }
-    else if (typeof demandId === 'string') { const row = await recruitmentDemandsApi.detail(demandId); if (route.query.demandId === demandId) contextScopeName.value = `招聘需求：${[row.departmentName, row.positionName].filter(Boolean).join(' / ')}`; }
+    else if (typeof demandId === 'string') { const row = await recruitmentDemandsApi.detail(demandId); if (route.query.demandId === demandId) contextScopeName.value = `招聘需求：${[row.departmentName, demandName(row)].filter(Boolean).join(' / ')}`; }
   } catch { /* Keep the visible context when its label cannot be loaded. */ }
 }
 async function clearContextScope() {
@@ -230,7 +230,7 @@ async function resolveDemand(id: string, token: number) {
     if (!row.usable || row.sourceState !== 'approved' || !row.deptId || !row.positionName) { referenceError.value = '该需求当前不可用，请重新核对。'; return; }
     const before = JSON.stringify([form.demandId, form.positionName, application.deptId, application.positionName]);
     if ((application.deptId && application.deptId !== row.deptId) || (application.positionName.trim() && application.positionName.trim() !== row.positionName) || (form.positionName.trim() && form.positionName.trim() !== row.positionName)) {
-      try { await ElMessageBox.confirm(`所选需求为“${row.departmentName || '已核对部门'} / ${row.positionName}”，将替换已填写的本次应聘部门和岗位。是否使用该需求？`, '核对收件归属', { confirmButtonText: '使用该需求部门和岗位', cancelButtonText: '保留原输入', type: 'warning' }); }
+      try { await ElMessageBox.confirm(`所选需求为“${row.departmentName || '已核对部门'} / ${demandName(row)}”，本次应聘沿用获批岗位“${row.positionName}”。是否使用该需求的部门和岗位？`, '核对收件归属', { confirmButtonText: '使用该需求部门和岗位', cancelButtonText: '保留原输入', type: 'warning' }); }
       catch { return; }
     }
     if (token !== selectionEpoch || !canEdit.value || !opened.value || before !== JSON.stringify([form.demandId, form.positionName, application.deptId, application.positionName])) return;
@@ -473,7 +473,7 @@ onBeforeUnmount(() => { ++demandLabelEpoch; ++listEpoch; ++refsEpoch; ++selectio
         </el-radio-group>
       </section>
       <section v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application'" aria-label="本次应聘"><h3>本次应聘</h3><el-form label-position="top" :disabled="busy || unknown || blocked" class="form-grid"><el-form-item label="应聘部门" required :error="!application.deptId ? fieldErrors.deptId : ''"><el-select :fit-input-width="true" v-model="application.deptId" filterable clearable aria-label="应聘部门"><el-option v-for="dept in directories.departments" :key="dept.id" :value="dept.id" :label="dept.fullPath || dept.name" /></el-select></el-form-item><el-form-item label="应聘岗位" required :error="!application.positionName ? fieldErrors.positionName : ''"><el-select :fit-input-width="true" v-model="application.positionName" filterable clearable aria-label="应聘岗位"><el-option v-for="position in directories.positions" :key="position.id" :value="position.name" :label="position.name" /></el-select></el-form-item><el-form-item label="应聘负责人" required :error="!application.ownerId ? fieldErrors.ownerId : ''"><el-select :fit-input-width="true" v-model="application.ownerId" filterable remote :remote-method="searchOwners" aria-label="应聘负责人"><el-option v-if="auth.user" :value="auth.user.id" :label="auth.user.name" /><el-option v-for="owner in owners.filter(item => item.id !== auth.user?.id)" :key="owner.id" :value="owner.id" :label="owner.name" /></el-select></el-form-item><el-form-item v-if="reuseExisting && matchingApplications.length" label="同岗位已有应聘" required :error="!existingApplicationId ? fieldErrors.existingApplicationId : ''"><el-select :fit-input-width="true" v-model="existingApplicationId" clearable aria-label="复用已有应聘" placeholder="选择原应聘"><el-option v-for="item in matchingApplications" :key="item.id" :value="item.id" :label="`${item.positionName} · ${APPLICATION_STAGE_LABELS[item.stage]} · ${item.id.slice(0, 8)}`" /></el-select></el-form-item></el-form></section>
-      <dl v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application' && (form.demandId || existingApplicationId)" class="intake-application-origin" aria-label="本次应聘归属核对"><dt>意向需求</dt><dd><el-button v-if="form.demandId" link type="primary" @click="router.push({ path: '/recruitment/demands', query: { demandId: form.demandId } })">{{ demands.find(item => item.id === form.demandId)?.positionName || '查看收件需求原单' }}</el-button><span v-else>未关联</span></dd><dt>本次收件来源</dt><dd>{{ form.sourceChannel ? TALENT_SOURCE_LABELS[form.sourceChannel] : '待核对' }}</dd><template v-if="existingApplicationId"><dt>原应聘来源</dt><dd>{{ existingSourceLabel }}</dd><dt>原应聘</dt><dd><el-button v-if="existingTarget" link type="primary" @click="router.push(existingTarget)">打开原应聘核对</el-button></dd></template></dl>
+      <dl v-if="editable && form.state !== 'awaiting_resume' && finalMode === 'candidate_application' && (form.demandId || existingApplicationId)" class="intake-application-origin" aria-label="本次应聘归属核对"><dt>意向需求</dt><dd><el-button v-if="form.demandId" link type="primary" @click="router.push({ path: '/recruitment/demands', query: { demandId: form.demandId } })">{{ demands.find(item => item.id === form.demandId)?.recruitmentName || demands.find(item => item.id === form.demandId)?.positionName || '查看收件需求原单' }}</el-button><span v-else>未关联</span></dd><dt>本次收件来源</dt><dd>{{ form.sourceChannel ? TALENT_SOURCE_LABELS[form.sourceChannel] : '待核对' }}</dd><template v-if="existingApplicationId"><dt>原应聘来源</dt><dd>{{ existingSourceLabel }}</dd><dt>原应聘</dt><dd><el-button v-if="existingTarget" link type="primary" @click="router.push(existingTarget)">打开原应聘核对</el-button></dd></template></dl>
       </section>
       <el-collapse v-if="editable" v-model="receiptSettings"><el-collapse-item title="收件设置" name="settings">
       <el-form label-position="top" :disabled="busy || unknown || blocked" class="source-form" @submit.prevent>

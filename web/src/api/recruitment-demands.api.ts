@@ -6,6 +6,9 @@ import type { RecruitmentDemandApplication, RecruitmentDemandApplicationQuery, R
 const base = '/recruitment-demands';
 const localError = { skipErrorMessage: true };
 export const recruitmentDemandsApi = {
+  rename(id: string, body: { expectedRevision: number; name: string; reason: string }): Promise<RecruitmentDemandView> {
+    return http.patch(`${base}/${encodeURIComponent(id)}/name`, body, localError) as unknown as Promise<RecruitmentDemandView>;
+  },
   remove(id: string, body: { expectedRevision: number; reason: string }): Promise<RecruitmentDemandDeletion> {
     return http.post(`${base}/${encodeURIComponent(id)}/delete`, body, localError) as unknown as Promise<RecruitmentDemandDeletion>;
   },

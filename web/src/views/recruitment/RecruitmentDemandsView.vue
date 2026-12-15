@@ -11,6 +11,8 @@ import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import RecruitmentDemandSeats from './components/RecruitmentDemandSeats.vue';
 import RecruitmentDemandHistory from './components/RecruitmentDemandHistory.vue';
+import RecruitmentDemandRename from './components/RecruitmentDemandRename.vue';
+import { demandName } from './demand-presentation';
 import RecruitmentDemandApplications from './components/RecruitmentDemandApplications.vue';
 import RecruitmentDemandLifecycle from './components/RecruitmentDemandLifecycle.vue';
 import RecruitmentChannelAnalysis from './components/RecruitmentChannelAnalysis.vue';
@@ -51,6 +53,7 @@ const initialListQuery = readListQuery();
 Object.assign(filters, { recordScope: initialListQuery.recordScope, keyword: initialListQuery.keyword, status: initialListQuery.status, trackingState: initialListQuery.trackingState });
 page.value = initialListQuery.page; pageSize.value = initialListQuery.pageSize;
 const drawerOpen = ref(false), mappingOpen = ref(false), mappingConflict = ref(false);
+const renamePanel = ref<InstanceType<typeof RecruitmentDemandRename> | null>(null);
 const selectedId = ref('');
 const directories = ref<RecruitmentDemandDirectories>({ departments: [], positions: [] });
 const directoryLoading = ref(false), directoryError = ref('');
@@ -218,6 +221,7 @@ async function loadDetail(id: string) {
   finally { if (token === detailSession) detailLoading.value = false; }
 }
 async function closeDetail(done?: () => void) {
+  if (renamePanel.value && !await renamePanel.value.prepareToLeave()) return;
   if (lifecyclePanel.value && !await lifecyclePanel.value.prepareToLeave()) return;
   if (!await leave.prepareToLeave()) return;
   const failure = await router.push({ query: { ...route.query, demandId: undefined } });
@@ -574,7 +578,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
     </template>
     <template #desktop-list>
       <el-table v-loading="loading" :data="rows" height="100%" class="app-table" :empty-text="loadError ? '列表读取失败' : '暂无招聘需求'">
-        <el-table-column label="招聘岗位" min-width="210"><template #default="{ row }"><strong>{{ row.positionName || row.rawPosition || '岗位待核对' }}</strong><div class="muted">{{ demandOriginLabel(row) }}</div></template></el-table-column>
+        <el-table-column label="招聘岗位" min-width="210"><template #default="{ row }"><strong>{{ demandName(row) }}</strong><div class="muted">{{ demandOriginLabel(row) }}</div></template></el-table-column>
         <el-table-column label="部门" min-width="170"><template #default="{ row }">{{ demandDepartmentLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="招聘人数" min-width="110"><template #default="{ row }">{{ demandHeadcountLabel(row as RecruitmentDemandView) }}</template></el-table-column>
         <el-table-column label="剩余名额" width="100"><template #default="{ row }">{{ row.sourceState === 'approved' ? describeDemandSeats(row).remaining : '—' }}</template></el-table-column>
@@ -588,7 +592,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
       <div v-loading="loading" class="mobile-result-list-stack">
         <el-empty v-if="!loading && !rows.length && !loadError" description="暂无招聘需求" />
         <MobileResultCard v-for="row in rows" :key="row.id">
-          <template #title>{{ row.positionName || row.rawPosition || '岗位待核对' }}</template>
+          <template #title>{{ demandName(row) }}</template>
           <template #status><el-tag :type="row.deletedAt ? 'info' : undefined" size="small">{{ demandStateLabel(row) }}</el-tag></template>
           <p class="muted">{{ demandOriginLabel(row) }}</p>
           <dl><dt>部门</dt><dd>{{ demandDepartmentLabel(row) }}</dd><dt>招聘人数</dt><dd>{{ demandHeadcountLabel(row) }}</dd><template v-if="row.sourceState === 'approved'"><dt>剩余名额</dt><dd>{{ describeDemandSeats(row).remaining }}</dd><dt>招聘进度</dt><dd>{{ demandTrackingLabel(row) }}</dd></template><dt>下一步</dt><dd>{{ demandNextStep(row) }}</dd></dl>
@@ -603,7 +607,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         <template v-if="current">
           <el-alert v-if="current.deletedAt" data-testid="demand-deleted-notice" title="招聘需求已删除，以下为历史记录" type="info" :closable="false"><p>{{ current.deletedByName || '—' }} · {{ formatDate(current.deletedAt) }}</p><p class="event-reason">{{ current.deletionReason }}</p></el-alert>
           <section class="demand-summary" aria-label="招聘需求概要" data-testid="demand-summary">
-            <header><h2>{{ current.positionName || current.rawPosition || '岗位待核对' }}</h2><el-tag :type="!current.deletedAt && isApproved ? 'success' : 'info'">{{ demandStateLabel(current) }}</el-tag></header>
+            <header><div class="demand-name"><h2>{{ demandName(current) }}</h2><RecruitmentDemandRename ref="renamePanel" :demand="current" :editable="canEdit && !saving && !detailLoading" @updated="reloadLifecycle" /></div><el-tag :type="!current.deletedAt && isApproved ? 'success' : 'info'">{{ demandStateLabel(current) }}</el-tag></header>
             <dl><dt>申请部门</dt><dd>{{ demandDepartmentLabel(current) }}</dd><dt>招聘人数</dt><dd>{{ demandHeadcountLabel(current) }}</dd><dt>下一步</dt><dd>{{ demandNextStep(current) }}</dd>
               <template v-if="isLocalDemand(current) && current.sourceState === 'pending'"><dt>提交人</dt><dd>{{ current.submittedByName || '—' }}<span v-if="current.submittedAt"> · {{ formatDate(current.submittedAt) }}</span></dd><dt>{{ (current.reviewers?.length || 0) > 1 ? '可审核人员' : '审核人' }}</dt><dd>{{ current.reviewers?.map(reviewer => reviewer.name).join('、') || '未设置审核人' }}</dd></template>
               <template v-if="isApproved"><dt>招聘进度</dt><dd>{{ demandTrackingLabel(current) }}</dd></template>
@@ -659,7 +663,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         </template>
       </BusinessDetailDrawer>
       <el-dialog :model-value="deleting !== null" title="删除招聘需求" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeDelete">
-        <p v-if="deleting" class="event-reason">{{ deleting.departmentName || deleting.rawDepartment }} / {{ deleting.positionName || deleting.rawPosition }}</p>
+        <p v-if="deleting" class="event-reason">{{ deleting.departmentName || deleting.rawDepartment }} / {{ demandName(deleting) }}</p>
         <el-alert title="删除后不再供新流程选用；原应聘、面试、入职和审批历史保留，不会一并终止。" type="warning" :closable="false" />
         <el-alert v-if="deleteError" :title="deleteError" type="error" :closable="false"><el-button v-if="deleteBlocked && canRead" link type="primary" :disabled="saving" @click="refreshDeletion">重新核对</el-button></el-alert>
         <el-form label-position="top" :disabled="saving" @submit.prevent="submitDelete"><el-form-item label="删除原因" required :error="deleteReasonError"><el-input v-model="deleteReason" aria-label="删除原因" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>
@@ -695,7 +699,7 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
         </template>
       </el-dialog>
       <el-dialog :model-value="localAction !== null" :title="localAction ? LOCAL_DEMAND_ACTION_LABELS[localAction] : ''" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeLocal">
-        <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ current.positionName }} · 申请 {{ current.requestedHeadcount }} 人</p>
+        <p v-if="current" class="event-reason">{{ current.departmentName }} / {{ demandName(current) }} · 申请 {{ current.requestedHeadcount }} 人</p>
         <el-alert v-if="localAction === 'withdraw'" title="撤销后不再供新录用选用；历史录用依据及已占名额保留。" type="warning" :closable="false" />
         <el-alert v-if="localActionError" :title="localActionError" type="error" :closable="false"><el-button v-if="localActionBlocked" link type="primary" :disabled="saving" @click="reloadDetail">刷新详情，保留意见</el-button></el-alert>
         <el-form label-position="top" :disabled="saving || localActionBlocked" @submit.prevent="submitLocalAction"><el-form-item :label="localAction === 'return' ? '退回原因' : localAction === 'withdraw' ? '撤销原因' : '办理意见'" :required="localAction === 'return' || localAction === 'withdraw'" :error="localActionError"><el-input v-model="localActionReason" type="textarea" :rows="3" maxlength="1000" show-word-limit /></el-form-item></el-form>
@@ -728,6 +732,7 @@ section { border-top: 1px solid var(--el-border-color-lighter); margin-top: 18px
 .demand-summary { margin: 0 0 16px; padding: 0; border: 0; }
 .demand-summary header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .demand-summary h2 { margin: 0; font-size: 18px; line-height: 1.5; overflow-wrap: anywhere; }
+.demand-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
 .demand-summary header :deep(.el-tag) { flex-shrink: 0; }
 .demand-summary dd { color: var(--el-text-color-primary); }
 .return-reason { padding: 10px 12px; background: var(--el-color-warning-light-9); border-radius: 4px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }

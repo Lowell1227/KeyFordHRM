@@ -1,5 +1,5 @@
 import { Transform } from 'class-transformer';
-import { IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsIn, IsInt, IsISO8601, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { PaginationDto } from '@/common/dto/pagination.dto';
 import { PartialType } from '@nestjs/mapped-types';
 import { RECRUITMENT_TRACKING_STATES, type RecruitmentTrackingState } from './recruitment-lifecycle.types';
@@ -61,4 +61,12 @@ export class LocalRecruitmentDemandActionDto {
   @IsIn(['submit', 'submit_approve', 'approve', 'return', 'withdraw']) action!: 'submit' | 'submit_approve' | 'approve' | 'return' | 'withdraw';
   @IsOptional() @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
   @IsString() @MaxLength(1000) reason?: string;
+}
+
+export class RenameRecruitmentDemandDto {
+  @IsInt() @Min(1) @Max(2147483646) expectedRevision!: number;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(1) @MaxLength(100) @Matches(/^[^\u0000-\u001f\u007f]+$/u) name!: string;
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() : value)
+  @IsString() @MinLength(1) @MaxLength(1000) reason!: string;
 }

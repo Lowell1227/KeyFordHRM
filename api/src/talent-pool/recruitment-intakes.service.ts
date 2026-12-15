@@ -357,7 +357,9 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         OR (i.parse_status='succeeded' AND (i.parse_result->'fields'->>'name' ILIKE ${pattern} OR i.parse_result->'fields'->>'phone' ILIKE ${pattern}))
         OR EXISTS (SELECT 1 FROM talent_candidates c WHERE c.id=i.candidate_id AND c.deleted_at IS NULL AND (c.name ILIKE ${pattern} OR c.phone ILIKE ${pattern}))
         OR EXISTS (SELECT 1 FROM recruitment_demands d LEFT JOIN positions p ON p.id=d.position_id LEFT JOIN departments dep ON dep.id=d.dept_id
-          WHERE d.id=i.demand_id AND (COALESCE(p.name,d.raw_position) ILIKE ${pattern} OR COALESCE(dep.name,d.raw_department) ILIKE ${pattern})))`);
+          WHERE d.id=i.demand_id AND (COALESCE(p.name,d.raw_position) ILIKE ${pattern} OR d.recruitment_name ILIKE ${pattern}
+            OR EXISTS (SELECT 1 FROM recruitment_demand_names n WHERE n.demand_id=d.id AND n.name ILIKE ${pattern})
+            OR COALESCE(dep.name,d.raw_department) ILIKE ${pattern})))`);
     }
     if(query.workQueue)clauses.push(Prisma.sql`i.material_expired_at IS NULL`,Prisma.sql`i.associated_to_id IS NULL`,query.workQueue==='assignment'
       ? Prisma.sql`i.demand_id IS NULL AND i.state IN (${Prisma.join(OPEN)})`
@@ -375,12 +377,12 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         tx.recruitmentIntake.findMany({where:{associatedToId:{in:ids.map(row=>row.id)}},include,orderBy:{createdAt:'asc'}}),
         tx.user.findMany({where:{id:{in:[...new Set(rows.map(row=>row.ownerId))]}},select:{id:true,name:true}}),
         tx.recruitmentDemand.findMany({where:{id:{in:[...new Set(rows.flatMap(row=>row.demandId?[row.demandId]:[]))]}},
-          select:{id:true,rawPosition:true,rawDepartment:true,deletedAt:true,position:{select:{name:true}},department:{select:{name:true}}}}),
+          select:{id:true,recruitmentName:true,rawPosition:true,rawDepartment:true,deletedAt:true,position:{select:{name:true}},department:{select:{name:true}}}}),
       ]);
       return {rows,total:Number(count.total),related,owners,demands};
     },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead});
     const names=new Map(owners.map(row=>[row.id,row.name]));
-    const demandMap=new Map(demands.map(row=>[row.id,{positionName:row.position?.name ?? row.rawPosition,departmentName:row.department?.name ?? row.rawDepartment,deleted:!!row.deletedAt}]));
+    const demandMap=new Map(demands.map(row=>[row.id,{positionName:row.position?.name ?? row.rawPosition,recruitmentName:row.recruitmentName,departmentName:row.department?.name ?? row.rawDepartment,deleted:!!row.deletedAt}]));
     const items=await Promise.all(rows.map(row=>this.view(row,false,{ownerName:names.get(row.ownerId)??null,demand:row.demandId?demandMap.get(row.demandId)??null:null,
       related:query.candidateId?[]:related.filter(source=>source.associatedToId===row.id)})));
     await this.enrichMatches(items);

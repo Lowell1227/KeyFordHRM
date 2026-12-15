@@ -2708,6 +2708,7 @@ model TalentApplication {
 
 model RecruitmentDemand {
   id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  recruitmentName       String?   @map("recruitment_name") @db.VarChar(100)
   sourceKind            String    @default("dingtalk") @map("source_kind") @db.VarChar(20)
   organizationKey       String?   @map("organization_key") @db.VarChar(200)
   processCode           String?   @map("process_code") @db.VarChar(200)
@@ -2753,6 +2754,7 @@ model RecruitmentDemand {
   department Department? @relation(fields: [deptId], references: [id], onDelete: Restrict)
   position Position? @relation(fields: [positionId], references: [id], onDelete: Restrict)
   events RecruitmentDemandEvent[]
+  nameHistory RecruitmentDemandName[]
   applications TalentApplication[] @relation("ConfirmedRecruitmentDemand")
   intendedApplications TalentApplication[] @relation("IntendedRecruitmentDemand")
 
@@ -2762,6 +2764,14 @@ model RecruitmentDemand {
   @@index([sourceKind, sourceState, updatedAt(sort: Desc)])
   @@index([deletedAt, updatedAt(sort: Desc)])
   @@map("recruitment_demands")
+}
+
+model RecruitmentDemandName {
+  demandId String @map("demand_id") @db.Uuid
+  name String @db.VarChar(100)
+  demand RecruitmentDemand @relation(fields: [demandId], references: [id], onDelete: Restrict)
+  @@id([demandId, name])
+  @@map("recruitment_demand_names")
 }
 
 model RecruitmentDemandEvent {

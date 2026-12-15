@@ -67,6 +67,20 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     app=module.createNestApplication({logger:false});app.use((req,_res,next)=>{req.user=identities.get(req.headers['x-test-user']);next();});
     app.useGlobalPipes(new ValidationPipe({transform:true,transformOptions:{enableImplicitConversion:true},whitelist:true,forbidNonWhitelisted:true}));await app.init();
   },150000);
+  it('keeps linked intake search and display current after a demand-only recruitment rename',async()=>{
+    const draft=await demands.createLocal({requestId:randomUUID(),deptId,positionId,headcount:1,reason:'Synthetic rename intake purpose'},editor);
+    const pending=await demands.actLocal(draft.id,{expectedRevision:draft.revision,action:'submit'},editor);
+    const approved=await demands.actLocal(draft.id,{expectedRevision:pending.revision,action:'approve'},reviewer);
+    const receipt=await manual({demandId:approved.id,candidateDraft:candidate()});
+    const before=await db.recruitmentIntake.findUniqueOrThrow({where:{id:receipt.id}});
+    const renamed=await demands.rename(approved.id,{expectedRevision:approved.revision,name:'Synthetic BADMINTON recruitment',reason:'Synthetic label only'},editor);
+    await demands.rename(approved.id,{expectedRevision:renamed.revision,name:'Synthetic racket recruitment',reason:'Synthetic label second change'},editor);
+    for(const keyword of ['badminton','racket']){
+      const list=await intakes.list({keyword,page:1,pageSize:20} as never,editor);
+      expect(list.items.find(row=>row.id===receipt.id)?.demand).toMatchObject({recruitmentName:'Synthetic racket recruitment',positionName:'Synthetic intake role'});
+    }
+    expect(await db.recruitmentIntake.findUniqueOrThrow({where:{id:receipt.id}})).toEqual(before);
+  });
   it('safety: rejects different people even when the manual confirmation is checked',async()=>{
     const identity=candidate(),target=await new TalentsService(db).create(identity,editor);
     const a=await manual({candidateDraft:identity}),b=await manual({candidateDraft:{...identity,name:'Synthetic different person'}});
