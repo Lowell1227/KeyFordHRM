@@ -169,6 +169,24 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
     expect((await api(editor).get(`/options?applicationId=${next.application.id}&keyword=${demand.id}`).expect(200)).body.items).toEqual([expect.objectContaining({ id: demand.id, usable: true })]);
   });
 
+  it('lets only one candidate take the last shared seat when both demands accept concurrently', async () => {
+    const [source, target] = await Promise.all([approvedLocal(editor, { headcount: 1 }), approvedLocal(editor, { headcount: 1 })]);
+    const ready = await Promise.all([source, target].map(async demand => {
+      const { recruitment, application } = await applicationFixture();
+      const submitted = await recruitment.act(application.id, { action: 'submit_hiring', expectedRevision: application.revision,
+        note: 'Fictional last-seat decision', recruitmentDemandId: demand.id, expectedDemandRevision: demand.revision }, editor);
+      const offered = await recruitment.act(application.id, { action: 'approve_hiring', expectedRevision: submitted.revision }, hiringConfirmer);
+      return { recruitment, offered };
+    }));
+    await request(app.getHttpServer()).post(`/recruitment-demands/${source.id}/merge`).set('x-test-user', editor.id)
+      .send({ targetId: target.id, sourceRevision: source.revision, targetRevision: target.revision, occupiedCount: 0, reason: 'Shared fictional seat' }).expect(201);
+    const outcomes = await Promise.allSettled(ready.map(({ recruitment, offered }) => recruitment.act(offered.id,
+      { action: 'accept_offer', expectedRevision: offered.revision }, editor)));
+    expect(outcomes.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(outcomes.find(result => result.status === 'rejected')).toMatchObject({ reason: { message: '归并需求的名额已用完，请核对主需求' } });
+    expect((await api(editor).get(`/${target.id}`).expect(200)).body).toMatchObject({ approvedHeadcount: 1, occupiedCount: 1, remainingCount: 0 });
+  });
+
   it('resumes a previously self-approved demand with its original approval and reopens unapproved demands as drafts', async () => {
     const draft = (await api(selfReviewer).create(payload()).expect(201)).body;
     const approved = (await api(selfReviewer).act(draft.id, { expectedRevision: draft.revision, action: 'submit_approve' }).expect(201)).body;

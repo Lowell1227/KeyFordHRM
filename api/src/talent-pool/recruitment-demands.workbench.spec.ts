@@ -15,16 +15,22 @@ function setup(hrCapabilities: string[]) {
 }
 
 describe('recruitment demand workbench full-list filters', () => {
-  it('excludes logically deleted demands from the normal list', async () => {
+  it('excludes logically deleted and merged source demands from the normal list', async () => {
     const { sut, prisma } = setup(['recruitment_edit']);
     await sut.list(new PaginationDto() as never, user);
-    expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: { deletedAt: null } });
+    expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: { deletedAt: null, mergedIntoId: null } });
   });
 
   it('allows the existing reader to explicitly inspect deleted history', async () => {
     const { sut, prisma } = setup(['recruitment_view']);
     await sut.list(Object.assign(new PaginationDto(), { recordScope: 'deleted' }) as never, user);
-    expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: { deletedAt: { not: null } } });
+    expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: { deletedAt: { not: null }, mergedIntoId: null } });
+  });
+
+  it('allows the existing reader to explicitly inspect merged source demands', async () => {
+    const { sut, prisma } = setup(['recruitment_view']);
+    await sut.list(Object.assign(new PaginationDto(), { recordScope: 'merged' }) as never, user);
+    expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: { deletedAt: null, mergedIntoId: { not: null } } });
   });
 
   it.each(['review', 'returned'] as const)('keeps the %s full list identical to the workbench predicate', async workQueue => {
@@ -33,7 +39,7 @@ describe('recruitment demand workbench full-list filters', () => {
     const result = await sut.list(query as never, user);
     expect(result).toMatchObject({ total: 9, page: 2, pageSize: 10 });
     expect(prisma.recruitmentDemand.count).toHaveBeenCalledWith({ where: {
-      AND: [{ deletedAt: null }, recruitmentDemandWorkbenchWhere(workQueue, actor)],
+      AND: [{ deletedAt: null, mergedIntoId: null }, recruitmentDemandWorkbenchWhere(workQueue, actor)],
     } });
     expect(prisma.recruitmentDemand.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 10,
       where: (prisma.recruitmentDemand.count.mock.calls as any[])[0][0].where }));
