@@ -46,7 +46,8 @@ test('stage summaries distinguish completed work, missing evidence, other people
   assert.deepEqual(workspaceStageStatus([row(ID_A)], 'prepare'), { label: '已完成', tone: 'complete' });
   assert.deepEqual(workspaceStageStatus([{ subject: subject(ID_A), state: 'error', error: '读取失败' }], 'prepare'), { label: '待核实', tone: 'attention' });
   assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'waiting' }])], 'approve'), { label: '等待中', tone: 'waiting' });
-  assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'pending' }])], 'approve'), { label: '待办', tone: 'pending' });
+  assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'pending' }])], 'approve'), { label: '待他人办理', tone: 'waiting' });
+  assert.deepEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'pending', to: { path: '/payroll/batches/a', query: {}, label: '查看工资流程' } }])], 'approve'), { label: '待我办理', tone: 'pending' });
   assert.notEqual(workspaceStageStatus([row(ID_A, [{ key: 'approval', status: 'complete' }])], 'finish').label, '已完成');
   assert.equal(workspaceStageStatus([row(ID_A, [{ key: 'calculation', status: 'complete' }])], 'check').label, '查看核对');
 });
@@ -54,6 +55,32 @@ test('stage summaries distinguish completed work, missing evidence, other people
 test('one company without applicable stage evidence cannot make all companies appear completed', () => {
   const { workspaceStageStatus } = load('payroll-workspace');
   assert.notEqual(workspaceStageStatus([row(ID_A), row(ID_B, [])], 'prepare').label, '已完成');
+});
+
+test('approval-only users open approval even when no task exists, signoff and editing have their own stages', () => {
+  const { preferredWorkspaceStage } = load('payroll-workspace');
+  const current = row(ID_A, []);
+  current.subject.capabilities = ['payroll_approve'];
+  assert.equal(preferredWorkspaceStage([current]), 'approve');
+  current.summary.purpose = 'reconciliation';
+  current.summary.steps = [{ key: 'reconciliation', status: 'pending', detail: '当前签收节点待我办理', to: { path: '/payroll/approvals', query: {}, label: '办理首月签收' } }];
+  assert.equal(preferredWorkspaceStage([current]), 'check');
+  current.subject.capabilities.push('payroll_edit');
+  current.summary.steps.push({ key: 'roster', status: 'blocked' });
+  assert.equal(preferredWorkspaceStage([current]), 'prepare');
+});
+
+test('new calculations wait for preparation and issue counts never imply all selected companies are approved', () => {
+  const { workspaceStageStatus } = load('payroll-workspace');
+  const calculate = { key: 'calculation', status: 'pending', to: { path: '/payroll/batches', label: '建立核算批次', query: {} } };
+  const current = row(ID_A, [calculate]);
+  assert.equal(workspaceStageStatus([current], 'calculate').label, '待准备');
+  calculate.to.path = '/payroll/batches/one';
+  for (const stage of ['calculate', 'check']) assert.equal(workspaceStageStatus([current], stage, { [ID_A]: 1 }).label, '有待核对');
+  const result = row(ID_B, [{ key: 'results', status: 'pending', to: { path: '/payroll/results/one', label: '查看发放进度', query: {} } }]);
+  result.subject.capabilities = ['payroll_settle'];
+  assert.deepEqual(workspaceStageStatus([result], 'approve'), { label: '结果可查', tone: 'neutral' });
+  assert.deepEqual(workspaceStageStatus([current, result], 'approve'), { label: '部分可查', tone: 'neutral' });
 });
 
 test('completed preparation can be revisited without a fictitious handler or involved-person zero', () => {

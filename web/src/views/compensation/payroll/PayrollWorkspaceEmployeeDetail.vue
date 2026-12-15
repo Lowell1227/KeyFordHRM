@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { monthlyOriginQuery } from '@/router/payroll-return-context';
 import { useAuthStore } from '@/stores/auth.store';
 import { payrollApi, payrollError } from '@/api/payroll.api';
 import type { PayrollBatch } from '@/types/payroll.types';
@@ -64,8 +65,20 @@ async function load() {
   } finally { if (current()) loading.value = false; }
 }
 watch(scope, () => { void load(); }, { immediate: true });
-function openHandling() { if (handlingTarget.value && !loading.value) void router.push(handlingTarget.value); }
-function openDeductions() { if (deductionTarget.value && !loading.value) void router.push(deductionTarget.value); }
+function openRecord(target: { path: string; query: Record<string, string> } | null) {
+  if (!target || !person.value || loading.value) return;
+  const selection = parseCompanySelection(route.query);
+  const visible = access.value?.subjects.filter(subject => monthlyCapabilities.some(key => subject.capabilities.includes(key))) ?? [];
+  const ids = visible.map(subject => subject.id);
+  if (!companySelectionAllowed(selection, ids)) return;
+  const selectedIds = selection.kind === 'selected' ? selection.ids : ids;
+  if (!selectedIds.includes(person.value.subjectId)) return;
+  const origin = monthlyOriginQuery(person.value.batchMonth, route.query.stage === 'check' ? 'check' : 'calculate', selectedIds);
+  const href = router.resolve({ path: target.path, query: { ...target.query, ...origin } }).href;
+  window.open(href, '_blank', 'noopener,noreferrer');
+}
+function openHandling() { openRecord(handlingTarget.value); }
+function openDeductions() { openRecord(deductionTarget.value); }
 </script>
 
 <template>
@@ -78,11 +91,11 @@ function openDeductions() { if (deductionTarget.value && !loading.value) void ro
       <p v-if="person.purpose === 'reconciliation'" class="person-note" role="status">历史全额对账值，不是本次待付余额；不办理再次付款或正式工资条。</p>
       <p v-if="person.attributionMonths.length > 1" class="person-note">本批涉及归属月：{{ person.attributionMonths.join('、') }}。本批实发核算不能直接当作单月完整工资。</p>
       <section aria-label="该员工核算金额"><h3>本批核算金额</h3><dl class="person-amounts"><div v-for="field in workspaceMoneyFields" :key="field.key"><dt>{{ field.label }}（元）</dt><dd :data-testid="`workspace-person-${field.key}`">{{ person.amounts[field.key] ?? '待核算 / 待核对' }}</dd></div></dl></section>
-      <section v-if="person.issues.length" class="person-issues" aria-label="该员工待核问题"><h3>待核问题</h3><ul><li v-for="issue in person.issues" :key="issue">{{ issue }}</li></ul><el-button v-if="deductionTarget" link type="primary" @click="openDeductions">补充资料</el-button></section>
+      <section v-if="person.issues.length" class="person-issues" aria-label="该员工待核问题"><h3>待核问题</h3><ul><li v-for="issue in person.issues" :key="issue">{{ issue }}</li></ul><el-button v-if="deductionTarget" link type="primary" title="在新标签页打开" @click="openDeductions">补充资料</el-button></section>
       <section v-if="person.batchIssues.length" class="person-issues" aria-label="本批办理提示"><h3>本批办理提示</h3><ul><li v-for="issue in person.batchIssues" :key="issue">{{ issue }}</li></ul></section>
       <section class="person-sources" aria-label="工资项目及来源"><h3>工资项目及来源</h3><details v-for="line in person.lines" :key="line.id"><summary>{{ itemLabels[line.itemCode] || line.itemCode }} · {{ line.attributionMonth }}</summary><dl class="line-amounts"><div><dt>核定全额</dt><dd>{{ workspaceMoney(line.entitlement) ?? '待核对' }}</dd></div><div><dt>历史已确认入薪</dt><dd>{{ workspaceMoney(line.paidBefore) ?? '待核对' }}</dd></div><div><dt>{{ person.purpose === 'reconciliation' ? '历史差额（非待付）' : '本批核算差额' }}</dt><dd>{{ workspaceMoney(line.amount) ?? '待核对' }}</dd></div></dl><PayrollCalculationEvidence :evidence="line.evidence" /></details><p v-if="!person.lines.length" class="person-note">当前版本没有可展示的税前项目明细。</p></section>
       <section v-if="person.netRow" aria-label="扣缴计算依据"><h3>扣缴计算依据</h3><PayrollCalculationEvidence :evidence="person.netRow.result.evidence" /></section>
-      <footer class="person-actions"><p class="person-note">计算工资、审批和登记实际付款继续在原记录办理，金额与来源以对应版本为准。</p><el-button v-if="handlingTarget" type="primary" @click="openHandling">打开原工资记录</el-button></footer>
+      <footer class="person-actions"><p class="person-note">{{ deductionTarget ? '补齐资料并审核通过后，返回本批重新核算。' : '在新标签页查看本批进度和可办事项。' }}</p><el-button v-if="handlingTarget" type="primary" title="在新标签页打开" @click="openHandling">打开原工资记录</el-button></footer>
     </template>
   </section>
 </template>

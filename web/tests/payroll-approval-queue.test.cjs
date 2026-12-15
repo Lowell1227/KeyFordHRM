@@ -15,7 +15,7 @@ const batch = (id, more = {}) => ({ id: `batch-${id}`, subjectId: id, month: '20
 function load(name, deps = {}) {
   const file = path.resolve(folder, name), m = new Module(file, module); m.paths = Module._nodeModulePaths(path.dirname(file));
   const original = m.require.bind(m);
-  m.require = id => deps[id] || (id.endsWith('.vue') ? { default: { render: () => null } } : id.startsWith('.') ? load(`${id}.ts`, deps) : original(id));
+  m.require = id => deps[id] || (id === '@/router/payroll-return-context' ? { monthlyReturnTarget: () => null } : id.endsWith('.vue') ? { default: { render: () => null } } : id.startsWith('.') ? load(`${id}.ts`, deps) : original(id));
   const source = fs.readFileSync(file, 'utf8');
   const script = name.endsWith('.vue') ? compileScript(parse(source).descriptor, { id: file }).content.replaceAll('import.meta.env.VITE_PREVIEW_MODE', '"true"') : source;
   m._compile(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);

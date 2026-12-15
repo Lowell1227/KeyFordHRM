@@ -54,7 +54,9 @@ test('narrow authorization shows contact guidance without inventing links or com
   const row = preparationCompanyState(company('a', [step('attendance')]), 'standards');
   assert.equal(row.status, 'restricted'); assert.equal(row.item, null); assert.match(row.detail, /授权|权限/);
   const noAction = preparationCompanyState(company('a', [step('roster', 'pending', { to: null })]), 'roster');
-  assert.equal(noAction.item.to, null); assert.match(noAction.contact, /已授权/);
+  assert.equal(noAction.item.to, null); assert.equal(noAction.handler, '虚构经办人'); assert.equal(noAction.contact, '');
+  const noHandler = preparationCompanyState(company('a', [step('roster', 'pending', { to: null, handler: null })]), 'roster');
+  assert.match(noHandler.contact, /已授权/);
 });
 
 test('no pending supervisor requests does not mean all preparation or draft submission is complete', () => {
@@ -152,7 +154,7 @@ test('cross-company unassigned candidates do not block a known approved roster o
   const ready = preparationReady(), candidate = step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
   ready.summary.steps[0] = candidate;
   assert.equal(preparationNextState([ready]).ready, true); assert.equal(preparationPrimary([ready]), undefined);
-  const row = preparationCompanyState(ready, 'roster'); assert.equal(row.canAct, false); assert.equal(row.statusLabel, '已审名单可用'); assert.match(row.detail, /不作为本主体阻断/);
+  const row = preparationCompanyState(ready, 'roster'); assert.equal(row.canAct, false); assert.equal(row.statusLabel, '已审名单可用'); assert.match(row.detail, /已确认人员可继续办理/);
   for (const included of [0, null, undefined]) assert.equal(preparationNextState([{ ...ready, summary: { ...ready.summary, roster: { included } } }]).ready, false);
   candidate.status = 'blocked'; assert.equal(preparationNextState([ready]).ready, false);
   candidate.status = 'pending'; candidate.detail = '候选归属未知'; assert.equal(preparationNextState([ready]).ready, false);
@@ -163,7 +165,7 @@ test('shared candidates are separate from each company approved payroll count an
   const pending = step('roster', 'pending', { count: 8, detail: '8名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
   const own = company('a', [pending]); own.summary.roster = { included: 0, unassigned: 8, conflict: 0, excluded: 0, scopeCoverage: 'all_candidates' };
   const row = preparationCompanyState(own, 'roster');
-  assert.equal(row.canAct, true); assert.equal(row.countText, ''); assert.match(row.detail, /本公司已审计薪0人/); assert.match(row.detail, /共享候选池8人/);
+  assert.equal(row.canAct, true); assert.equal(row.countText, ''); assert.match(row.detail, /本公司已确认 0 人/); assert.match(row.detail, /跨公司共 8 人待定归属，暂不计薪/);
   assert.equal(row.item.to, pending.to); assert.equal(row.item.countText, '');
   own.summary.roster.included = 2;
   assert.equal(preparationCompanyState(own, 'roster').statusLabel, '已审名单可用');
@@ -217,7 +219,7 @@ const button = (host, text) => walk(host).find(node => node.type === 'button' &&
 test('all four preparation sections are open and pending and complete company rows remain visible together', async t => {
   const f = mountGuide(t, [company('a', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')]), preparationReady('b')]); await flush();
   assert.deepEqual(walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-')).map(node => node.props.id), ['preparation-body-roster', 'preparation-body-standards', 'preparation-body-deductions', 'preparation-body-attendance']);
-  assert.match(textOf(f.host), /接着核对第2步/);
+  assert.equal(walk(f.host).filter(node => node.props.class === 'guide-start').length, 0);
   assert.equal(walk(f.host).filter(node => node.props['data-testid']?.startsWith('preparation-step-')).length, 4);
   assert.deepEqual(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('unit-task-section')).map(node => node.props['data-number']), [1, 2, 3, 4, 5]);
   for (const body of walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-'))) { assert.match(textOf(body), /虚构公司a/); assert.match(textOf(body), /虚构公司b/); }
@@ -256,12 +258,12 @@ test('two fully prepared companies show their rows directly and completed entrie
 test('an undated company receives only its row-level real record action, never a next-stage event', async t => {
   const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料' }), step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
   const f = mountGuide(t, [undated]); await flush();
-  const action = button(f.host, '打开核算记录'); assert.ok(action); assert.equal(button(f.host, '下一步：工资总表'), undefined);
+  const action = button(f.host, '核对发薪日'); assert.ok(action); assert.equal(button(f.host, '下一步：工资总表'), undefined);
   assert.equal(action.props.title, '在新标签页打开');
   action.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][0], 'open'); assert.equal(f.events[0][1].key, 'calculation');
-  assert.match(textOf(f.host), /在核算时填写实际发薪日.*扣缴缺项回本步补齐送审/);
+  assert.match(textOf(f.host), /在核算记录中填写发薪日.*按同一天补齐送审/);
   f.props.companies[0].summary.steps.find(row => row.key === 'attendance').status = 'blocked'; await flush(); action.props.onClick();
-  assert.equal(f.events.length, 1); assert.equal(button(f.host, '打开核算记录'), undefined);
+  assert.equal(f.events.length, 1); assert.equal(button(f.host, '核对发薪日'), undefined);
 });
 
 test('supervisor wait names remain accurate and completed review does not claim materials are ready', async t => {
@@ -278,7 +280,7 @@ test('extended preparation instructions open in one guide drawer and close when 
   assert.doesNotMatch(textOf(f.host), /保存草稿后点/);
   const open = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '核对发薪名单办理说明'); assert.ok(open); open.props.onClick(); await flush();
   const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '核对发薪名单办理说明'); assert.match(textOf(dialogs[0]), /保存草稿并提交主管审核/);
-  assert.match(textOf(dialogs[0]), /按各公司的待办/); assert.doesNotMatch(textOf(dialogs[0]), /无需重复|无需重填|需要你处理/);
+  assert.match(textOf(dialogs[0]), /按公司选择待办/); assert.doesNotMatch(textOf(dialogs[0]), /无需重复|无需重填|需要你处理/);
   f.props.suspended = true; await flush(); assert.equal(walk(f.host).filter(node => node.props.role === 'dialog').length, 0);
 });
 
@@ -295,4 +297,60 @@ test('an empty scope and a read failure cannot display previous actionable compa
   const f = mountGuide(t, []); await flush(); assert.match(textOf(f.host), /请先选择已获授权/); assert.equal(button(f.host, '打开原办理入口'), undefined);
   f.props.companies = [{ ...company('a', [step('roster')]), state: 'error', error: '本次连接失败' }]; await flush();
   assert.match(textOf(f.host), /本次连接失败/); assert.doesNotMatch(textOf(f.host), /虚构经办人/); assert.equal(button(f.host, '打开原办理入口'), undefined);
+});
+
+test('only an actionable roster counts while the three dependent topics wait, including a mixed company scope', () => {
+  const { preparationPrimary, preparationCompanyState, preparationTaskCounts, currentPreparationTask } = load();
+  const first = company('a', [step('roster', 'pending'), step('standards'), step('deductions'), step('attendance', 'blocked', {detail:'等待；补卡与封账截止：时间待定'})]);
+  const second = company('b', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')]);
+  first.summary.roster.included = 0;
+  assert.equal(preparationPrimary([second, first]).key, 'roster');
+  for (const key of ['standards', 'deductions', 'attendance']) {
+    const row = preparationCompanyState(first, key);
+    assert.equal(row.canAct, false); assert.equal(row.item, null); assert.equal(row.statusLabel, '等名单确认');
+    assert.equal(row.handler, ''); assert.equal(row.countText, '');
+    assert.equal(preparationTaskCounts([first, second], key).pending, 1);
+    const previous = preparationCompanyState(second, key).item;
+    assert.equal(currentPreparationTask([{...first,subject:second.subject,summary:{...first.summary,subjectId:'b'}}], previous, false), undefined);
+  }
+  assert.match(preparationCompanyState(first, 'attendance').detail, /补卡与封账截止/);
+  first.summary.roster.included = 1; first.summary.steps[0].status = 'blocked';
+  assert.equal(preparationCompanyState(first, 'standards').decision, 'waiting');
+  first.summary.steps[0].status = 'pending';
+  first.summary.steps[0].detail = '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪';
+  assert.equal(preparationCompanyState(first, 'standards').canAct, true);
+});
+
+test('a real review remains actionable and missing permission topics are condensed for supervisors', async t => {
+  const review = step('parameters', 'pending');
+  const supervisor = company('a', [review]); supervisor.subject.capabilities = ['payroll_parameter_review'];
+  const f = mountGuide(t, [supervisor]); await flush();
+  assert.equal(walk(f.host).filter(node => node.props.class === 'unit-task-section').length, 1);
+  assert.match(textOf(f.host), /无查看权限.*核对发薪名单.*个人工资与绩效/);
+  assert.equal((textOf(f.host).match(/虚构公司a/g) || []).length, 1);
+  assert.equal(load().preparationPrimary([supervisor]).key, 'parameters');
+  supervisor.summary.steps.push(step('roster', 'blocked'));
+  assert.equal(load().preparationCompanyState(supervisor, 'parameters').canAct, true);
+});
+
+test('an undated review opens the authorized calculation record and never a blank review list or duplicate task', async t => {
+  const { preparationCompanyState, preparationTaskCounts, preparationPrimary } = load();
+  const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料',
+    to: { path: '/payroll/deductions', query: {}, label: '维护扣缴资料' } }),
+    step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
+  const f = mountGuide(t, [undated]); await flush();
+  assert.equal(preparationPrimary([undated]).key, 'calculation'); assert.equal(preparationPrimary([undated]).to.label, '核对发薪日');
+  assert.equal(preparationTaskCounts([undated], 'deductions').pending, 1);
+  assert.equal(preparationTaskCounts([undated], 'parameters').pending, 0);
+  const review = walk(f.host).find(node => node.props['data-testid'] === 'preparation-review');
+  assert.equal(button(review, '查看审核记录'), undefined);
+  const openDate = button(review, '核对发薪日'); openDate.props.onClick(); assert.equal(f.events[0][1].to.path, '/payroll/batches');
+  button(f.host, '查看扣缴资料').props.onClick(); assert.equal(f.events[1][1].to.path, '/payroll/deductions');
+  f.props.companies[0].subject.capabilities = ['payroll_parameter_review']; await flush();
+  openDate.props.onClick(); assert.equal(f.events.length, 2); assert.equal(button(f.host, '核对发薪日'), undefined);
+  const restricted = preparationCompanyState(f.props.companies[0], 'parameters');
+  assert.equal(restricted.item, null); assert.equal(restricted.canAct, false);
+  f.props.companies[0].subject.capabilities = ['payroll_edit'];
+  f.props.companies[0].summary.roster.included = 0; await flush();
+  assert.equal(preparationCompanyState(f.props.companies[0], 'parameters').statusLabel, '等名单确认');
 });

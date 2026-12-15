@@ -21,6 +21,54 @@ const actor = (more = {}) => ({ userId: 'fictional-hr', expiresAt: Date.now() + 
 function storage() { const entries = new Map(); return { getItem: key => entries.get(key) ?? null, setItem: (key, value) => entries.set(key, value), removeItem: key => entries.delete(key), entries }; }
 const original = { month: '2026-10', stage: 'prepare', payrollKeyword: '虚构员工', payrollPage: '2', payrollIssues: '1' };
 
+test('task return focuses the original company and topic only while it is still authorized', async () => {
+  const { monthlyOriginQuery, trackMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
+  for (const topic of ['attendance', 'unrecognized']) {
+    const session = actor(), store = storage();
+    const originRow = secondId + '.' + topic;
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/payroll/attendance', component: {} }] });
+    const stop = trackMonthlyReturn(router, () => session, store);
+    await router.push({ path: '/payroll/attendance', query: {
+      ...monthlyOriginQuery('2026-10', 'prepare', [subjectId, secondId]), originRow,
+    } });
+    assert.equal(monthlyReturnTarget(session, store).query.returnRow, topic === 'attendance' ? originRow : undefined);
+    session.access.subjects.pop();
+    assert.deepEqual(monthlyReturnTarget(session, store).query,
+      { month: '2026-10', stage: 'prepare', subjectIds: subjectId, rangeChanged: '1' });
+    stop();
+  }
+});
+
+test('a separate tab restores only explicitly requested companies and a validated month and stage', async () => {
+  const { monthlyOriginQuery, trackMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
+  const session = actor(), store = storage();
+  const query = monthlyOriginQuery('2026-10', 'check', [subjectId, secondId]);
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/payroll/deductions', component: {} }] });
+  const stop = trackMonthlyReturn(router, () => session, store);
+  await router.push({ path: '/payroll/deductions', query: { ...query, subjectId: secondId, employeeId: 'irrelevant', month: '2026-11' } });
+  assert.deepEqual(monthlyReturnTarget(session, store), { path: '/payroll/monthly', query: { subjectIds: [subjectId, secondId].join(','), month: '2026-10', stage: 'check' } });
+  assert.doesNotMatch([...store.entries.values()].join(''), /irrelevant/);
+  session.access.subjects.shift();
+  assert.deepEqual(monthlyReturnTarget(session, store)?.query, { subjectIds: secondId, month: '2026-10', stage: 'check', rangeChanged: '1' });
+  session.access.subjects = [];
+  assert.equal(monthlyReturnTarget(session, store), null);
+  stop();
+});
+
+test('an invalid link never restores all companies or a stale tab selection', async () => {
+  const { monthlyOriginQuery, trackMonthlyReturn, monthlyReturnTarget, rememberMonthlyReturn } = load('payroll-return-context.ts');
+  for (const query of [{ originMonth: '2026-10' }, { ...monthlyOriginQuery('2026-10','check',[subjectId]), originStage: 'invalid' },
+    { ...monthlyOriginQuery('2026-10','check',[subjectId]), originSubjects: [subjectId, secondId] }]) {
+    const session = actor(), store = storage();
+    rememberMonthlyReturn(session, { path: '/payroll/monthly', query: original }, store);
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/payroll/deductions', component: {} }] });
+    const stop = trackMonthlyReturn(router, () => session, store);
+    await router.push({ path: '/payroll/deductions', query });
+    assert.equal(monthlyReturnTarget(session, store), null);
+    stop();
+  }
+});
+
 test('multi-company and explicitly empty selections survive a return without adding single-company page data', () => {
   const { rememberMonthlyReturn, monthlyReturnTarget } = load('payroll-return-context.ts');
   const session = actor(), store = storage();

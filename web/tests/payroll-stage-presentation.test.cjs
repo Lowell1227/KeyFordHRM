@@ -22,6 +22,11 @@ const step = (key, status = 'pending', more = {}) => ({ key, label: key, status,
 const company = (id, steps = [], purpose = 'formal', capabilities = ['payroll_edit']) => ({ subject: { id, name: `虚构公司${id}`, capabilities }, state: 'ready',
   summary: { subjectId: id, month: '2026-10', purpose, domain: 'formal', steps } });
 const present = (rows, stage) => load('payroll-stage-presentation.ts').payrollStagePresentation(rows, stage);
+function prepared(company) {
+  company.summary.roster = { included: 2 };
+  company.summary.steps.push(...['roster', 'standards', 'attendance', 'parameters', 'deductions'].map(key => step(key, 'complete', { count: 0 })));
+  return company;
+}
 
 test('pending signoff count describes a task rather than inventing one missing employee', () => {
   const rows = [company('history', [step('reconciliation', 'waiting', { count: 1, detail: '已提交，等待指定人员签收' })], 'reconciliation')];
@@ -31,7 +36,7 @@ test('pending signoff count describes a task rather than inventing one missing e
 test('each stage selects only its own company action and keeps the source link without creating batch operations', () => {
   const calculation = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次', { purpose: 'reconciliation' }) });
   const approval = step('approval', 'pending', { to: link('/payroll/approvals/fictional-batch', '办理工资审批', { version: '2' }), detail: '当前工资节点待我办理' });
-  const rows = [company('a', [calculation, approval, step('results')], 'formal', ['payroll_edit', 'payroll_approve'])];
+  const rows = [prepared(company('a', [calculation, approval, step('results')], 'formal', ['payroll_edit', 'payroll_approve']))];
   const before = structuredClone(rows);
   const calculate = present(rows, 'calculate');
   assert.equal(calculate.rows[0].item.to, calculation.to); assert.equal(calculate.rows[0].item.key, 'calculation');
@@ -111,7 +116,7 @@ test('completed calculation is only an existing version and completed rows stay 
 
 test('check stage without a calculation result says not calculated and only offers a same-workspace return with valid current evidence', () => {
   const source = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次', { subjectId: 'a', month: '2026-10' }) });
-  const current = company('a', [source]);
+  const current = prepared(company('a', [source]));
   const row = present([current], 'check').rows[0];
   assert.equal(row.statusLabel, '尚未核算'); assert.equal(row.returnToCalculation, true); assert.match(row.detail, /第2步/); assert.equal(row.item, null);
   assert.equal(present([company('a', [step('calculation', 'complete')])], 'check').rows[0].statusLabel, '查看核对');
@@ -137,9 +142,10 @@ test('read-only or missing actions are separated from my pending count while the
   const source = step('calculation'), readonly = company('view', [source], 'formal', ['payroll_view']);
   const p = present([readonly, company('owner', [step('calculation', 'blocked')])], 'calculate');
   assert.equal(p.pendingCount, 1); assert.equal(p.rows[0].canAct, false); assert.equal(p.rows[1].canAct, true);
-  assert.equal(p.rows[0].item.to, source.to); assert.equal(p.rows[0].statusLabel, '待他人办理');
+  assert.equal(p.rows[0].item.to, source.to); assert.equal(p.rows[0].statusLabel, '仅查看');
+  assert.equal(p.rows[1].statusLabel, '待我办理');
   assert.equal(p.rows[0].actionLabel, '查看核算');
-  assert.ok(p.other.includes('待他人办理 1家'));
+  assert.ok(p.other.includes('仅查看 1家'));
   const missing = present([company('missing', [step('calculation', 'pending', { to: null })])], 'calculate');
   assert.equal(missing.pendingCount, 0); assert.ok(missing.other.includes('待他人办理 1家'));
 });
@@ -223,7 +229,7 @@ test('formal checking offers approval viewing after an explicit personal check, 
   const assigned = calculatedCompany('assigned', 'formal', [step('approval')], ['payroll_view', 'payroll_approve']);
   assert.equal(stageNext([assigned], 'check').stage, 'approve');
   for (const approval of [undefined, step('approval', 'blocked'), step('approval', 'unavailable'), step('approval', 'unknown'), step('approval', 'pending', { to: null })]) {
-    blockedNext([calculatedCompany('a', 'formal', approval ? [approval] : [])], 'check', /没有可查看的工资审批记录/);
+    blockedNext([calculatedCompany('a', 'formal', approval ? [approval] : [])], 'check', /核实当前工资审批进度/);
   }
   blockedNext([company('a', [step('calculation', 'pending'), rows[0].summary.steps[1]])], 'check', /先完成.*工资核算/);
 });
@@ -272,7 +278,7 @@ test('next navigation rejects duplicate, missing and cross-scope source links an
     blockedNext([row], 'calculate');
   }
   const badApproval = calculatedCompany('a', 'formal', [step('approval')]);
-  blockedNext([badApproval], 'check', /没有可查看的工资审批记录/);
+  blockedNext([badApproval], 'check', /核实当前工资审批进度/);
   const noResultsLink = approvedCompany('a'); noResultsLink.summary.steps.find(source => source.key === 'results').to = null;
   blockedNext([noResultsLink], 'approve', /没有可查看的工资结果/);
   for (const [stage, key, path] of [['check', 'approval', '/payroll/batches/a'], ['approve', 'results', '/payroll/results/a']]) {
@@ -292,18 +298,19 @@ test('next navigation rejects duplicate, missing and cross-scope source links an
 function mountTasks(t, companies, stage = 'approve') {
   const component = load('PayrollStageTasks.vue').default, setup = component.setup; let state;
   component.setup = (props, context) => { state = setup(props, context); return state; }; component.render = () => null;
-  const props = vue.reactive({ companies, stage, suspended: false }), events = [], returns = [];
+  const props = vue.reactive({ companies, stage, suspended: false, issueCounts: {} }), events = [], returns = [], issues = [], prepare = [];
   const renderer = vue.createRenderer({ createElement: () => ({}), createText: () => ({}), createComment: () => ({}), insert() {}, remove() {}, setText() {}, setElementText() {}, patchProp() {}, parentNode: () => null, nextSibling: () => null });
-  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(item), onReturnCalculation: id => returns.push(id) }) });
+  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(item), onReturnCalculation: id => returns.push(id),
+    onOpenIssues: id => issues.push(id), onShowPreparation: () => prepare.push(true) }) });
   app.mount({}); t.after(() => app.unmount());
   const file = path.join(folder, 'PayrollStageTasks.vue'), descriptor = parse(fs.readFileSync(file, 'utf8')).descriptor;
   assert.deepEqual(compileTemplate({ filename: file, id: file, source: descriptor.template.content, compilerOptions: { bindingMetadata: compileScript(descriptor, { id: file }).bindings } }).errors, []);
-  return { props, events, returns, get state() { return state; } };
+  return { props, events, returns, issues, prepare, get state() { return state; } };
 }
 
 test('return-to-calculation event is same-workspace navigation and rejects stale stage or suspended evidence', async t => {
   const source = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次') });
-  const f = mountTasks(t, [company('a', [source])], 'check');
+  const f = mountTasks(t, [prepared(company('a', [source]))], 'check');
   f.state.returnCalculation('a'); assert.deepEqual(f.returns, ['a']); assert.deepEqual(f.events, []);
   f.state.returnCalculation('other'); assert.equal(f.returns.length, 1);
   f.props.suspended = true; await vue.nextTick(); f.state.returnCalculation('a'); assert.equal(f.returns.length, 1);
@@ -327,4 +334,84 @@ test('stage guidance opens on request and closes when stage, company scope or au
   f.state.openGuide(); assert.equal(f.state.guideOpen.value, true);
   f.props.companies = [company('b', [step('results')])]; await vue.nextTick(); assert.equal(f.state.guideOpen.value, false);
   f.props.suspended = true; await vue.nextTick(); f.state.openGuide(); assert.equal(f.state.guideOpen.value, false);
+});
+
+test('visible results support navigation without manufacturing approval or requiring approval powers', () => {
+  const rows = ['b','c','d'].map(id => calculatedCompany(id, 'validation', [step('results')]));
+  const view = present(rows, 'approve');
+  assert.equal(view.completeCount, 0); assert.equal(view.pendingCount, 0);
+  assert.ok(view.rows.every(row => row.statusLabel === '结果可查' && row.item.key === 'results' && !row.canAct));
+  assert.equal(stageNext(rows, 'check').disabled, undefined);
+  const next = stageNext(rows, 'approve');
+  assert.equal(next.stage, 'finish'); assert.equal(next.disabled, undefined);
+  assert.doesNotMatch(next.message, /已批准|已付款|已发放/);
+  const mixed = [company('a', [step('calculation')], 'validation'), ...rows];
+  blockedNext(mixed, 'approve', /3\s*家.*结果/);
+  const resultOnly = company('e', [step('results')], 'formal', ['payroll_settle']);
+  assert.equal(stageNext([resultOnly], 'approve').disabled, undefined);
+  assert.doesNotMatch(present(mixed, 'approve').rows[0].detail, /联系经办人/);
+});
+
+test('no fallback when results are stale, ambiguous, missing rights or explicitly awaiting approval', () => {
+  const cases = [
+    calculatedCompany('a', 'formal', [step('results', 'pending', { to: link('/payroll/results/other', '历史批次') })]),
+    calculatedCompany('a', 'formal', [step('results', 'pending', { to: link('/payroll/results', '工资记录') })]),
+    calculatedCompany('a', 'formal', [step('results', 'pending', { to: link('/payroll/results/fictional-batch', '旧公司', { subjectId: 'b' }) })]),
+    calculatedCompany('a', 'formal', [step('results'), step('results')]),
+    calculatedCompany('a', 'formal', [step('results')], ['payroll_edit']),
+    calculatedCompany('a', 'formal', [step('results'), step('approval', 'waiting')]),
+    calculatedCompany('a', 'formal', [step('results'), step('approval', 'complete', { to: null })]),
+    calculatedCompany('a', 'reconciliation', [step('results')]),
+    company('a', [step('calculation'), step('results')], 'formal', ['payroll_view']),
+  ];
+  for (const row of cases) {
+    blockedNext([row], 'approve');
+    assert.notEqual(present([row], 'approve').rows[0].item?.key, 'results');
+  }
+});
+
+test('result-only approval link rechecks access and batch before opening an existing result', async t => {
+  const company = calculatedCompany('b', 'formal', [step('results')]);
+  const f = mountTasks(t, [company]);
+  const candidate = f.state.presentation.value.rows[0].item;
+  f.state.openTask(candidate);
+  assert.equal(f.events[0].key, 'results');
+  assert.equal(f.events[0].to.path, '/payroll/results/fictional-batch');
+  f.props.companies[0].subject.capabilities = []; await vue.nextTick();
+  f.state.openTask(candidate);
+  f.props.companies[0].subject.capabilities = ['payroll_view'];
+  f.props.companies[0].summary.steps[0].to.path = '/payroll/batches/new-batch'; await vue.nextTick();
+  f.state.openTask(candidate);
+  assert.equal(f.events.length, 1);
+});
+
+test('missing preparation prevents inviting a new calculation and points back to step one', async t => {
+  const source = step('calculation', 'pending', { to: link('/payroll/batches', '建立核算批次') });
+  const current = prepared(company('a', [source]));
+  current.summary.steps.find(item => item.key === 'attendance').status = 'blocked';
+  const f = mountTasks(t, [current], 'calculate');
+  const view = f.state.presentation.value;
+  assert.equal(view.pendingCount, 0); assert.equal(view.rows[0].item, null);
+  assert.equal(view.rows[0].showPreparation, true);
+  assert.equal(present([current], 'check').rows[0].showPreparation, true);
+  assert.match(blockedNext([current], 'calculate').message, /准备资料/);
+  f.state.showPreparation('a'); assert.equal(f.prepare.length, 1);
+  f.props.suspended = true; await vue.nextTick(); f.state.showPreparation('a'); assert.equal(f.prepare.length, 1);
+});
+
+test('a single concrete employee issue is reachable from both steps and stale counts never trigger it', async t => {
+  const f = mountTasks(t, [company('a', [step('calculation')])], 'calculate');
+  f.props.issueCounts = { a: 1 }; await vue.nextTick();
+  for (const stage of ['calculate', 'check']) {
+    f.props.stage = stage; await vue.nextTick();
+    const row = f.state.presentation.value.rows[0];
+    assert.equal(row.issueCount, 1); assert.match(row.detail, /1\s*人/);
+    assert.notEqual(row.returnToCalculation, true);
+    f.state.openIssues('a');
+  }
+  assert.deepEqual(f.issues, ['a','a']);
+  f.props.suspended = true; await vue.nextTick(); f.state.openIssues('a');
+  f.props.suspended = false; f.props.issueCounts = {}; await vue.nextTick(); f.state.openIssues('a');
+  f.props.issueCounts = { a: 3 }; f.props.companies[0].state = 'error'; await vue.nextTick(); f.state.openIssues('a');
+  assert.equal(f.issues.length, 2);
 });

@@ -22,11 +22,37 @@ const rosterCompany = (subjectId = summary().subjectId, canRead = true) => ({
   summary: summary(subjectId, '2026-10', canRead),
 });
 
+test('monthly roles use only selected company capabilities and preserve separate duties', () => {
+  const { monthlyResponsibilities } = loader()(file('payroll-monthly-actions.ts'));
+  const employee = { capabilities: ['payroll_view'], name: '主管' };
+  assert.equal(monthlyResponsibilities([employee]).label, '工资查看');
+  const dual = monthlyResponsibilities([{ capabilities: ['payroll_edit'] }, { capabilities: ['payroll_approve'] }]);
+  assert.equal(dual.label, '工资经办、工资审批');
+  assert.equal(dual.reviewer, false);
+  assert.equal(dual.operator, true);
+  const supervisor = monthlyResponsibilities([{ capabilities: ['payroll_parameter_review'] }]);
+  assert.equal(supervisor.label, '资料审核');
+  assert.equal(supervisor.operator, false);
+  assert.equal(supervisor.approver, false);
+});
+
+test('employee issues only link to one batch in the active month and company', () => {
+  const { monthlyCalculationBatches } = loader()(file('payroll-monthly-actions.ts'));
+  const calculation = { key: 'calculation', to: { path: '/payroll/batches/batch-a' } };
+  const current = { subjectId: 'a', month: '2026-10', steps: [calculation] };
+  const row = { state: 'ready', subject: { id: 'a' }, summary: current };
+  assert.deepEqual(monthlyCalculationBatches([row], '2026-10'), { a: 'batch-a' });
+  for (const changes of [{ month: '2026-11' }, { subjectId: 'b' }, { steps: [calculation, calculation] }, { steps: [] }]) {
+    assert.deepEqual(monthlyCalculationBatches([{ ...row, summary: { ...current, ...changes } }], '2026-10'), {});
+  }
+  assert.deepEqual(monthlyCalculationBatches([{ ...row, state: 'error' }], '2026-10'), {});
+});
+
 function loader(deps = {}, renderTemplate = false) {
   return function load(filename) {
     const m = new Module(filename, module); m.paths = Module._nodeModulePaths(path.dirname(filename));
     const original = m.require.bind(m);
-    m.require = id => Object.hasOwn(deps, id) ? deps[id] : id.endsWith('.vue') ? {} : id.startsWith('./') ? load(path.resolve(path.dirname(filename), `${id}.ts`)) : original(id);
+    m.require = id => Object.hasOwn(deps, id) ? deps[id] : id.endsWith('.vue') ? {} : id.startsWith('.') ? load(path.resolve(path.dirname(filename), `${id}.ts`)) : original(id);
     let source = fs.readFileSync(filename, 'utf8');
     if (filename.endsWith('.vue')) {
       const descriptor = parse(source).descriptor;
@@ -65,6 +91,7 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     roster: async input => { calls.push(['roster', { ...input }]); return roster(input.subjectId, input.month, input.page); }, ...overrides };
   const empty = { render: () => null };
   const deps = {
+    '@/router/payroll-return-context': loader()(path.join(root, 'router/payroll-return-context.ts')),
     'vue-router': { onBeforeRouteLeave() {}, onBeforeRouteUpdate() {}, useRoute: () => route, useRouter: () => ({
       replace: async value => { route.query = value.query; },
       push: async value => { pushes.push(value); route.query = value.query; },
@@ -155,7 +182,7 @@ test('monthly initial access refresh issues only one request and follows any nat
   f.state.openTask(item);
   assert.deepEqual(opened, []);
   assert.deepEqual(f.pushes, [{ path: '/payroll/monthly', query: {
-    month: '2025-04', stage: 'prepare', subjectId: '11111111-1111-4111-8111-111111111111', panel: 'roster',
+    month: '2025-04', stage: 'prepare', subjectId: '11111111-1111-4111-8111-111111111111', panel: 'roster', rosterCompany: item.subjectId,
   } }]);
 });
 

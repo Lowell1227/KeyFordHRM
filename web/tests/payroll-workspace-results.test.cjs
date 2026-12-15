@@ -18,8 +18,9 @@ function load(name, deps = {}, cache = new Map()) {
   const original = m.require.bind(m);
   m.require = id => {
     if (deps[id]) return deps[id];
+    if (id === '@/router/payroll-return-context') return load('../../../router/payroll-return-context.ts', deps, cache);
     if (id.endsWith('.vue')) return {};
-    if (id.startsWith('.') && fs.existsSync(path.resolve(path.dirname(filename), id + '.ts'))) return load(id + '.ts', deps, cache);
+    if (id.startsWith('.') && fs.existsSync(path.resolve(path.dirname(filename), id + '.ts'))) return load(path.resolve(path.dirname(filename), id + '.ts'), deps, cache);
     return original(id);
   };
   const source = fs.readFileSync(filename, 'utf8');
@@ -50,7 +51,7 @@ function fixture(t, type = 'table', options = {}) {
   };
   const component = load(type === 'table' ? 'PayrollWorkspaceResults.vue' : 'PayrollWorkspaceEmployeeDetail.vue', {
     '@/stores/auth.store': { useAuthStore: () => auth }, '@/api/payroll.api': { payrollApi: api, payrollError: async error => error.message },
-    'vue-router': { useRoute: () => route, useRouter: () => ({ push: value => navigations.push(value), replace: value => { navigations.push(value); route.query = value.query; } }) },
+    'vue-router': { useRoute: () => route, useRouter: () => ({ resolve: value => ({ href: value }), replace: value => { navigations.push(value); route.query = value.query; } }) },
     '@/components/common/MobileResultCard.vue': {}, '@/components/common/ListPagination.vue': {},
   }).default;
   const setup = component.setup; let state;
@@ -61,6 +62,22 @@ function fixture(t, type = 'table', options = {}) {
   app.mount({}); t.after(() => app.unmount());
   return { calls, events, navigations, auth, props, route, get state() { return state; } };
 }
+
+test('issue shortcuts use the monthly batch, deduplicate people and expire with authorization', async t => {
+  const f = fixture(t, 'table', { subjects: [company()], list: () => [
+    batch({ id: 'other' }, { result: { status: 'needs_review', issues: [] } }),
+    batch({ id: 'active' }, { result: { status: 'needs_review', issues: [] } }),
+  ] });
+  f.props.activeBatches = { [ID_A]: 'active' };
+  await flush();
+  assert.deepEqual(f.state.issueCounts.value, { [ID_A]: 1 });
+  f.state.focusIssues(ID_A);
+  assert.deepEqual(f.events, [['open', { batchId: 'active', employeeId: 'person' }]]);
+  f.auth.payrollAccessSequence++;
+  assert.deepEqual(f.state.issueCounts.value, {});
+  f.state.focusIssues(ID_A);
+  assert.equal(f.events.length, 1);
+});
 
 test('wage results exclude attendance and materials-only roles without inferring job permissions', () => {
   const { canReadWorkspaceResults } = load('payroll-workspace-results.ts');
@@ -313,8 +330,12 @@ test('detail opens personal deduction data for the selected company, employee an
   b.versions[0].netSnapshot.rows[0].result.issues = ['缺少发薪日对应的已审核扣缴资料'];
   const f = fixture(t, 'detail', { read: async () => b }); await flush();
   assert.equal(f.state.deductionTarget.value.path, '/payroll/deductions');
+  const oldWindow = globalThis.window;
+  globalThis.window = { open: (...args) => f.navigations.push(args) };
+  t.after(() => { if (oldWindow) globalThis.window = oldWindow; else delete globalThis.window; });
   f.state.openDeductions();
-  assert.deepEqual(f.navigations, [{ path: '/payroll/deductions', query: { subjectId: ID_A, month: '2026-10', employeeId: 'person', payDate: '2026-11-10' } }]);
+  assert.deepEqual(f.navigations, [[{ path: '/payroll/deductions', query: { subjectId: ID_A, month: '2026-10', employeeId: 'person', payDate: '2026-11-10',
+    originSubjects: f.props.subjects.map(row => row.id).join(','), originMonth: '2026-10', originStage: 'calculate' } }, '_blank', 'noopener,noreferrer']]);
   f.auth.user.payrollAccess = { enabled: true, subjects: [company(ID_A, ['payroll_review'])] };
   assert.equal(f.state.deductionTarget.value, null); f.state.openDeductions();
   assert.equal(f.navigations.length, 1);

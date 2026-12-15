@@ -40,6 +40,28 @@ function fixture(t, { query = {}, grants = async () => subjects([a, b]), batches
   return { state, calls, route, auth, replacements, accessReads: () => accessReads };
 }
 
+test('deduction guidance distinguishes published records, personal drafts, supervisor work and missing people by date', async t => {
+  const current = { subjectId: a, month: '2026-10', status: 'calculated', versions: [{ version: 1, payDate: '2026-11-10' }] };
+  const f = fixture(t, { query: { employeeId: undefined, payDate: undefined }, batches: async () => [current] }); await flush();
+  const work = () => f.state.work.value;
+  assert.match(work().counts, /本月名单 1 人 · 已发布 1 人/); assert.match(work().action, /查看.*月度工资/);
+  assert.equal(work().missing, 0);
+  const published = f.state.rows.value[0];
+  f.state.rows.value.push({...published, status:'draft', createdById:'fictional-editor'}, {...published, status:'returned', createdById:'other'},
+    {...published, status:'pending'}, {...published, employeeId:'not-in-roster', status:'pending'}, {...published, payDate:'2026-11-20', status:'pending'});
+  assert.match(work().counts, /已发布 1 人.*待我送审 1 份.*待主管审核 1 份.*他人草稿 1 份/);
+  assert.match(work().action, /提交主管审核/);
+  f.state.rows.value = [{...published, status:'pending'}];
+  assert.match(work().action, /等待主管审核/); assert.equal(work().missing, 0);
+  f.state.actualPayDate.value = '2026-11-25'; assert.equal(work().missing, 1); assert.match(work().action, /录入/);
+  assert.doesNotMatch(f.state.dateContext.value, /已按核算发薪日匹配/);
+  f.state.versionRange.value = 'all'; assert.equal(work(), undefined);
+  f.state.versionRange.value = 'applicable'; f.state.actualPayDate.value = ''; assert.equal(work(), undefined);
+  f.state.actualPayDate.value = '2026-11-10'; f.state.employeeFilter.value = 'not-in-roster'; assert.equal(work(), undefined);
+  f.state.employeeFilter.value = employee; assert.match(work().counts, /所选员工/);
+  f.state.loading.value = true; assert.equal(work(), undefined);
+});
+
 test('fresh page access rejects A after editing permission was revoked even when B remains editable', async t => {
   const f = fixture(t, { grants: async () => subjects([b]) }); await flush();
   assert.equal(f.accessReads(), 1, 'the target page must perform its own fresh authorization');

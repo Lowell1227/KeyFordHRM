@@ -44,10 +44,12 @@ const visibleRows = computed(() => deductionContextRows(rows.value, versionRange
 const dateContext = computed(() => personalLink.value
   ? '已按原链接的员工和发薪日定位。此日期用于扣缴核算，不代表已经付款。'
   : payDateContextError.value || (calculationDates.value.length > 1
-    ? `本月核算记录使用了不同发薪日：${calculationDates.value.join('、')}。请选择本次扣缴使用的日期。`
+    ? `本月有不同发薪日（${calculationDates.value.join('、')}），请按本次发薪日核对。`
     : calculationDatesComplete.value && calculationDates.value.length === 1
-      ? `本月核算记录的发薪日：${calculationDates.value[0]}。请按已核实的日期核对；此日期不代表已经付款。`
-      : '本月核算发薪日尚未齐全。请先核实本次扣缴使用的发薪日，再查看适用资料；不能按工资归属月推算。'));
+      ? actualPayDate.value === calculationDates.value[0]
+        ? '已按核算发薪日匹配，不代表已经付款。'
+        : `核算发薪日为 ${calculationDates.value[0]}，请选择本次核对的日期。`
+      : '请先核实发薪日。这里选择的日期仅用于匹配资料，不会修改核算记录。'));
 const emptyText = computed(() => versionRange.value === 'applicable' && !actualPayDate.value ? '请先选择本次扣缴使用的发薪日' : '暂无对应扣缴资料');
 const filterEmployees = computed(() => {
   const people = new Map(employees.value.map(person => [person.id, person]));
@@ -130,6 +132,28 @@ function validRow(row: PayrollDeductionProfile) {
     && current.subjectId === row.subjectId && current.version === row.version && current.status === row.status && current.employeeId === row.employeeId && current.payDate === row.payDate);
 }
 const owns = (row: unknown) => !!auth.user?.id && (row as PayrollDeductionProfile).createdById === auth.user.id;
+// Summarize only the current roster at the selected date. Published rows and
+// pending changes may coexist. Neither the list nor a date filter confirms a payroll run.
+const work = computed(() => {
+  if (!ready.value || versionRange.value === 'all' || !actualPayDate.value) return undefined;
+  const people = new Set(employees.value.filter(person => !employeeFilter.value || person.id === employeeFilter.value).map(person => person.id));
+  if (!people.size) return undefined;
+  const profiles = visibleRows.value.filter(row => people.has(row.employeeId));
+  const missing = people.size - new Set(profiles.map(row => row.employeeId)).size;
+  const published = new Set(profiles.filter(row => row.status === 'active').map(row => row.employeeId)).size;
+  const pending = profiles.filter(row => row.status === 'pending').length;
+  const drafts = profiles.filter(row => row.status === 'draft' || row.status === 'returned');
+  const mine = drafts.filter(owns).length;
+  const heading = employeeFilter.value ? '所选员工' : `本月名单 ${people.size} 人`;
+  const counts = [heading, `已发布 ${published} 人`, missing && `待录入 ${missing} 人`, mine && `待我送审 ${mine} 份`,
+    pending && `待主管审核 ${pending} 份`, drafts.length > mine && `他人草稿 ${drafts.length - mine} 份`].filter(Boolean).join(' · ');
+  const action = mine ? '核对草稿后提交主管审核。'
+    : missing ? '为缺少资料的人员录入扣缴信息。'
+    : pending ? '等待主管审核。'
+    : drafts.length ? '等待草稿经办人送审。'
+    : '点「查看」核对明细，返回月度工资查看进度。';
+  return { counts, action, missing };
+});
 const canRedo = (row: unknown) => owns(row) && ['draft', 'returned'].includes((row as PayrollDeductionProfile).status);
 function edit(value?: unknown, viewOnly=false, redo=false) {
   const row = value as PayrollDeductionProfile | undefined;
@@ -273,8 +297,23 @@ async function openPendingReview(value: unknown) {
 </script>
 <template>
   <BusinessListPage variant="record" :loading="loading">
-    <template #filters><PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy||open||bulkOpen" @refresh="refresh"><el-button type="primary" :icon="Plus" :disabled="busy||open||bulkOpen||!ready" @click="edit()">新增扣缴资料</el-button><el-button :icon="DocumentCopy" :disabled="busy||open||bulkOpen||!ready||!employees.length" @click="bulkOpen=true">批量准备草稿</el-button></PayrollScope>
-      <div class="deduction-context" data-testid="deduction-date-context"><strong>工资归属月：{{month}}<span v-if="actualPayDate"> · 扣缴使用发薪日：{{actualPayDate}}</span></strong><p>{{dateContext}}</p><p v-if="ready && !employees.length">本月暂无已审发薪人员。 <RouterLink class="el-link el-link--primary" :to="monthlyRosterTarget(subjectId, month)" target="_blank" rel="noopener noreferrer">核对发薪范围</RouterLink></p><p v-if="versionRange==='all'">正在查看全部记录（含历史），不表示本月资料已齐。</p></div>
+    <template #filters>
+      <PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy||open||bulkOpen" @refresh="refresh">
+        <el-button :type="work?.missing ? 'primary' : 'default'" :icon="Plus" :disabled="busy||open||bulkOpen||!ready" @click="edit()">新增扣缴资料</el-button>
+        <el-button :icon="DocumentCopy" :disabled="busy||open||bulkOpen||!ready||!employees.length" @click="bulkOpen=true">批量准备草稿</el-button>
+      </PayrollScope>
+      <div v-if="ready" class="deduction-context" data-testid="deduction-date-context">
+        <strong>工资归属月：{{ month }}<span v-if="actualPayDate && versionRange === 'applicable'"> · 扣缴使用发薪日：{{ actualPayDate }}</span></strong>
+        <p v-if="versionRange === 'all'">正在查看全部记录（含历史），不表示本月资料已齐。</p>
+        <p v-else-if="!employees.length && !personalLink">本月暂无已审发薪人员。 <RouterLink class="el-link el-link--primary" :to="monthlyRosterTarget(subjectId, month)" target="_blank" rel="noopener noreferrer">核对发薪范围</RouterLink></p>
+        <template v-else>
+          <p>{{ dateContext }}</p>
+          <div v-if="work" class="deduction-work" data-testid="deduction-work" aria-live="polite">
+            <strong>{{ work.counts }}</strong>
+            <span>{{ work.action }}</span>
+          </div>
+        </template>
+      </div>
       <div class="deduction-filters"><el-segmented v-model="versionRange" :options="[{label:'本次适用及待办',value:'applicable'},{label:'全部记录（含历史）',value:'all'}]" /><el-date-picker v-if="versionRange==='applicable'" v-model="actualPayDate" type="date" value-format="YYYY-MM-DD" aria-label="本次扣缴使用的发薪日" placeholder="选择已核实的发薪日" clearable /><el-select v-model="employeeFilter" aria-label="扣缴资料员工" placeholder="全部员工" clearable filterable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select></div>
     </template>
     <template #feedback><el-alert v-if="error || draftLinkError" type="error" :title="error || draftLinkError" :closable="false"/></template>
@@ -341,6 +380,7 @@ async function openPendingReview(value: unknown) {
 <style scoped>
 .deduction-editor { display:grid;gap:16px;min-width:0; }
 .deduction-context { margin-top:12px; min-width:0; font-size:13px; line-height:1.7; }
+.deduction-work { display:flex; flex-wrap:wrap; align-items:center; gap:4px 16px; margin-top:8px; padding:8px 12px; background:var(--el-fill-color-light); border-radius:var(--el-border-radius-base); }
 .deduction-context p { margin:4px 0 0; color:var(--el-text-color-regular); }
 .deduction-context strong, .deduction-context p { overflow-wrap:anywhere; }
 .deduction-filters { display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:8px; }

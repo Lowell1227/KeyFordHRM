@@ -24,7 +24,7 @@ async function renderReview(t, release) {
     const fallback = helper.require.bind(helper);
     helper.require = id => {
       const relative = path.resolve(path.dirname(file), `${id}.ts`);
-      return id.startsWith('./') && fs.existsSync(relative) ? loadHelper(relative) : fallback(id);
+      return id.startsWith('.') && fs.existsSync(relative) ? loadHelper(relative) : fallback(id);
     };
     helpers.set(file, helper);
     helper._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: {
@@ -35,13 +35,12 @@ async function renderReview(t, release) {
   const pass = { setup: (_, { slots }) => () => vue.h('div', slots.default?.()) };
   loaded.require = id => {
     if (id === 'element-plus') return { ElMessageBox: {} };
-    if (id === 'vue-router') return { onBeforeRouteLeave() {}, onBeforeRouteUpdate() {}, useRoute: () => ({ query: { releaseId: 'release' } }), useRouter: () => ({ push() {} }) };
-    if (id === '@/stores/auth.store') return { useAuthStore: () => ({ user: { id: 'manager' } }) };
-    if (id === './usePayrollScope') return { usePayrollScope: () => ({ subjectId: vue.ref('subject'), month: vue.ref('2037-01'), subjects: vue.ref([]), error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} }) };
+    if (id === 'vue-router') return { onBeforeRouteLeave() {}, onBeforeRouteUpdate() {}, useRoute: () => ({ query: { releaseId: 'release', month: '2037-01' } }), useRouter: () => ({ push() {} }) };
+    if (id === '@/stores/auth.store') return { useAuthStore: () => ({ user: { id: 'manager', payrollAccess: {enabled: true, subjects: [{ id: 'subject', name: 'Fictional', capabilities: ['payroll_parameter_review'] }] } }, refreshPayrollAccess: async () => {} }) };
     if (id === '@/api/payroll.api') return { payrollApi: { parameterReleases: async () => [release] }, payrollError: async error => error.message };
     if (id.endsWith('BusinessListPage.vue')) return { setup: (_, { slots }) => () => vue.h('main', slots.detail?.()) };
     if (id.endsWith('.vue')) return pass;
-    if (id.startsWith('./') && fs.existsSync(path.resolve(path.dirname(filename), `${id}.ts`))) {
+    if (id.startsWith('.') && fs.existsSync(path.resolve(path.dirname(filename), `${id}.ts`))) {
       return loadHelper(path.resolve(path.dirname(filename), `${id}.ts`));
     }
     return original(id);
@@ -62,7 +61,7 @@ async function renderReview(t, release) {
     patchProp() {}, parentNode: child => child.parent, nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1] ?? null,
   });
   const app = renderer.createApp(loaded.exports.default);
-  for (const name of ['el-timeline', 'el-timeline-item', 'el-form', 'el-form-item', 'el-input', 'el-button', 'el-alert', 'el-segmented', 'el-table', 'el-table-column', 'el-empty']) app.component(name, pass);
+  for (const name of ['el-date-picker', 'el-timeline', 'el-timeline-item', 'el-form', 'el-form-item', 'el-input', 'el-button', 'el-alert', 'el-segmented', 'el-table', 'el-table-column', 'el-empty']) app.component(name, pass);
   // Keep the full JSON collapsed, so only the actual review summary can satisfy the assertions.
   app.component('el-collapse', { render: () => null }); app.component('el-collapse-item', pass);
   const root = node('root'); app.mount(root); t.after(() => app.unmount());
@@ -72,7 +71,7 @@ async function renderReview(t, release) {
 }
 
 function release(snapshot, extra = {}) {
-  return { id: 'release', kind: 'rule', status: 'pending', parameterVersion: 2, reviewerId: 'manager', submittedById: 'hr',
+  return { id: 'release', subjectId: 'subject', kind: 'rule', status: 'pending', parameterVersion: 2, reviewerId: 'manager', submittedById: 'hr',
     reviewer: { name: 'Fictional manager' }, submittedBy: { name: 'Fictional HR' }, submittedAt: '2037-02-01T00:00:00Z',
     snapshot: { effectiveFrom: '2037-01-01', effectiveTo: null, ...snapshot }, ...extra };
 }

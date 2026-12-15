@@ -285,11 +285,15 @@ test('同一步并排显示待办与已完成，公司事项全部可见', async
   await page.goto(`/payroll/monthly?month=2026-10&stage=calculate&subjectIds=${ids.join(',')}`);
   await settled(page);
   const calculationStep = page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /工资总表/ });
-  await expect(calculationStep).toHaveAttribute('data-status', 'pending');
-  await expect(calculationStep.locator('.process-status')).toHaveText('待办');
-  await expect(calculationStep.locator('.process-status')).toHaveCSS('background-color', 'rgb(255, 246, 229)');
+  await expect(calculationStep.locator('.process-status')).toHaveText('有待核对');
+  await expect(calculationStep).toHaveAttribute('data-status', 'attention');
+  await expect(calculationStep.locator('.process-status')).toHaveCSS('background-color', 'rgb(255, 241, 239)');
   const tasks = page.getByTestId('payroll-stage-tasks');
   await expect(tasks.locator('.stage-company')).toHaveCount(2);
+  const affected = tasks.locator('.stage-company').filter({ hasText: '虚构·发薪公司甲' });
+  await expect(affected).toContainText(/1\s*人待核对/);
+  await expect(affected.getByRole('button', { name: '查看问题', exact: true })).toBeEnabled();
+  await expect(tasks.getByRole('button', { name: '查看问题', exact: true })).toHaveCount(1);
   await expect(page.getByRole('checkbox', { name: '显示已完成的事项' })).toHaveCount(0);
   const counts = tasks.getByTestId('payroll-task-counts');
   const pending = counts.getByText('待办 1', { exact: true });
@@ -392,8 +396,8 @@ test('十一月未就绪的第二三四步保留禁用下一步和原因，第�
   const subjects = await login(page), company = subjects.find(subject => subject.name.endsWith('甲'));
   expect(company).toBeDefined();
   const cases = [
-    { key: 'calculate', next: '下一步：核对结果', reason: /完成工资核算后/ },
-    { key: 'check', next: '下一步：工资审批', reason: /先完成.*工资核算/ },
+    { key: 'calculate', next: '下一步：核对结果', reason: /准备资料/ },
+    { key: 'check', next: '下一步：工资审批', reason: /准备资料/ },
     { key: 'approve', next: '下一步：归档与发放', reason: /工资核算并提交审批/ },
   ];
   for (const item of cases) {
@@ -429,14 +433,21 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await expectStageHeading(section, '公司对账与核对');
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('workspace-next-step')).toBeVisible();
-  await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：工资审批', exact: true })).toBeDisabled();
-  await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText('当前没有可查看的工资审批记录。');
-  await stage(page, '工资审批');
+  const approvalNext = page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：工资审批', exact: true });
+  await expect(approvalNext).toBeEnabled();
+  await approvalNext.click(); await settled(page);
+  expect(new URL(page.url()).searchParams.get('stage')).toBe('approve');
   await expectStageHeading(section, '公司工资审批');
+  await expect(section.locator('.stage-company-status')).toHaveText(['结果可查', '结果可查']);
+  await expect(section).not.toContainText(/请联系经办人|已批准/);
+  await expect(section.getByRole('button', { name: '查看发放进度', exact: true })).toHaveCount(2);
   await expectTaskSection(section, info.project.name === 'mobile');
   await expect(page.getByTestId('payroll-workspace-results')).toHaveCount(0);
   await page.screenshot({ path: info.outputPath('approval-tasks.png'), fullPage: true, animations: 'disabled' });
-  await stage(page, '归档与发放');
+  const finishNext = page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：归档与发放', exact: true });
+  await expect(finishNext).toBeEnabled();
+  await finishNext.click(); await settled(page);
+  expect(new URL(page.url()).searchParams.get('stage')).toBe('finish');
   await expect(page.getByTestId('workspace-next-step')).toHaveCount(0);
   await expectStageHeading(section, '公司结果办理');
   await expectTaskSection(section, info.project.name === 'mobile');
@@ -459,5 +470,5 @@ test('五阶段内容独立，审批与归档不重复人员总表', async ({ pa
   await page.goto(`/payroll/monthly?month=2026-11&stage=calculate&subjectIds=${ids.join(',')}`); await settled(page);
   await expect(page.getByTestId('workspace-next-step')).toBeVisible();
   await expect(page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果', exact: true })).toBeDisabled();
-  await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText(/核算|计算|版本|工资/);
+  await expect(page.getByTestId('workspace-next-step').locator('p')).toContainText('准备资料');
 });

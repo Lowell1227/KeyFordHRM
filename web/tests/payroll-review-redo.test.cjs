@@ -17,22 +17,27 @@ async function fixture(t, input = release()) {
   const descriptor = parse(fs.readFileSync(file, 'utf8')).descriptor;
   const script = compileScript(descriptor, { id: 'payroll-review-redo' }).content;
   const row = vue.ref(input), capabilities = vue.ref(['payroll_edit']), subjectId = vue.ref('subject');
-  const auth = vue.reactive({ user: { id: 'editor' } }), pushes = [], calls = [];
-  const scope = { subjects: vue.ref([]), subjectId, month: vue.ref('2037-01'), error: vue.ref(''), loading: vue.ref(false),
-    has: capability => capabilities.value.includes(capability), refreshAccess: async () => {} };
+  const auth = vue.reactive({ user: { id: 'editor', payrollAccess: { enabled: true, subjects: [{ id: subjectId, name: '虚构公司', capabilities }] } }, refreshPayrollAccess: async () => {} }), pushes = [], calls = [];
   const api = { parameterReleases: async () => [row.value], withdrawParameter: async (id, attempt, note) => {
     calls.push({ id, attempt, note }); row.value = { ...row.value, status: 'withdrawn' }; return row.value;
   } };
   const loaded = new Module(file, module); loaded.paths = Module._nodeModulePaths(path.dirname(file));
   const original = loaded.require.bind(loaded);
-  loaded.require = id => id === 'vue-router' ? { useRoute: () => ({ query: { releaseId: 'release' } }), useRouter: () => ({ push: target => pushes.push(target) }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} }
+  function helper(filename) {
+    const m = new Module(filename, module); m.paths = Module._nodeModulePaths(path.dirname(filename));
+    const native = m.require.bind(m);
+    m.require = id => id.startsWith('.') ? helper(path.resolve(path.dirname(filename), id + '.ts')) : native(id);
+    m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
+    return m.exports;
+  }
+  loaded.require = id => id === 'vue-router' ? { useRoute: () => ({ query: { releaseId: 'release', month: '2037-01' } }), useRouter: () => ({ push: target => pushes.push(target) }), onBeforeRouteLeave() {}, onBeforeRouteUpdate() {} }
     : id === '@/stores/auth.store' ? { useAuthStore: () => auth }
-      : id === './usePayrollScope' ? { usePayrollScope: () => scope }
+
         : id === '@/api/payroll.api' ? { payrollApi: api, payrollError: async cause => cause.message }
           : id === 'element-plus' ? { ElMessageBox: {} }
             : id === './payroll-attendance-mappings' ? { attendanceTypeLabels: {} }
               : id === './payroll-workflow-presentation' ? { payrollTime: value => value }
-                : id.endsWith('.vue') ? { default: { render: () => null } } : original(id);
+                : id.endsWith('.vue') ? { default: { render: () => null } } : id.startsWith('.') ? helper(path.resolve(path.dirname(file), id + '.ts')) : original(id);
   loaded._compile(ts.transpileModule(script, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
   const component = loaded.exports.default, setup = component.setup; let state;
   component.setup = (props, context) => { state = setup(props, context); return state; }; component.render = () => null;

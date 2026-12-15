@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowDown, ArrowUp, Check, RefreshRight } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
+import { monthlyOriginQuery } from '@/router/payroll-return-context';
+import { monthlyCalculationBatches, monthlyPreparationAction, monthlyResponsibilities } from './payroll-monthly-actions';
+import PayrollMyReviews from './PayrollMyReviews.vue';
 import PayrollMonthlyRoster from './PayrollMonthlyRoster.vue';
 import PayrollWorkspaceResults from './PayrollWorkspaceResults.vue';
 import PayrollCompanySelect from './PayrollCompanySelect.vue';
@@ -12,11 +15,22 @@ import PayrollNextStep from './PayrollNextStep.vue';
 import PayrollStageTasks from './PayrollStageTasks.vue';
 import { payrollStageNext } from './payroll-stage-presentation';
 import { usePayrollWorkspace } from './usePayrollWorkspace';
-import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus } from './payroll-workspace';
+import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus, type WorkspaceStage } from './payroll-workspace';
 
 const route = useRoute(), router = useRouter();
-const { subjects, month, selectedCompanyIds, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage } = usePayrollWorkspace();
+const { subjects, month, selectedCompanyIds, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage: setStage } = usePayrollWorkspace();
 const flowExpanded = ref(true);
+const flowPanel = ref<HTMLElement>();
+const resultTable = ref<InstanceType<typeof PayrollWorkspaceResults>>();
+const activeBatches = computed(() => monthlyCalculationBatches(rows.value, month.value));
+const issueCounts = computed(() => suspended.value || !['calculate', 'check'].includes(stage.value)
+  ? {} : resultTable.value?.issueCounts ?? {});
+const responsibilities = computed(() => monthlyResponsibilities(visibleSubjects.value));
+const prepareAction = computed(() => stage.value === 'prepare' && !loading.value && !suspended.value
+  && responsibilities.value.operator ? monthlyPreparationAction(rows.value) : undefined);
+const invalidSelection = computed(() => !selectedCompanyIds.value.length && !authorizing.value && !!subjects.value.length);
+const rangeChanged = ref(route.query.rangeChanged === '1');
+watch([month, selectedCompanyIds], () => { if (!refreshing.value) rangeChanged.value = false; });
 const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail');
 const rosterOpen = computed(() => !detailOpen.value && stage.value === 'prepare' && route.query.panel === 'roster');
 const drawerOpen = computed(() => detailOpen.value || rosterOpen.value);
@@ -28,12 +42,12 @@ const historical = computed(() => companies.value.length > 0 && companies.value.
 const purposeLabels = { reconciliation: '历史工资对账', formal: '正式工资核算', validation: '隔离验证' };
 const purposes = computed(() => [...new Set(companies.value.map(row => row.summary!.purpose))]);
 const stages = computed(() => workspaceStages.map(item => ({ ...item,
-  label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(rows.value, item.key),
+  label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(rows.value, item.key, issueCounts.value),
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const nextStep = computed(() => {
   if (detailOpen.value || stage.value === 'prepare') return undefined;
-  const next = payrollStageNext(rows.value, stage.value);
+  const next = payrollStageNext(rows.value, stage.value, issueCounts.value);
   if (!next) return undefined;
   const label = stages.value.find(item => item.key === next.stage)!.label;
   if (error.value) return { ...next, label, disabled: true, message: '请核对发薪公司后重试。' };
@@ -41,13 +55,54 @@ const nextStep = computed(() => {
   return { ...next, label };
 });
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
+const canCollapse = computed(() => stage.value === 'calculate' || stage.value === 'check'
+  || (stage.value === 'prepare' && rosterCompanies.value.length > 0));
+const showFlow = computed(() => flowExpanded.value || !canCollapse.value);
+const initialRosterId = computed(() => typeof route.query.rosterCompany === 'string' ? route.query.rosterCompany : undefined);
+// Focus the original task once, after the current user's authorized rows have rendered.
+let returnRow = route.query.returnRow;
+watch([loading, suspended], async ([pending, blocked]) => {
+  if (pending || blocked || typeof returnRow !== 'string' || drawerOpen.value) return;
+  const id = returnRow;
+  returnRow = null;
+  await nextTick();
+  const row = Array.from(flowPanel.value?.querySelectorAll<HTMLElement>('[data-return-row]') ?? [])
+    .find(element => element.dataset.returnRow === id);
+  if (row) {
+    row.scrollIntoView({ block: 'center' });
+    row.focus({ preventScroll: true });
+  }
+}, { immediate: true, flush: 'post' });
+function selectStage(value: WorkspaceStage) {
+  if (drawerOpen.value) return;
+  flowExpanded.value = true;
+  setStage(value);
+  // Move the workflow, not the entire app shell. Detail back-navigation keeps its scroll position.
+  void nextTick(() => {
+    if (value !== stage.value || drawerOpen.value) return;
+    const panel = flowPanel.value;
+    if (panel && panel.getBoundingClientRect().top < 0) panel.scrollIntoView({ block: 'start' });
+    panel?.querySelector<HTMLButtonElement>('[aria-current="step"]')?.focus({ preventScroll: true });
+  });
+}
+function openIssues(companyId: string) {
+  if (suspended.value || drawerOpen.value || !activeBatches.value[companyId] || !issueCounts.value[companyId]) return;
+  resultTable.value?.focusIssues(companyId);
+}
+function openPrimary() {
+  const action = prepareAction.value;
+  if (!action || drawerOpen.value) return;
+  if (action.combined) openRoster();
+  else openTask(action.primary);
+}
 let openedFromList = false, openedRosterFromList = false;
 watch(rosterOpen, value => { if (!value) openedRosterFromList = false; });
 
-function openRoster() {
+function openRoster(companyId?: string) {
+  if (companyId && !rosterCompanies.value.some(row => row.subject.id === companyId)) return;
   if (suspended.value || drawerOpen.value || !rosterCompanies.value.length) return;
   openedRosterFromList = true;
-  void router.push({ path: '/payroll/monthly', query: { ...route.query, month: month.value, stage: 'prepare', panel: 'roster' } });
+  void router.push({ path: '/payroll/monthly', query: { ...route.query, month: month.value, stage: 'prepare', panel: 'roster', rosterCompany: companyId } });
 }
 function closeRoster(value: boolean) {
   if (value || !rosterOpen.value || rosterSaving.value) return;
@@ -55,11 +110,12 @@ function closeRoster(value: boolean) {
   else {
     const query = { ...route.query };
     delete query.panel;
+    delete query.rosterCompany;
     void router.replace({ path: route.path, query });
   }
 }
 
-function openTask(item: ReturnType<typeof workspaceItems>[number]) {
+function openTask(item: ReturnType<typeof workspaceItems>[number], group?: string) {
   if (suspended.value) return;
   const company = rows.value.find(row => row.state === 'ready' && row.subject.id === item.subjectId && row.summary?.subjectId === item.subjectId && row.summary.month === month.value);
   const step = company?.summary?.steps.find(step => step.key === item.key && step.to?.path === item.to?.path);
@@ -68,10 +124,12 @@ function openTask(item: ReturnType<typeof workspaceItems>[number]) {
   if (target) {
     if ((target.path === '/payroll/monthly' && step.to.query.panel === 'roster')
       || (target.path === '/payroll/standards' && (step.key === 'roster' || step.key === 'deductions'))) {
-      openRoster();
+      openRoster(item.subjectId);
       return;
     }
-    const query: Record<string, string> = { ...target.query };
+    const topic = stage.value === 'prepare' ? group ?? (item.key === 'calculation' ? 'deductions' : item.key) : stage.value;
+    const query = { ...target.query, ...monthlyOriginQuery(month.value, stage.value, selectedCompanyIds.value),
+      originRow: item.subjectId + '.' + topic };
     window.open(router.resolve({ ...target, query }).href, '_blank', 'noopener,noreferrer');
   }
 }
@@ -103,17 +161,23 @@ function detailContext(value: { subjectId: string; month: string }) {
             <div class="workspace-field"><div class="workspace-company-heading"><span>发薪公司</span><div class="workspace-company-history" aria-label="发薪公司选择历史"><el-button link type="primary" :disabled="drawerOpen || !canUndoCompanySelection" title="仅撤销公司选择，保留当前月份和环节" @click="undoCompanySelection">撤销选择</el-button><el-button link type="primary" :disabled="drawerOpen || !canRedoCompanySelection" title="仅重做公司选择，保留当前月份和环节" @click="redoCompanySelection">重做选择</el-button></div></div><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || drawerOpen" /></div>
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="drawerOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
           </div>
-          <div class="workspace-context"><strong>{{ period }}</strong><span>{{ suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag></div>
+          <div class="workspace-context"><strong>{{ period }}</strong><span>{{ error ? '请检查办理范围' : suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag>
+            <span v-if="!suspended && visibleSubjects.length" class="workspace-role" data-testid="payroll-current-role">我的职责 · <b>{{ responsibilities.label }}</b></span>
+          </div>
         </header>
 
-        <div v-if="error" class="workspace-feedback is-error" role="alert"><span>{{ error }}</span><el-button :disabled="refreshing" @click="refresh">重新核对授权</el-button></div>
+        <div v-if="error" class="workspace-feedback is-error" role="alert"><span>{{ error }}</span><el-button v-if="invalidSelection" :disabled="refreshing || drawerOpen" @click="selectedCompanyIds = subjects.map(row => row.id)">全选</el-button><el-button v-else :disabled="refreshing" @click="refresh">重新核对授权</el-button></div>
+        <p v-else-if="rangeChanged" class="range-alert" role="status">原选择包含当前不可见的公司，已保留可查看的范围。</p>
         <div v-if="failures.length" class="workspace-feedback is-error" role="alert"><span v-for="company in failures" :key="company.subject.id">{{ company.subject.name }}：{{ company.error }}</span><el-button :disabled="refreshing" @click="refresh">重试读取</el-button></div>
 
-        <section class="workspace-flow" data-testid="payroll-flow-panel" aria-labelledby="payroll-flow-title">
+        <section ref="flowPanel" class="workspace-flow" data-testid="payroll-flow-panel" aria-labelledby="payroll-flow-title">
+          <PayrollMyReviews v-if="responsibilities.reviews && !error" :companies="rows" :month="month" :stage="stage"
+            :refresh-key="refreshKey" :suspended="suspended || drawerOpen" />
           <header class="workspace-flow-header">
             <div class="workspace-flow-heading">
               <h2 id="payroll-flow-title">办理流程</h2>
               <el-button
+                v-if="canCollapse"
                 :icon="flowExpanded ? ArrowUp : ArrowDown"
                 :aria-expanded="flowExpanded"
                 aria-controls="payroll-flow-body"
@@ -143,10 +207,17 @@ function detailContext(value: { subjectId: string; month: string }) {
             </nav>
           </header>
 
-          <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!flowExpanded" :aria-label="activeStage.label">
+          <div v-if="prepareAction" class="workspace-action" data-testid="payroll-primary">
+            <div><div class="action-title"><span>待我经办</span><strong>{{ prepareAction.title }}</strong></div>
+              <p>{{ prepareAction.note }}</p>
+            </div>
+            <el-button type="primary" :disabled="drawerOpen" @click="openPrimary">{{ prepareAction.label }}</el-button>
+          </div>
+          <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!showFlow" :aria-label="activeStage.label">
             <div v-if="!error" data-testid="workspace-tasks">
               <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || drawerOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
               <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen"
+                :issue-counts="issueCounts" @open-issues="openIssues" @show-preparation="selectStage('prepare')"
                 @open-task="openTask" @return-calculation="selectStage('calculate')" />
             </div>
             <PayrollNextStep
@@ -162,18 +233,18 @@ function detailContext(value: { subjectId: string; month: string }) {
 
         <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-data workspace-results-section" data-testid="payroll-month-data" aria-labelledby="payroll-data-title">
           <h2 id="payroll-data-title">{{ stage === 'check' ? '待核对人员' : '本月工资总表' }}</h2>
-          <PayrollWorkspaceResults :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
+          <PayrollWorkspaceResults ref="resultTable" :active-batches="activeBatches" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
         </section>
         <section v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-data workspace-roster" data-testid="payroll-month-data" aria-labelledby="workspace-roster-title">
           <h2 id="workspace-roster-title">本月发薪名单</h2>
-          <el-button :disabled="suspended || drawerOpen" @click="openRoster">查看本月发薪名单</el-button>
+          <el-button :disabled="suspended || drawerOpen" @click="openRoster()">查看本月发薪名单</el-button>
         </section>
       </main>
       <BusinessDetailDrawer :model-value="detailOpen" title="个人工资明细" variant="workflow" :loading="suspended" @update:model-value="closeDetail">
         <RouterView v-slot="{ Component }"><component :is="Component" v-if="!suspended" @context="detailContext" /></RouterView>
       </BusinessDetailDrawer>
       <BusinessDetailDrawer :model-value="rosterOpen" title="本月发薪名单" variant="wide" :subtitle="period" :loading="loading" :saving="rosterSaving" @update:model-value="closeRoster">
-        <PayrollMonthlyRoster v-if="rosterOpen && !suspended" :companies="rows" :month="month" @saving="rosterSaving = $event" />
+        <PayrollMonthlyRoster v-if="rosterOpen && !suspended && !loading" :initial-company-id="initialRosterId" :companies="rows" :month="month" @saving="rosterSaving = $event" />
         <p v-else-if="rosterOpen && error" role="alert">{{ error }}</p>
       </BusinessDetailDrawer>
     </template>
@@ -193,6 +264,11 @@ function detailContext(value: { subjectId: string; month: string }) {
   border-radius: 8px;
   background: var(--el-bg-color);
 }
+.workspace-flow :deep([data-return-row]:focus) {
+  outline: 2px solid var(--el-color-primary-light-5);
+  outline-offset: -2px;
+  background: var(--el-color-primary-light-9);
+}
 .workspace-header { padding: 14px var(--workspace-inline-padding) 12px; }
 .workspace-filters { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .workspace-field { display: grid; gap: 6px; width: 240px; font-size: 13px; }
@@ -203,6 +279,16 @@ function detailContext(value: { subjectId: string; month: string }) {
 .workspace-field :deep(.el-date-editor.el-input), .workspace-field :deep(.el-select) { width: 100%; }
 .workspace-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 12px; font-size: 13px; }
 .workspace-context strong { font-size: 15px; }.workspace-context > span { color: var(--el-text-color-regular); }
+.workspace-role { padding-left: 14px; border-left: 1px solid var(--el-border-color); }
+.workspace-role b { font-weight: 600; color: var(--el-text-color-primary); }
+.workspace-action {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  margin: 12px var(--workspace-inline-padding); padding: 12px 14px; border-radius: 6px;
+  background: var(--el-color-primary-light-9); font-size: 14px;
+}
+.action-title { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; }
+.action-title span { font-weight: 600; color: var(--el-color-primary); }
+.workspace-action p, .range-alert { margin: 4px 0 0; color: var(--el-text-color-regular); font-size: 13px; line-height: 1.6; }
 .workspace-flow { border-color: var(--el-color-primary-light-8); }
 .workspace-flow-header {
   padding-inline: var(--workspace-inline-padding);
@@ -280,12 +366,17 @@ h2 { font-size: 16px; margin: 0; line-height: 24px; }
 .workspace-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px var(--workspace-inline-padding); font-size: 13px; line-height: 22px; border: 1px solid var(--el-color-danger-light-8); border-radius: 8px; }.workspace-feedback.is-error { color: var(--el-color-danger-dark-2); background: var(--el-color-danger-light-9); }
 .payroll-workspace p, .payroll-workspace strong, .payroll-workspace span { min-width: 0; overflow-wrap: anywhere; }.payroll-workspace :deep(.el-button > span) { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 768px) {
-  .workspace-company-history :deep(.el-button) { min-height: 44px; }
+  .workspace-company-history :deep(.el-button) { min-height: 32px; }
+  .workspace-action { align-items: stretch; flex-direction: column; }
+  .workspace-action .el-button { min-height: 42px; }
+  .workspace-role { width: 100%; padding: 0; border: none; }
   .payroll-workspace { --workspace-inline-padding: 14px; }
   .workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
   .workspace-flow-heading { min-height: 52px; }
   .workspace-flow-heading .el-button { min-height: 44px; }
-  .workspace-process { grid-template-columns: repeat(3,minmax(0,1fr)); }.workspace-process button { min-height: 64px; padding: 10px 4px; }.process-copy strong { font-size: 13px; }
+  .workspace-process { grid-template-columns: repeat(3,minmax(0,1fr)); }.workspace-process button { min-height: 64px; padding: 6px 2px; gap: 4px; }
+  .workspace-process .process-number { width: 19px; height: 19px; flex-basis: 19px; }
+  .workspace-process .process-status { padding-inline: 2px; font-size: 11px; }.process-copy strong { font-size: 13px; }
   .workspace-roster :deep(.el-button) { min-height: 44px; max-width: 100%; }
 }
 </style>

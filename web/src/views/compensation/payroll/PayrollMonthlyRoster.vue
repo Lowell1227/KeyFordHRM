@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRouter } from 'vue-router';
 import { ArrowRight, RefreshRight } from '@element-plus/icons-vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import ListPagination from '@/components/common/ListPagination.vue';
+import { monthlyOriginQuery } from '@/router/payroll-return-context';
 import { useAuthStore } from '@/stores/auth.store';
 import { payrollError } from '@/api/payroll.api';
 import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
@@ -21,7 +22,7 @@ type CompanyState = {
 type DisplayRow = PayrollMonthlyRosterRow & { company: WorkspaceCompany['subject']; canConfigure: boolean; displayKey: string };
 type RosterFilter = NonNullable<PayrollMonthlyRosterQuery['status']> | '';
 
-const props = defineProps<{ companies: WorkspaceCompany[]; month: string }>();
+const props = defineProps<{ companies: WorkspaceCompany[]; month: string; initialCompanyId?: string }>();
 const emit = defineEmits<{ saving: [value: boolean] }>();
 const auth = useAuthStore(), router = useRouter();
 const companyFilter = ref(''), status = ref<RosterFilter>('changes'), pageSize = ref(20);
@@ -102,11 +103,11 @@ async function reload() {
     await Promise.all(companies.slice(start, start + 4).map(company => loadCompany(company)));
   }
 }
-watch(contextKey, () => {
+watch([contextKey, () => props.initialCompanyId], () => {
   requests.clear();
   states.value = {};
-  companyFilter.value = '';
-}, { flush: 'sync' });
+  companyFilter.value = props.initialCompanyId ?? '';
+}, { flush: 'sync', immediate: true });
 watch([contextKey, companyFilter, status, pageSize], () => { void reload(); }, { immediate: true });
 watch(saving, value => emit('saving', value), { flush: 'sync' });
 onBeforeRouteLeave(() => !saving.value);
@@ -141,6 +142,7 @@ function openLink(link: PayrollMonthlyLink, subjectId: string) {
   if (saving.value) return;
   const target = monthlyTarget(link, subjectId, props.month);
   if (link.path === '/payroll/standards') Object.assign(target.query, { tab: 'rules' });
+  if (target.path.startsWith('/payroll/')) Object.assign(target.query, monthlyOriginQuery(props.month, 'prepare', props.companies.map(row => row.subject.id)));
   window.open(router.resolve(target).href, '_blank', 'noopener,noreferrer');
 }
 function openRules(company: WorkspaceCompany) {
@@ -164,7 +166,8 @@ function confirmedAt(value: string | null) {
 
 <template>
   <section class="monthly-roster" aria-label="发薪名单明细" data-testid="monthly-roster" :aria-busy="busy || saving">
-    <template v-if="readable.length">
+    <p v-if="companyFilter && !displayed.length" role="alert">当前无法查看所选公司的名单。<el-button link type="primary" @click="companyFilter = ''">查看可见公司</el-button></p>
+    <template v-else-if="readable.length">
       <header class="roster-toolbar">
         <el-select v-model="companyFilter" :empty-values="[null, undefined]" aria-label="名单发薪公司" class="roster-filter" :disabled="saving">
           <el-option label="全部所选公司" value="" />

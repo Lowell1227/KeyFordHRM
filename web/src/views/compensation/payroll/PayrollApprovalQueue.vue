@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue';
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router';
-import { Refresh } from '@element-plus/icons-vue';
+import { monthlyReturnTarget } from '@/router/payroll-return-context';
+import { ArrowLeft, Refresh } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
@@ -17,6 +18,7 @@ import { approvalQueueRows, type ApprovalQueueMode, type ApprovalQueueRow } from
 const auth = useAuthStore(), route = useRoute(), router = useRouter();
 const previewMode = import.meta.env.VITE_PREVIEW_MODE === 'true';
 const access = computed(() => auth.user?.payrollAccess);
+const returnTarget = computed(() => monthlyReturnTarget({ userId: auth.user?.id ?? null, expiresAt: auth.expiresAt, access: access.value }));
 const subjects = computed(() => access.value?.enabled ? access.value.subjects.filter(subject =>
   subject.capabilities.some(capability => ['payroll_review', 'payroll_approve'].includes(capability))) : []);
 const month = ref(typeof route.query.month === 'string' && /^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(route.query.month) ? route.query.month : payrollBusinessMonth());
@@ -46,7 +48,7 @@ const pendingCount = computed(() => allRows.value.filter(row => row.pendingMine)
 const detailOpen = computed(() => typeof route.params.id === 'string' && !!route.params.id);
 const loading = computed(() => refreshing.value || authorizing.value || busy.value);
 const countText = computed(() => loading.value ? '正在读取待办' : error.value ? '待办尚未核实'
-  : failures.value.length ? `已读到待我办理 ${pendingCount.value} 项，另 ${failures.value.length} 家待核实` : `待我办理 ${pendingCount.value} 项`);
+  : failures.value.length ? `已读到待我办理 ${pendingCount.value} 项，另 ${failures.value.length} 家待核实` : `待我审批 ${pendingCount.value} 批 · 我参与的记录 ${allRows.value.length} 批`);
 const scopeText = computed(() => `${month.value} · ${selection.value.kind === 'all' ? `全部 ${subjects.value.length} 家已授权公司` : `所选 ${visibleSubjects.value.length} 家公司`}`);
 const emptyText = computed(() => loading.value ? '正在读取各公司审批记录…' : error.value ? '请先核对月份和公司授权'
   : failures.value.length ? `已读取公司暂无${mode.value === 'mine' ? '待我审批事项' : '本人参与记录'}；另有 ${failures.value.length} 家读取失败，待办尚未全部核实`
@@ -136,12 +138,13 @@ onScopeDispose(() => { disposed = true; clear(); });
       <div class="approval-filters">
         <el-select v-model="companyFilter" aria-label="审批发薪公司" :disabled="refreshing || authorizing || detailOpen || readinessOpen" class="approval-company-filter">
           <el-option label="全部公司" value="__all__" />
-          <el-option v-if="companyFilter === '__selection__'" label="当前选择待核对" value="__selection__" disabled />
+          <el-option v-if="companyFilter === '__selection__'" :label="error ? '请重新选择' : `已选 ${visibleSubjects.length} 家公司`" value="__selection__" disabled />
           <el-option v-for="subject in subjects" :key="subject.id" :label="subject.name" :value="subject.id" />
         </el-select>
         <el-date-picker v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" aria-label="审批工资月份" :disabled="refreshing || authorizing || detailOpen || readinessOpen" />
         <el-segmented v-model="mode" :options="[{ label: '待我审批', value: 'mine' }, { label: '我参与的记录', value: 'records' }]" :disabled="detailOpen || readinessOpen" />
         <el-button :icon="Refresh" :loading="refreshing" :disabled="detailOpen || readinessOpen" @click="refresh">刷新审批</el-button>
+        <el-button v-if="returnTarget" :icon="ArrowLeft" :disabled="detailOpen || readinessOpen || loading" @click="router.push(returnTarget)">返回月度工资</el-button>
         <el-button v-if="!previewMode && !readinessOpen && readinessSubject" :disabled="detailOpen || loading" @click="selectReadiness('')">首月签收记录</el-button>
       </div>
       <p class="approval-scope" role="status">{{ scopeText }} · {{ countText }}</p>
