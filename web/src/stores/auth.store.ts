@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia';
+import { isAxiosError } from 'axios';
 import { authApi } from '@/api/auth.api';
 import type { DingTalkLoginMode } from '@/api/auth.api';
 import { useNotificationStore } from '@/stores/notification.store';
@@ -13,6 +14,19 @@ export class PayrollAccessSupersededError extends Error {
   constructor() {
     super('薪酬授权读取已被新的请求或登录身份替代');
     this.name = 'PayrollAccessSupersededError';
+  }
+}
+
+async function readPayrollAccess(current: () => boolean) {
+  try {
+    return await payrollApi.access();
+  } catch (cause) {
+    if (!current() || !isAxiosError(cause)) throw cause;
+    const status = cause.response?.status;
+    const temporary = status === 502 || status === 503 || status === 504
+      || (status === undefined && ['ERR_NETWORK', 'ECONNABORTED', 'ETIMEDOUT'].includes(cause.code ?? ''));
+    if (!temporary) throw cause;
+    return payrollApi.access();
   }
 }
 
@@ -50,7 +64,7 @@ export const useAuthStore = defineStore('auth', {
       if (!token || !userId) throw new Error('请先登录');
       const current = () => request === this.payrollAccessSequence && this.token === token && this.user?.id === userId;
       try {
-        const access = await payrollApi.access();
+        const access = await readPayrollAccess(current);
         if (!current()) throw new PayrollAccessSupersededError();
         this.user!.payrollAccess = access;
         return access;

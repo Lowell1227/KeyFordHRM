@@ -42,6 +42,37 @@ async function openRuleDraft(page: Page, month: string) {
   return { company, matchingCompany, writes, drawer: page.getByRole('dialog', { name: '工资规则草稿', exact: true }) };
 }
 
+test('登录后首次点击薪酬遇到网关暂时不可用时，重读授权并进入月度工资', async ({ page }) => {
+  const identity = await page.request.get('/api/v1/__payroll-gaps/identity');
+  expect((await identity.json()).data).toMatchObject({ domain: 'validation', companyCount: 4 });
+  await page.goto('/login', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('preview-account').click();
+  await page.getByRole('option', { name: /\(HR001\)$/ }).click();
+  await page.getByTestId('preview-login').click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+
+  const writes: string[] = [];
+  await page.route('**/api/v1/payroll/**', async route => {
+    if (['GET', 'HEAD'].includes(route.request().method())) return route.fallback();
+    writes.push(new URL(route.request().url()).pathname);
+    await route.abort();
+  });
+  await page.route('**/api/v1/payroll/access', route => route.fulfill({
+    status: 503, json: { code: 503, message: 'Fictional gateway unavailable' },
+  }), { times: 1 });
+  const accessResponse = (status: number) => page.waitForResponse(response =>
+    new URL(response.url()).pathname === '/api/v1/payroll/access' && response.status() === status);
+  const temporaryError = accessResponse(503), recovered = accessResponse(200);
+  const payroll = page.getByTestId('nav-module-compensation');
+  await payroll.click();
+  await temporaryError;
+  await recovered;
+  await expect(page).toHaveURL(/\/payroll\/monthly(?:\?|$)/);
+  await expect(payroll).toBeVisible();
+  await expect(page.getByText('工资月份', { exact: true })).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
 test('本期缺少发薪范围时可以整批按本公司档案纳入，例外单独展开', async ({ page }, info) => {
   const { company, matchingCompany, writes, drawer } = await openRuleDraft(page, '2026-12');
   await drawer.getByRole('button', { name: '适用日期', exact: true }).click();

@@ -47,6 +47,54 @@ function deferred() {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const session = () => ({ payrollAccessSequence: 0, token: 'fictional', user: { id: 'person', payrollAccess: denied } });
+const accessFailure = (status, code) => Object.assign(new Error('fictional authority failure'),
+  { isAxiosError: true, response: status ? { status } : undefined, code });
+
+test('one temporary salary authorization failure is retried before removing the menu', async () => {
+  let reads = 0;
+  const actions = store(async () => {
+    if (++reads === 1) throw accessFailure(503);
+    return allowed;
+  });
+  const context = session();
+  assert.deepEqual(await actions.refreshPayrollAccess.call(context), allowed);
+  assert.deepEqual(context.user.payrollAccess, allowed);
+  assert.equal(reads, 2);
+});
+
+test('a failed retry denies access and never makes a third request', async () => {
+  let reads = 0;
+  const actions = store(async () => { reads++; throw accessFailure(undefined, 'ERR_NETWORK'); });
+  const context = session();
+  context.user.payrollAccess = allowed;
+  await assert.rejects(actions.refreshPayrollAccess.call(context));
+  assert.deepEqual(context.user.payrollAccess, { enabled: false, subjects: [] });
+  assert.equal(reads, 2);
+});
+
+test('a payroll authorization rejection is not retried', async () => {
+  for (const status of [401, 403]) {
+    let reads = 0;
+    const actions = store(async () => { reads++; throw accessFailure(status); });
+    const context = session();
+    await assert.rejects(actions.refreshPayrollAccess.call(context));
+    assert.equal(reads, 1);
+    assert.deepEqual(context.user.payrollAccess, { enabled: false, subjects: [] });
+  }
+});
+
+test('a temporary error from a previous payroll session cannot start a retry', async () => {
+  const pending = deferred(), context = session();
+  let reads = 0;
+  const actions = store(() => { reads++; return pending.promise; });
+  const refresh = actions.refreshPayrollAccess.call(context);
+  actions.logout.call(context);
+  const rejection = assert.rejects(refresh, { name: 'PayrollAccessSupersededError' });
+  pending.reject(accessFailure(503));
+  await rejection;
+  assert.equal(reads, 1);
+  assert.equal(context.user, null);
+});
 
 for (const outcome of ['success', 'failure']) test(`old same-session ${outcome} cannot overwrite newer authorization`, async () => {
   const old = deferred(), latest = deferred(); let reads = 0;
