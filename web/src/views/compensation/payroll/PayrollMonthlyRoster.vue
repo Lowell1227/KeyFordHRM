@@ -26,46 +26,55 @@ const props = defineProps<{ companies: WorkspaceCompany[]; month: string; initia
 const emit = defineEmits<{ saving: [value: boolean] }>();
 const auth = useAuthStore(), router = useRouter();
 const companyFilter = ref(''), status = ref<RosterFilter>('changes'), pageSize = ref(20);
+const pendingView = ref(false);
 const states = shallowRef<Record<string, CompanyState>>({});
 const saving = ref(false);
 const statusLabels = { ...rosterLabels, removed: '本月未纳入' };
 const readable = computed(() => props.companies.filter(company => company.state === 'ready'
   && company.summary?.subjectId === company.subject.id && company.summary.month === props.month
   && company.summary.canReadRoster && company.summary.roster.canRead));
-const displayed = computed(() => readable.value.filter(company => !companyFilter.value || company.subject.id === companyFilter.value));
+// The pending directory is common to the operator, so use just one authorized request and pager.
+const pendingReader = computed(() => readable.value.find(company => company.summary?.roster.scopeCoverage === 'all_candidates'));
+const displayed = computed(() => pendingView.value ? (pendingReader.value ? [pendingReader.value] : [])
+  : readable.value.filter(company => !companyFilter.value || company.subject.id === companyFilter.value));
+const pendingCount = computed(() => {
+  const reader = pendingReader.value;
+  if (!reader) return 0;
+  return states.value[reader.subject.id]?.data?.pendingCount ?? reader.summary?.roster.pendingCount ?? 0;
+});
 const unavailable = computed(() => props.companies.filter(company => !readable.value.includes(company)));
-const contextKey = computed(() => JSON.stringify([auth.token, auth.user?.id, props.month, readable.value.map(company => company.subject.id)]));
+const contextKey = computed(() => JSON.stringify([auth.token, auth.user?.id, props.month,
+  readable.value.map(company => [company.subject.id, company.summary?.roster.scopeCoverage])]));
 const busy = computed(() => displayed.value.some(company => states.value[company.subject.id]?.pending));
 const hasRoster = computed(() => displayed.value.some(company => !!states.value[company.subject.id]?.data));
 const emptyMessage = computed(() => {
+  if (pendingView.value) return '暂无跨公司待核人员';
   const partial = unavailable.value.length > 0 || displayed.value.some(company => !!states.value[company.subject.id]?.readError);
   return status.value === 'changes' ? partial ? '已读取的公司暂无变动或异常' : '当前未发现变动或异常'
     : '当前范围没有人员';
 });
-const confirmationCandidates = computed(() => displayed.value.filter(company => {
+const confirmationCandidates = computed(() => pendingView.value ? [] : displayed.value.filter(company => {
   const state = states.value[company.subject.id];
   return state?.data?.confirmation?.canConfirm && state?.data?.confirmation.state !== 'confirmed' && !state.pending;
 }));
 
 const rows = computed<DisplayRow[]>(() => {
   const list: DisplayRow[] = [];
-  const seenShared = new Set<string>();
-  const scoped = new Set(displayed.value.flatMap(({ subject }) => (states.value[subject.id]?.data?.rows ?? [])
-    .filter(row => !row.sharedCandidate).map(row => `${row.employeeId}:${row.status}`)));
   for (const { subject } of displayed.value) {
     const data = states.value[subject.id]?.data;
     if (!data) continue;
     for (const row of data.rows) {
-      const shared = !!row.sharedCandidate && !companyFilter.value;
-      const key = shared ? JSON.stringify([row.employeeId, row.status, row.reason]) : `${subject.id}:${row.employeeId}:${row.status}`;
-      if (shared && (seenShared.has(key) || scoped.has(`${row.employeeId}:${row.status}`))) continue;
-      if (shared) seenShared.add(key);
-      const ambiguousRuleAction = shared && row.action?.path !== '/users';
-      list.push({ ...row, company: subject, canConfigure: data.canConfigure && !ambiguousRuleAction, displayKey: key });
+      if (!!row.sharedCandidate !== pendingView.value) continue;
+      const key = `${subject.id}:${row.employeeId}:${row.status}`;
+      list.push({ ...row, company: subject, canConfigure: data.canConfigure && !row.suggestedByArchive
+        && (!pendingView.value || row.action?.path === '/users'), displayKey: key });
     }
   }
   return list;
 });
+const showActions = computed(() => rows.value.some(row => row.action && row.canConfigure));
+const showDates = computed(() => rows.value.some(row => row.workDates.length));
+const showReasons = computed(() => rows.value.some(row => !row.suggestedByArchive || row.changeLabels?.length));
 
 let disposed = false, runId = 0, loadGeneration = 0;
 const requests = new Map<string, number>();
@@ -77,14 +86,16 @@ function currentRead(subjectId: string, request: number, context: string) {
 }
 async function loadCompany(company: WorkspaceCompany, page = 1) {
   const id = company.subject.id, period = props.month;
-  if (!auth.token || !readable.value.some(row => row.subject.id === id)) return;
+  if (!auth.token || !displayed.value.some(row => row.subject.id === id)) return;
+  const scope = pendingView.value ? 'pending' : 'company';
   const context = contextKey.value, request = ++runId;
   requests.set(id, request);
   patchState(id, { pending: true, requestedPage: page, data: undefined, readError: '', confirmError: '' });
   try {
-    const data = await payrollMonthlyApi.roster({ subjectId: id, month: period, page, pageSize: pageSize.value, ...(status.value ? { status: status.value } : {}) });
+    const data = await payrollMonthlyApi.roster({ subjectId: id, month: period, scope, page, pageSize: pageSize.value,
+      ...(scope === 'company' && status.value ? { status: status.value } : {}) });
     if (!currentRead(id, request, context)) return;
-    if (data.subjectId !== id || data.month !== period) throw new Error('返回的名单公司或月份不一致，请刷新核实');
+    if (data.subjectId !== id || data.month !== period || data.scope !== scope) throw new Error('名单范围已变化，请刷新月度工资');
     patchState(id, { data });
   } catch (cause) {
     const message = await payrollError(cause);
@@ -107,8 +118,9 @@ watch([contextKey, () => props.initialCompanyId], () => {
   requests.clear();
   states.value = {};
   companyFilter.value = props.initialCompanyId ?? '';
+  pendingView.value = false;
 }, { flush: 'sync', immediate: true });
-watch([contextKey, companyFilter, status, pageSize], () => { void reload(); }, { immediate: true });
+watch([contextKey, companyFilter, status, pageSize, pendingView], () => { void reload(); }, { immediate: true });
 watch(saving, value => emit('saving', value), { flush: 'sync' });
 onBeforeRouteLeave(() => !saving.value);
 onBeforeRouteUpdate(() => !saving.value);
@@ -118,7 +130,7 @@ onScopeDispose(() => {
   if (saving.value) emit('saving', false);
 });
 async function confirmList(companies: WorkspaceCompany[]) {
-  if (saving.value || !companies.length) return;
+  if (pendingView.value || saving.value || !companies.length) return;
   const context = contextKey.value, period = props.month;
   saving.value = true;
   try {
@@ -154,8 +166,19 @@ function workPeriod(row: PayrollMonthlyRosterRow) {
 }
 function companyName(row: DisplayRow) {
   if (row.sharedCandidate) return '归属待核定';
+  if (row.suggestedByArchive) return `${row.company.name}（待核）`;
   if (row.status === 'removed') return `${row.company.name}（上月）`;
   return row.company.name;
+}
+function statusLabel(row: PayrollMonthlyRosterRow) {
+  return row.suggestedByArchive ? '档案匹配' : statusLabels[row.status];
+}
+function changeSummary(data?: PayrollMonthlyRosterResult) {
+  if (!data || typeof data.changeCount !== 'number') return '';
+  const suggestions = data.suggestedCount ?? 0;
+  const remaining = data.changeCount - suggestions;
+  if (suggestions && remaining <= 0) return '';
+  return `${suggestions ? '另有 ' : ''}${remaining} 条变动或异常`;
 }
 function confirmedAt(value: string | null) {
   return value ? new Intl.DateTimeFormat('zh-CN', {
@@ -169,28 +192,35 @@ function confirmedAt(value: string | null) {
     <p v-if="companyFilter && !displayed.length" role="alert">当前无法查看所选公司的名单。<el-button link type="primary" @click="companyFilter = ''">查看可见公司</el-button></p>
     <template v-else-if="readable.length">
       <header class="roster-toolbar">
-        <el-select v-model="companyFilter" :empty-values="[null, undefined]" aria-label="名单发薪公司" class="roster-filter" :disabled="saving">
+        <el-select v-if="!pendingView" v-model="companyFilter" :empty-values="[null, undefined]" aria-label="名单发薪公司" class="roster-filter" :disabled="saving">
           <el-option label="全部所选公司" value="" />
           <el-option v-for="{ subject } in readable" :key="subject.id" :label="subject.name" :value="subject.id" />
         </el-select>
-        <el-select v-model="status" :empty-values="[null, undefined]" aria-label="名单状态" class="roster-filter" :disabled="saving">
+        <el-select v-if="!pendingView" v-model="status" :empty-values="[null, undefined]" aria-label="名单状态" class="roster-filter" :disabled="saving">
           <el-option label="变动和异常" value="changes" />
           <el-option label="完整当月名单" value="" />
           <el-option v-for="(label, key) in rosterLabels" :key="key" :value="key" :label="label" />
         </el-select>
+        <strong v-if="pendingView">跨公司待核 · {{ pendingCount }} 人</strong>
         <el-button :icon="RefreshRight" :disabled="busy || saving" @click="reload">刷新名单</el-button>
+        <el-button v-if="pendingReader" type="primary" link :disabled="saving" data-testid="roster-scope-toggle"
+          @click="pendingView = !pendingView">{{ pendingView ? '返回公司名单' : `跨公司待核（${pendingCount}）` }}</el-button>
         <el-button v-if="confirmationCandidates.length > 1" type="primary" :loading="saving" :disabled="busy" @click="confirmList(confirmationCandidates)">
           确认 {{ confirmationCandidates.length }} 家名单
         </el-button>
       </header>
       <p v-if="unavailable.length" class="roster-feedback" role="status">部分所选公司尚无法查看名单，请核对公司授权或刷新月度工资。</p>
-      <ul class="roster-companies" aria-label="各公司名单确认状态">
+      <ul class="roster-companies" :aria-label="pendingView ? '跨公司待核人员' : '各公司名单确认状态'">
         <li v-for="company in displayed" :key="company.subject.id" class="roster-company">
-          <div class="roster-company-status">
+          <div v-if="pendingView" class="roster-company-status">
+            <span>任职信息有冲突，或未匹配到发薪公司。请核对档案，确定发薪公司后返回公司名单设置归属。</span>
+          </div>
+          <div v-else class="roster-company-status">
             <strong>{{ company.subject.name }}</strong>
             <template v-if="states[company.subject.id]?.data">
               <span>{{ states[company.subject.id]?.data?.summary.included ?? 0 }} 人已纳入</span>
-              <span v-if="typeof states[company.subject.id]?.data?.changeCount === 'number'">{{ states[company.subject.id]?.data?.changeCount }} 条变动或异常</span>
+              <el-tag v-if="states[company.subject.id]?.data?.suggestedCount" type="warning">档案匹配 {{ states[company.subject.id]?.data?.suggestedCount }} 人待核</el-tag>
+              <span v-if="changeSummary(states[company.subject.id]?.data)">{{ changeSummary(states[company.subject.id]?.data) }}</span>
               <el-tag v-if="states[company.subject.id]?.data?.confirmation?.state === 'confirmed'" type="success">
                 名单已确认 {{ confirmedAt(states[company.subject.id]?.data?.confirmation?.confirmedAt ?? null) }}
               </el-tag>
@@ -200,16 +230,19 @@ function confirmedAt(value: string | null) {
             <span v-else-if="states[company.subject.id]?.pending">读取名单中</span>
           </div>
           <div class="roster-company-actions">
-            <el-button v-if="states[company.subject.id]?.data?.confirmation?.canConfirm && states[company.subject.id]?.data?.confirmation?.state !== 'confirmed'"
+            <el-button v-if="!pendingView && states[company.subject.id]?.data?.confirmation?.canConfirm && states[company.subject.id]?.data?.confirmation?.state !== 'confirmed'"
               type="primary" plain :disabled="saving" @click="confirmList([company])">确认本月名单</el-button>
-            <el-button v-if="states[company.subject.id]?.data?.canConfigure && !states[company.subject.id]?.data?.summary.included"
-              :disabled="saving" @click="openRules(company)">设置发薪归属</el-button>
+            <el-button v-if="!pendingView && states[company.subject.id]?.data?.canConfigure"
+              :type="states[company.subject.id]?.data?.summary.included ? 'default' : 'primary'"
+              :disabled="saving" @click="openRules(company)">{{ states[company.subject.id]?.data?.summary.included ? '调整发薪归属' : '设置发薪归属' }}</el-button>
             <el-button v-if="states[company.subject.id]?.readError" :disabled="saving" @click="loadCompany(company, states[company.subject.id]?.requestedPage)">重试名单</el-button>
           </div>
           <p v-if="states[company.subject.id]?.readError || states[company.subject.id]?.confirmError" class="roster-error" role="alert">
             {{ states[company.subject.id]?.readError || states[company.subject.id]?.confirmError }}
           </p>
-          <p v-else-if="states[company.subject.id]?.data?.confirmation?.reason" class="roster-muted">{{ states[company.subject.id]?.data?.confirmation?.reason }}</p>
+          <p v-else-if="!pendingView && states[company.subject.id]?.data?.suggestedCount && !states[company.subject.id]?.data?.summary.included
+              && !states[company.subject.id]?.data?.summary.conflict" class="roster-muted">本月尚无已审核的发薪名单。点“设置发薪归属”，按公司核对自动带入的名单后送审。</p>
+          <p v-else-if="!pendingView && states[company.subject.id]?.data?.confirmation?.reason" class="roster-muted">{{ states[company.subject.id]?.data?.confirmation?.reason }}</p>
           <ListPagination v-if="(states[company.subject.id]?.data?.total ?? 0) > pageSize" :current-page="states[company.subject.id]?.data?.page ?? 1"
             :page-size="pageSize" :total="states[company.subject.id]?.data?.total ?? 0" :show-page-size="false" :disabled="busy || saving"
             @update:current-page="page => loadCompany(company, page)" />
@@ -221,15 +254,17 @@ function confirmedAt(value: string | null) {
           <el-table :data="rows" row-key="displayKey" :empty-text="emptyMessage" data-testid="monthly-roster-table">
             <el-table-column label="发薪公司" min-width="130"><template #default="{ row }">{{ companyName(row as DisplayRow) }}</template></el-table-column>
             <el-table-column label="员工" min-width="135"><template #default="{ row }"><strong>{{ row.name }}</strong><div class="roster-muted">{{ row.employeeNo || '工号待核' }}</div></template></el-table-column>
-            <el-table-column label="状态" min-width="110"><template #default="{ row }">{{ statusLabels[row.status as PayrollMonthlyRosterRow['status']] }}</template></el-table-column>
-            <el-table-column label="变动或待核原因" min-width="230">
-              <template #default="{ row }"><strong v-if="row.changeLabels?.length">{{ row.changeLabels.join('、') }}</strong><div class="roster-muted">{{ row.reason }}</div></template>
+            <el-table-column label="状态" min-width="110"><template #default="{ row }">
+              <el-tag :type="row.status === 'included' ? 'success' : row.status === 'excluded' ? 'info' : 'warning'">{{ statusLabel(row as DisplayRow) }}</el-tag>
+            </template></el-table-column>
+            <el-table-column v-if="showReasons" label="变动或待核原因" min-width="230">
+              <template #default="{ row }"><strong v-if="row.changeLabels?.length">{{ row.changeLabels.join('、') }}</strong><div v-if="!row.suggestedByArchive" class="roster-muted">{{ row.reason }}</div></template>
             </el-table-column>
-            <el-table-column label="适用日期" min-width="135"><template #default="{ row }">{{ workPeriod(row as PayrollMonthlyRosterRow) }}</template></el-table-column>
-            <el-table-column label="办理" min-width="130">
+            <el-table-column v-if="showDates" label="适用日期" min-width="135"><template #default="{ row }">{{ workPeriod(row as PayrollMonthlyRosterRow) }}</template></el-table-column>
+            <el-table-column v-if="showActions" label="办理" min-width="130">
               <template #default="{ row }">
                 <el-button v-if="row.action && row.canConfigure" link type="primary" :icon="ArrowRight" :disabled="saving" title="在新标签页打开" @click="openLink(row.action, row.company.id)">{{ row.action.label }}</el-button>
-                <span v-else-if="row.sharedCandidate" class="roster-muted">选定公司后处理</span>
+                <span v-else-if="row.sharedCandidate" class="roster-muted">待确定发薪公司</span>
               </template>
             </el-table-column>
           </el-table>
@@ -237,9 +272,9 @@ function confirmedAt(value: string | null) {
         <div class="mobile-result-list" data-testid="monthly-roster-mobile">
           <MobileResultCard v-for="row in rows" :key="row.displayKey">
             <template #title>{{ row.name }} <span class="roster-muted">{{ row.employeeNo || '工号待核' }}</span></template>
-            <template #status><el-tag :type="row.status === 'included' ? 'success' : row.status === 'excluded' ? 'info' : 'warning'">{{ statusLabels[row.status] }}</el-tag></template>
+            <template #status><el-tag :type="row.status === 'included' ? 'success' : row.status === 'excluded' ? 'info' : 'warning'">{{ statusLabel(row) }}</el-tag></template>
             <div class="mobile-result-field"><span class="mobile-result-field__label">发薪公司</span><span class="mobile-result-field__value">{{ companyName(row) }}</span></div>
-            <div class="mobile-result-field"><span class="mobile-result-field__label">变动或待核原因</span><span class="mobile-result-field__value">{{ row.changeLabels?.join('、') || row.reason }}</span></div>
+            <div v-if="!row.suggestedByArchive || row.changeLabels?.length" class="mobile-result-field"><span class="mobile-result-field__label">变动或待核原因</span><span class="mobile-result-field__value">{{ row.suggestedByArchive ? row.changeLabels?.join('、') : [...(row.changeLabels ?? []), row.reason].join(' · ') }}</span></div>
             <div v-if="row.workDates.length" class="mobile-result-field"><span class="mobile-result-field__label">适用日期</span><span class="mobile-result-field__value">{{ workPeriod(row) }}</span></div>
             <template v-if="row.action && row.canConfigure" #actions><el-button link type="primary" :icon="ArrowRight" :disabled="saving" title="在新标签页打开" @click="openLink(row.action!, row.company.id)">{{ row.action.label }}</el-button></template>
           </MobileResultCard>

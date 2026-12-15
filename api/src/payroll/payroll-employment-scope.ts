@@ -17,6 +17,13 @@ export class PayrollEmploymentOverlapException extends ConflictException {
   constructor() { super('存在重叠任职，请先核对员工档案'); }
 }
 
+// Eligibility for the payroll month comes from dated employment, even for archived leavers.
+export function payrollEmployeeWhere(domain: PayrollDomain): Prisma.UserWhereInput {
+  // assertDomain only admits validation on a marked fictional database. Its fixture
+  // employees are service accounts. Reconciliation and real runs both use formal.
+  return domain === 'validation' ? { deletedAt: null } : { accountType: 'employee', deletedAt: null };
+}
+
 export function normalizePayrollEmployeeScope(value: unknown): PayrollEmployeeScope {
   const scope = value as PayrollEmployeeScope | null;
   if (!scope || typeof scope !== 'object' || Array.isArray(scope)
@@ -93,18 +100,7 @@ async function resolveFormalPayrollAssignments(tx: Reader, subjectId: string, mo
     planned.set(at.toISOString().slice(0, 10), { scope, others });
   }
   const scopes = [...new Set([...planned.values()].map(row => row.scope))];
-  if (!scopes.length) return { assignments };
-  const hasCompanyScope = [...planned.values()].some(({ scope, others }) => scope.affiliationCompanyIds?.length
-    || others.some(row => row.affiliationCompanyIds?.length));
-  if (!hasCompanyScope) {
-    for (const [day, { scope, others }] of planned) for (const id of scope.employeeIds) {
-      if (others.some(other => payrollScopeMatches(other, id, null))) {
-        throw new ConflictException('同一员工同日存在多个发薪公司，请核对发薪归属后再办理');
-      }
-      assignments.set(id, [...(assignments.get(id) ?? []), day]);
-    }
-    return { assignments };
-  }
+  // Explicit nominations must pass the same identity and employment checks as company rules.
   const records = await readPayrollScopeCandidates(tx, month, scopes);
   for (const { employeeId, workDate, employment } of payrollScopeEmploymentDays(records, month)) {
     const rule = planned.get(workDate);
@@ -124,22 +120,23 @@ export async function readFormalPayrollAssignments(tx: Reader, subjectId: string
 const employmentSelect = { id: true, userId: true, contractSubjectId: true, effectiveFrom: true, effectiveTo: true, createdAt: true,
   entryDate: true, leaveDate: true, employeeStatus: true, employeeNo: true,
   user: { select: { id: true, name: true, employeeNo: true } } } as const;
-export async function readPayrollScopeEmployments(tx: Reader, month: string, employeeIds?: string[], sources?: Prisma.EmploymentRecordWhereInput[]) {
+export async function readPayrollScopeEmployments(tx: Reader, month: string, employeeIds?: string[],
+  sources?: Prisma.EmploymentRecordWhereInput[], domain: PayrollDomain = 'formal') {
   const { start, end } = payrollMonth(month);
-  return tx.employmentRecord.findMany({ where: { AND: [approvedEmploymentSourceWhere, ...(sources ? [{ OR: sources }] : []),
+  return tx.employmentRecord.findMany({ where: { user: payrollEmployeeWhere(domain), AND: [approvedEmploymentSourceWhere, ...(sources ? [{ OR: sources }] : []),
     { ...(employeeIds ? { userId: { in: employeeIds } } : {}), effectiveFrom: { lte: end }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: start } }] }] },
     select: employmentSelect, orderBy: [{ userId: 'asc' }, { effectiveFrom: 'asc' }, { id: 'asc' }] });
 }
 
-export async function readPayrollScopeCandidates(tx: Reader, month: string, scopes: PayrollEmployeeScope[]) {
+export async function readPayrollScopeCandidates(tx: Reader, month: string, scopes: PayrollEmployeeScope[], domain: PayrollDomain = 'formal') {
   const employeeIds = [...new Set(scopes.flatMap(row => row.employeeIds))];
   if (scopes.some(row => row.affiliationCompanyIds?.length)) {
-    const candidates = await readPayrollScopeEmployments(tx, month, undefined, payrollScopeSources(scopes));
+    const candidates = await readPayrollScopeEmployments(tx, month, undefined, payrollScopeSources(scopes), domain);
     employeeIds.push(...candidates.filter(row => scopes.some(scope => payrollScopeMatches(scope, row.userId, row.contractSubjectId))).map(row => row.userId));
   }
   if (!employeeIds.length) return [];
   // Once nominated, check the person's whole timeline for overlap, including other companies.
-  return readPayrollScopeEmployments(tx, month, [...new Set(employeeIds)]);
+  return readPayrollScopeEmployments(tx, month, [...new Set(employeeIds)], undefined, domain);
 }
 
 export function payrollScopeEmploymentDays(records: Awaited<ReturnType<typeof readPayrollScopeEmployments>>, month: string, interval?: { from: Date; to: Date | null }) {
@@ -176,14 +173,8 @@ export async function assertFormalPayrollRuleEmployments(tx: Reader, rule: Polic
 }
 
 export async function readFormalPayrollEmployments(tx: Reader, subjectId: string, month: string) {
-  const { assignments, records: resolved } = await resolveFormalPayrollAssignments(tx, subjectId, month);
-  if (!assignments.size) return [];
-  const records = resolved ?? await readPayrollScopeEmployments(tx, month, [...assignments.keys()]);
-  const dates = new Map<string, string[]>();
-  for (const row of payrollScopeEmploymentDays(records, month)) if (assignments.get(row.employeeId)?.includes(row.workDate)) {
-    dates.set(row.employeeId, [...(dates.get(row.employeeId) ?? []), row.workDate]);
-  }
-  return records.filter(row => dates.has(row.userId)).map(row => ({ ...row, payrollAssignment: { subjectId, workDates: dates.get(row.userId)! } }));
+  const { assignments, records } = await resolveFormalPayrollAssignments(tx, subjectId, month);
+  return records.filter(row => assignments.has(row.userId)).map(row => ({ ...row, payrollAssignment: { subjectId, workDates: assignments.get(row.userId)! } }));
 }
 
 // Use before the subject lock, inside the same Serializable publication transaction.
@@ -202,7 +193,7 @@ export async function assertFormalPayrollScopeAvailable(tx: Reader, candidate: P
   const comparedScopes = policies.flatMap(row => scopeOf(row) ?? []);
   const explicitIds = [...new Set(comparedScopes.flatMap(row => row.employeeIds))];
   const records = explicitIds.length && comparedScopes.some(row => row.affiliationCompanyIds?.length)
-    ? await tx.employmentRecord.findMany({ where: { AND: [approvedEmploymentSourceWhere,
+    ? await tx.employmentRecord.findMany({ where: { user: payrollEmployeeWhere('formal'), AND: [approvedEmploymentSourceWhere,
       { userId: { in: explicitIds }, employeeStatus: { in: ['active', 'probation', 'resigned'] } }] }, select: employmentSelect }) : [];
   for (const [index, day] of boundaries.entries()) {
     const own = selectedPolicies(policies.filter(row => row.subjectId === candidate.subjectId), releases, new Date(day));

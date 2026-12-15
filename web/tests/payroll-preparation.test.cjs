@@ -160,6 +160,19 @@ test('cross-company unassigned candidates do not block a known approved roster o
   candidate.status = 'pending'; candidate.detail = '候选归属未知'; assert.equal(preparationNextState([ready]).ready, false);
 });
 
+test('archive suggestions use company counts and never make a company with no approved roster ready', () => {
+  const { preparationNextState, preparationCompanyState } = load();
+  const ready = preparationReady();
+  ready.summary.steps[0] = step('roster', 'pending', { count: 2, detail: '档案匹配 2 人，待核对发薪归属。' });
+  ready.summary.roster = { included: 0, unassigned: 2, conflict: 0, suggestedCount: 2, pendingCount: 32, scopeCoverage: 'all_candidates' };
+  assert.equal(preparationNextState([ready]).ready, false);
+  assert.match(preparationCompanyState(ready, 'roster').detail, /档案匹配 2 人/);
+  ready.summary.roster.included = 1;
+  assert.equal(preparationNextState([ready]).ready, true);
+  ready.summary.steps[0].status = 'blocked';
+  assert.equal(preparationNextState([ready]).ready, false);
+});
+
 test('shared candidates are separate from each company approved payroll count and never labelled as each company pending people', () => {
   const { preparationCompanyState } = load('payroll-preparation.ts');
   const pending = step('roster', 'pending', { count: 8, detail: '8名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });

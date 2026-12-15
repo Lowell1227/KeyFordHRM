@@ -8,6 +8,7 @@ import { assertPayrollGrant, payrollAccess } from './payroll-access';
 import { randomUUID } from 'node:crypto';
 import { payrollHash } from './payroll-transaction';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
+import { fictionalDeductionsInput } from './payroll-deductions-preview.fixture';
 
 const subject = 'subject', other = 'other-subject', month = '2026-11';
 const actor = { id: 'editor' } as AuthUser;
@@ -28,6 +29,7 @@ function matches(row: any, where: any = {}): boolean {
   return Object.entries(where).every(([key, value]: [string, any]) => {
     if (key === 'AND') return value.every((part: any) => matches(row, part));
     if (key === 'OR') return value.some((part: any) => matches(row, part));
+    if (key === 'user' || key === 'employee') return matches(row[key], value.is ?? value);
     if (key.includes('_') && value && typeof value === 'object') return matches(row, value);
     const actual = row[key];
     if (!value || typeof value !== 'object' || value instanceof Date) return actual instanceof Date ? +actual === +value : actual === value;
@@ -49,7 +51,7 @@ function employment(employeeId: string, patch: any = {}) {
   return { id: `employment:${employeeId}`, userId: employeeId, contractSubjectId: subject,
     effectiveFrom: date('2026-11-29'), effectiveTo: null, entryDate: date('2026-11-29'), leaveDate: null,
     employeeStatus: 'active', createdAt: date('2026-11-01'), employeeNo: employeeId, sourceRequestId: null,
-    user: { id: employeeId, name: employeeId, employeeNo: employeeId, privateWage: 'never expose' }, ...patch };
+    user: { id: employeeId, name: employeeId, employeeNo: employeeId, accountType: 'employee', deletedAt: null, privateWage: 'never expose' }, ...patch };
 }
 function attendance(employeeIds = ['employee-a', 'employee-b'], days = ['2026-11-29', '2026-11-30']): PayrollAttendanceInput {
   const expected = employeeIds.flatMap(employeeId => days.map(workDate => ({ employeeId, workDate, required: true, units: '1' })));
@@ -94,7 +96,9 @@ function setup() {
     },
     payrollParameterRelease: { findFirst: jest.fn(async () => null), findMany: jest.fn(async ({ where, select }) => state.releases.filter(row => matches(row, where)).map(row => project(row, select))) },
     systemConfig: { findUnique: jest.fn(async () => ({ value: { subjectIds: [subject], employeeIds: ['employee-a', 'employee-b'] } })) },
-    employmentRecord: { findMany: jest.fn(async ({ where, select }) => state.employments.filter(row => matches(row, where)).map(row => project(row, select))) },
+    user: { count: jest.fn(async ({ where }) => new Set(state.employments.filter(row => matches(row.user, where)).map(row => row.userId)).size) },
+    employmentRecord: { findMany: jest.fn(async ({ where, select }) => state.employments.filter(row => matches(row, where)).map(row => project(row, select))),
+      findFirst: jest.fn(async ({ where }) => state.employments.find(row => matches(row, where)) ?? null) },
     payrollEvent: { create: jest.fn(async ({ data }) => { state.events.push(clone(data)); return clone(data); }) },
     payrollVersion: { update: jest.fn(() => { throw new Error('Frozen payroll versions must not be rewritten'); }) },
   };
@@ -277,6 +281,52 @@ describe('PayrollDataService focused regressions', () => {
     const result = await s.service.employeeScopeCandidates(subject, month, hr);
     expect(result).toHaveLength(2); expect(result[0]).toEqual({ id: 'employee-a', name: 'employee-a', employeeNo: 'employee-a', affiliationCompanyIds: [other] });
     expect(JSON.stringify(result)).not.toContain('privateWage');
+  });
+  it('limits formal candidates to employee archives while keeping historical resignations and isolated fixtures', async () => {
+    const s = formalSetup(), hr = { ...actor, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
+    const retained = s.state.employments[0];
+    Object.assign(retained, { employeeStatus: 'resigned', leaveDate: date('2026-11-29') });
+    Object.assign(retained.user, { status: 'resigned', archivedAt: date('2026-12-01') });
+    s.state.employments[1].user.accountType = 'test';
+    for (const patch of [{ accountType: 'service' }, { deletedAt: date('2026-11-01') }]) {
+      const row = employment(randomUUID()); Object.assign(row.user, patch); s.state.employments.push(row);
+    }
+    expect((await s.service.employeeScopeCandidates(subject, month, hr)).map(row => row.id)).toEqual([retained.userId]);
+    const preview = setup(); preview.state.employments[0].user.accountType = 'test';
+    preview.state.employments[1].user.accountType = 'service';
+    expect((await preview.service.employeeScopeCandidates(subject, month, hr)).map(row => row.id)).toEqual(['employee-a', 'employee-b']);
+    expect((await preview.service.employees(subject, month, hr)).map(row => row.id)).toEqual(['employee-a', 'employee-b']);
+  });
+  it.each([{ accountType: 'test' }, { accountType: 'service' }, { deletedAt: date('2026-11-01') }])(
+    'rejects formal standards, deductions and rule writes for a stale reviewed identity %j', async patch => {
+      const s = formalSetup(), employeeId = s.ids[0];
+      Object.assign(s.state.employments[0].user, patch);
+      const before = clone(s.state);
+      const input = { subjectId: subject, employeeId, effectiveFrom: '2026-11-01' };
+      await expect(s.service.saveStandard({ ...input, fixedMonthly: '100', performanceBase: null, performanceMode: 'none', evidence: 'Fictional' }, actor))
+        .rejects.toThrow(BadRequestException);
+      const { subjectId, employeeId: id, payDate, gross, ...settings } = fictionalDeductionsInput({ subjectId: subject, employeeId,
+        payDate: '2035-12-10', month: '2035-11', gross: '100' });
+      const { subjectId: a, employeeId: b, year, ...opening } = settings.tax.opening;
+      await expect(s.service.saveDeductions({ subjectId, employeeId: id, payDate, settings: { ...settings, tax: { ...settings.tax, opening } } }, actor))
+        .rejects.toThrow(/员工/);
+      await expect(s.service.saveRule({ ...input, config: s.state.policies[0].config }, actor)).rejects.toThrow(/员工/);
+      await expect(s.service.clone('rule', 'scope', actor)).rejects.toThrow(/员工/);
+      expect(s.state).toEqual(before);
+    });
+  it('does not allow a test account in formal company exclusions or manual amounts', async () => {
+    const s = formalSetup(), id = s.ids[0], hr = { ...actor, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
+    s.state.employments[0].user.accountType = 'test';
+    const company = randomUUID();
+    s.state.employments[0].contractSubjectId = company;
+    const scope = { employeeIds: [], affiliationCompanyIds: [company], evidenceRef: 'Fictional' };
+    for (const config of [
+      { employeeScope: { ...scope, excludedEmployeeIds: [id] } },
+      { employeeScope: scope, performance: { [month]: { sourceKind: 'manual', manualAmounts: { [id]: '10' }, evidenceRef: 'Fictional' } } },
+    ]) {
+      await expect(s.service.saveRule({ subjectId: subject, effectiveFrom: '2026-11-01', config }, hr)).rejects.toThrow(/员工|人员/);
+    }
+    expect(s.tx.payrollPolicy.create).not.toHaveBeenCalled();
   });
   it('uses reviewed formal assignments for employee lists even when contract subjects differ', async () => {
     const s = formalSetup(), before = JSON.stringify(s.state.employments);
@@ -672,6 +722,14 @@ describe('PayrollDataService performance cycle metadata scope', () => {
     expect(await value.service.performanceCycles(subject, actor)).toEqual([metadata(cycle('official'))]);
   });
 
+  it('avoids discovering assessment cycles through formal test or service accounts', async () => {
+    const value = candidateSetup();
+    value.state.employments[0].user.accountType = 'test';
+    value.state.employments[1].user.accountType = 'service';
+    value.cycles.push(cycle('fictional')); value.task('fictional');
+    expect(await value.service.performanceCycles(subject, actor)).toEqual([]);
+    expect(value.assessmentCycle.findMany).not.toHaveBeenCalled();
+  });
   it('does not query global cycles when the subject has no approved employment scope', async () => {
     const value = candidateSetup(); value.state.employments.length = 0;
     value.cycles.push(cycle('foreign')); value.task('foreign', 'foreign');

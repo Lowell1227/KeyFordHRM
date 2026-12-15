@@ -11,7 +11,7 @@ import { PayrollDomain } from './payroll-contracts';
 import { payrollParameterEligibleUser } from './payroll-parameter-access';
 import { lockPayrollAuthorization, lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
 import { MonthlyRosterRow, projectPayrollMonthlyRoster } from './payroll-monthly-roster';
-import { lockFormalPayrollScope, normalizePayrollEmployeeScope, payrollScopeSources, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
+import { lockFormalPayrollScope, normalizePayrollEmployeeScope, payrollEmployeeWhere, payrollScopeSources, readPayrollScopeEmployments, readReviewedPayrollScopePolicies } from './payroll-employment-scope';
 import { effectivePayrollParameters } from './payroll-parameter-timeline';
 import { payrollParameterDefinition } from './payroll-parameter-definition';
 import { payrollParameterReviewerWhere } from './payroll-parameter-access';
@@ -23,7 +23,7 @@ import { PayrollAttendanceWindowService } from './payroll-attendance-window.serv
 import { payrollRosterReview, previousPayrollMonth } from './payroll-roster-review';
 
 export type PayrollMonthlyLink = { path: string; query: Record<string, string>; label: string };
-type Scope = { actor: AuthUser; capabilities: PayrollCapability[]; canConfigure: boolean; canReadRoster: boolean; signature: string };
+type Scope = { actor: AuthUser; capabilities: PayrollCapability[]; canConfigure: boolean; canReadRoster: boolean; signature: string; configurableIds: string[] };
 type Summary = Record<'included' | 'unassigned' | 'conflict' | 'excluded', number>;
 type RosterConfirmation = { state: 'pending' | 'confirmed' | 'changed'; canConfirm: boolean; confirmedAt: string | null; reason: string | null };
 const ROSTER_CONFIRMED = 'monthly_roster_confirmed';
@@ -38,7 +38,7 @@ export class PayrollMonthlyService {
   async board(query: PayrollMonthlyQueryDto, actor: AuthUser): Promise<{
     subjectId: string; month: string; domain: PayrollDomain; purpose: 'reconciliation' | 'formal' | 'validation';
     roster: { included: number | null; unassigned: number | null; conflict: number | null; excluded: number | null;
-      scopeCoverage: 'all_candidates' | 'subject_only'; canRead: boolean };
+      scopeCoverage: 'all_candidates' | 'subject_only'; canRead: boolean; suggestedCount?: number; pendingCount?: number };
     steps: PayrollMonthlyStep[]; nextAction: PayrollMonthlyLink | null; blockedReasons: string[]; canReadRoster: boolean;
   }> {
     this.query(query.subjectId, query.month);
@@ -85,10 +85,10 @@ export class PayrollMonthlyService {
     const link = (path: string, label: string, extra: Record<string, string> = {}) => this.link(path, subjectId, month, label, extra);
     if (roster) {
       const pending = summary.conflict! + summary.unassigned!;
-      const blocking = roster.rows.filter(row => row.status === 'conflict' && row.relevantToSubject).length;
+      const blocking = roster.rows.filter(row => ['conflict', 'unassigned'].includes(row.status) && row.relevantToSubject).length;
       add({ key: 'roster', label: '名单核对', status: blocking ? 'blocked' : pending ? 'pending' : summary.included ? 'complete' : 'pending', count: blocking || pending,
-        detail: blocking ? `本主体${blocking}人存在日期或归属冲突；另${pending - blocking}名候选待核对`
-          : pending ? `${pending}名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪` : summary.included ? `已审范围${summary.included}人，明确排除${summary.excluded}人` : '尚无已审有效发薪人员',
+        detail: blocking ? `${blocking} 人需核实任职日期或发薪归属`
+          : pending ? `档案匹配 ${pending} 人，待核对发薪归属。审核通过后纳入名单。` : summary.included ? `已审范围${summary.included}人，明确排除${summary.excluded}人` : '尚无已审有效发薪人员',
         handler: pending || !summary.included ? '工资经办人' : null,
         to: link('/payroll/monthly', '核对发薪范围', { stage: 'prepare', panel: 'roster' }) });
     }
@@ -262,6 +262,7 @@ export class PayrollMonthlyService {
       ?? steps.find(row => row.status !== 'complete' && row.status !== 'waiting' && row.to);
     await this.recheck(subjectId, scope);
     return { subjectId, month, domain, purpose, roster: { ...summary,
+      ...(roster && scope.canConfigure ? { suggestedCount: roster.suggestedCount, pendingCount: roster.pendingRows.length } : {}),
       scopeCoverage: scope.canConfigure ? 'all_candidates' : 'subject_only', canRead: scope.canReadRoster },
       steps, nextAction: actionable?.to ?? null, blockedReasons: steps.filter(row => row.status === 'blocked').map(row => row.detail), canReadRoster: scope.canReadRoster };
   }
@@ -269,29 +270,38 @@ export class PayrollMonthlyService {
     this.query(query.subjectId, query.month);
     const scope = await this.scope(query.subjectId, actor);
     if (!scope.canReadRoster) throw new ForbiddenException('当前职责仅可办理分配的审批或结果，不可查阅发薪候选名单');
+    const pending = query.scope === 'pending';
+    if (pending && !scope.canConfigure) throw new ForbiddenException('无权查看跨公司待核人员');
     const domain = await this.access.assertDomain(this.prisma, this.access.maintenancePurpose());
     const pageSize = query.pageSize ?? 20, requested = query.page ?? 1;
     if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 100 || !Number.isSafeInteger(requested) || requested < 1
-      || query.status !== undefined && !['included', 'unassigned', 'conflict', 'excluded', 'changes'].includes(query.status)) throw new BadRequestException('名单分页或状态不正确');
+      || query.scope !== undefined && !['company', 'pending'].includes(query.scope)
+      || query.status !== undefined && !['included', 'unassigned', 'conflict', 'excluded', 'changes'].includes(query.status)) throw new BadRequestException('名单范围、分页或状态不正确');
     const reviewed = await readReviewedPayrollScopePolicies(this.prisma, undefined, domain);
     const current = await this.readRoster(query.subjectId, query.month, domain, scope, this.prisma, reviewed);
-    const previousMonth = previousPayrollMonth(query.month);
+    const previousMonth = pending ? undefined : previousPayrollMonth(query.month);
     const prior = previousMonth ? await this.readRoster(query.subjectId, previousMonth, domain,
       { ...scope, canConfigure: false }, this.prisma, reviewed) : undefined;
-    const review = payrollRosterReview(query.month, current.rows, prior?.rows ?? [], current.employments, prior?.employments ?? []);
+    const rows = pending ? current.pendingRows : current.rows;
+    const review = payrollRosterReview(query.month, rows, prior?.rows ?? [], current.employments, prior?.employments ?? []);
     const filtered = query.status === 'changes' ? review.changes
       : query.status ? review.rows.filter(row => row.status === query.status) : review.rows;
     const page = Math.min(requested, Math.max(1, Math.ceil(filtered.length / pageSize)));
-    const confirmation = await this.rosterConfirmation(this.prisma, query.subjectId, query.month, domain, current, scope.canConfigure);
+    const confirmation = await this.rosterConfirmation(this.prisma, query.subjectId, query.month, domain, current, scope.canConfigure && !pending);
     await this.recheck(query.subjectId, scope);
     return { subjectId: query.subjectId, month: query.month, domain, sourceHash: current.sourceHash,
       scopeCoverage: scope.canConfigure ? 'all_candidates' as const : 'subject_only' as const,
-      summary: this.summary(current.rows), total: filtered.length, page, pageSize, canConfigure: scope.canConfigure,
-      confirmation, changeCount: review.changes.filter(row => !row.sharedCandidate).length,
-      rows: filtered.slice((page - 1) * pageSize, page * pageSize).map(({ relevantToSubject: _relevant, archiveConflict, ...row }) => ({ ...row,
-        action: scope.canConfigure && row.status !== 'removed' ? this.link(archiveConflict ? '/users' : '/payroll/standards',
-          query.subjectId, query.month, archiveConflict ? '核对员工档案' : '维护发薪范围',
-          archiveConflict ? { employeeId: row.employeeId } : {}) : null })) };
+      scope: pending ? 'pending' : 'company',
+      ...(scope.canConfigure ? { pendingCount: current.pendingRows.length, suggestedCount: pending ? 0 : current.suggestedCount } : {}),
+      summary: this.summary(rows), total: filtered.length, page, pageSize, canConfigure: scope.canConfigure,
+      confirmation, changeCount: review.changes.length,
+      rows: filtered.slice((page - 1) * pageSize, page * pageSize).map(({ relevantToSubject: _relevant, archiveSubjectId: _archive,
+        handledElsewhere: _elsewhere, archiveConflict, ...row }) => ({ ...row,
+        reason: row.suggestedByArchive ? '任职公司与发薪公司一致，审核通过后纳入名单。' : row.reason,
+        action: !scope.canConfigure || row.status === 'removed' ? null
+          : pending || archiveConflict ? this.link('/users', query.subjectId, query.month,
+            archiveConflict ? '核对员工档案' : '查看员工档案', { employeeId: row.employeeId })
+          : this.link('/payroll/standards', query.subjectId, query.month, '维护发薪范围') })) };
   }
 
   async confirmRoster(input: PayrollMonthlyRosterConfirmDto, actor: AuthUser): Promise<RosterConfirmation> {
@@ -355,8 +365,9 @@ export class PayrollMonthlyService {
     if (!grant || !grant.capabilities.length) throw new ForbiddenException('没有该发薪公司的薪酬办理权限');
     const canConfigure = grant.capabilities.includes('payroll_edit') && hasHrCapability(current, 'employee_archive_edit');
     const canReadRoster = grant.capabilities.some(value => ['payroll_edit', 'payroll_view', 'attendance_edit', 'attendance_seal', 'payroll_settle'].includes(value));
-    return { actor: current, capabilities: grant.capabilities, canConfigure, canReadRoster,
-      signature: payrollHash({ capabilities: [...grant.capabilities].sort(), canConfigure }) };
+    const configurableIds = canConfigure ? access.subjects.filter(row => row.capabilities.includes('payroll_edit')).map(row => row.id).sort() : [];
+    return { actor: current, capabilities: grant.capabilities, canConfigure, canReadRoster, configurableIds,
+      signature: payrollHash({ capabilities: [...grant.capabilities].sort(), canConfigure, configurableIds }) };
   }
   private async recheck(subjectId: string, prior: Scope) {
     if ((await this.scope(subjectId, prior.actor)).signature !== prior.signature) throw new ForbiddenException('薪酬或人员范围权限已变化，请重新读取');
@@ -370,15 +381,19 @@ export class PayrollMonthlyService {
     });
     const ids = [...new Set(ownScopes.flatMap(row => [...row.employeeIds, ...(row.excludedEmployeeIds ?? [])]))];
     let employments: Awaited<ReturnType<typeof readPayrollScopeEmployments>>;
-    if (scope.canConfigure) employments = await readPayrollScopeEmployments(tx, month);
+    if (scope.canConfigure) employments = await readPayrollScopeEmployments(tx, month, undefined, undefined, domain);
     else {
       const sources = [...payrollScopeSources(ownScopes), ...(ids.length ? [{ userId: { in: ids } }] : [])];
-      const candidates = sources.length ? await readPayrollScopeEmployments(tx, month, undefined, sources) : [];
+      const candidates = sources.length ? await readPayrollScopeEmployments(tx, month, undefined, sources, domain) : [];
       const candidatesIds = [...new Set([...ids, ...candidates.map(row => row.userId)])];
-      employments = candidatesIds.length ? await readPayrollScopeEmployments(tx, month, candidatesIds) : [];
+      employments = candidatesIds.length ? await readPayrollScopeEmployments(tx, month, candidatesIds, undefined, domain) : [];
     }
-    const people = ids.length ? await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, employeeNo: true } }) : [];
-    const rows = projectPayrollMonthlyRoster({ subjectId, month, includeUnassigned: scope.canConfigure, policies, releases, employments, people });
+    const people = ids.length ? await tx.user.findMany({ where: { id: { in: ids }, ...payrollEmployeeWhere(domain) }, select: { id: true, name: true, employeeNo: true } }) : [];
+    const candidates = projectPayrollMonthlyRoster({ subjectId, month, includeUnassigned: scope.canConfigure, policies, releases, employments, people });
+    const rows = candidates.filter(row => row.relevantToSubject || row.suggestedByArchive || row.status === 'included' || row.status === 'excluded');
+    const pendingRows = scope.canConfigure ? candidates.filter(row => !row.relevantToSubject && !row.handledElsewhere
+      && (row.status === 'unassigned' || row.status === 'conflict')
+      && (!row.archiveSubjectId || !scope.configurableIds.includes(row.archiveSubjectId))) : [];
     const ownPolicies = policies.filter(row => row.subjectId === subjectId);
     const {start, end} = payrollMonth(month);
     const monthRuleIds = ownPolicies.filter(row => row.effectiveFrom <= end && (!row.effectiveTo || row.effectiveTo >= start))
@@ -390,7 +405,8 @@ export class PayrollMonthlyService {
     const ownEmployments = employments.filter(row => ownPeople.has(row.userId))
       .map(({ id, userId, contractSubjectId, effectiveFrom, effectiveTo, entryDate, leaveDate, employeeStatus }) =>
         ({ id, userId, contractSubjectId, effectiveFrom, effectiveTo, entryDate, leaveDate, employeeStatus }));
-    return { rows, policies: ownPolicies, releases, employments, monthRuleIds,
+    return { rows, pendingRows, suggestedCount: rows.filter(row => row.suggestedByArchive).length,
+      policies: ownPolicies, releases, employments, monthRuleIds,
       sourceHash: payrollHash({ subjectId, month, monthRuleIds, rows: ownRows, employments: ownEmployments }) };
   }
   private summary(rows: MonthlyRosterRow[]): Summary {
