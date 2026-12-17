@@ -1,8 +1,9 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { SysRole } from '@prisma/client';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 
-const operator = { id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
 const user = () => ({
   id: 'employee-1', employeeNo: '001', name: '员工甲', phone: null, deptId: 'dept-1',
   positionId: null, position: null, entryDate: new Date('2024-01-01'), plannedRegularDate: null,
@@ -35,7 +36,7 @@ describe('employee company text', () => {
         signingCompany: null, signedAt: null, effectiveFrom: null }]), update: jest.fn() },
       auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeDataReviewsService({ $transaction: async (run: any) => run(tx) } as any);
+    const service = new EmployeeDataReviewsService({ $transaction: async (run: any) => run(withModuleActors(tx, [operator])) } as any);
     return { tx, approve: () => service.approveBatch({ requestIds: ['review-1'], requestVersions: { 'review-1': request.requestVersion }, scopes: ['profile'] }, operator) };
   }
 
@@ -83,7 +84,7 @@ describe('employee company text', () => {
     const current = { ...user(), updatedAt: new Date('2026-01-01') };
     const originalUpdatedAt = current.updatedAt;
     const prisma = {
-      $transaction: jest.fn(async callback => callback(prisma)),
+      $transaction: jest.fn(async callback => callback(withModuleActors(prisma, [operator]))),
       user: { findUnique: jest.fn().mockResolvedValue(current),
         update: jest.fn(async ({ data }) => Object.assign(current, data)) },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(null), create },
@@ -106,7 +107,7 @@ describe('employee company text', () => {
   it.each([42, '甲'.repeat(151)])('rejects invalid company text before saving a draft', async (companyText) => {
     const create = jest.fn();
     const prisma = {
-      $transaction: jest.fn(async callback => callback(prisma)),
+      $transaction: jest.fn(async callback => callback(withModuleActors(prisma, [operator]))),
       user: { findUnique: jest.fn().mockResolvedValue(user()) },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(null), create },
     };
@@ -145,7 +146,7 @@ describe('employee company text', () => {
         create: jest.fn(), update: jest.fn() },
       employeeContract: { findMany: jest.fn().mockResolvedValue([]) }, auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeDataReviewsService({ $transaction: async (run: any) => run(tx) } as any);
+    const service = new EmployeeDataReviewsService({ $transaction: async (run: any) => run(withModuleActors(tx, [operator])) } as any);
     const result = await service.approveBatch({ requestIds: ['review-1'], requestVersions: { 'review-1': request.requestVersion }, scopes: ['profile'] }, operator);
     if (stale) {
       expect(result.failed).toEqual([{ requestId: 'review-1', reason: '正式基础档案已发生变化，请重新提交审核' }]);

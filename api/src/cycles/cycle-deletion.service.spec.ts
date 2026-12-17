@@ -3,7 +3,7 @@ import { CycleDeletionService } from './cycle-deletion.service';
 
 describe('CycleDeletionService', () => {
   const at = new Date('2038-01-01');
-  const viewer: any = { id: 'operator', sysRole: 'hr_user', hrCapabilities: ['cycle_delete'], isAssessorOnly: false };
+  const viewer: any = { id: 'operator', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['cycle_delete'], isAssessorOnly: false };
   let db: any, service: CycleDeletionService, cycle: any, tasks: any[], changes: any[], actor: any;
   const row = (id: string, fields = {}) => ({ id, cycleId: 'cycle', status: 'self_eval', lifecycleStatus: 'terminated',
     lifecycleVersion: 1, updatedAt: at, terminatedAt: at, employee: { name: `Fictional ${id}`, employeeNo: null }, gradeResult: null, ...fields });
@@ -13,7 +13,7 @@ describe('CycleDeletionService', () => {
     tasks = [row('stopped'), row('finished', { status: 'closed', lifecycleStatus: 'active', terminatedAt: null }),
       row('removed', { lifecycleStatus: 'deleted' })];
     changes = [{ id: 'change', taskId: 'stopped', status: 'draft', lifecycleStatus: 'terminated', lifecycleVersion: 1, revision: 1, updatedAt: at }];
-    actor = { ...viewer, status: 'active', deletedAt: null, archivedAt: null };
+    actor = { ...viewer, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null };
     db = {
       assessmentCycle: { findUnique: jest.fn(async () => cycle), updateMany: jest.fn(async ({ data }) => { Object.assign(cycle, data); return { count: 1 }; }) },
       assessmentTask: { findMany: jest.fn(async () => tasks), updateMany: jest.fn(async () => ({ count: 1 })) },

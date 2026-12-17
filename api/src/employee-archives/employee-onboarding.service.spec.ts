@@ -1,7 +1,20 @@
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { ConflictException, ValidationPipe } from '@nestjs/common';
+import type { AuthUser } from '@/common/types/auth.types';
 import { ReviseEmployeeReentryDto } from './dto/employee-onboarding.dto';
+
+const operator = { id: 'hr1', name: 'Synthetic lifecycle operator', sysRole: SysRole.employee,
+  hrCapabilities: ['employee_lifecycle_manage', 'employee_archive_review'], authVersion: 0, loginMode: 'formal',
+  status: 'active', accountType: 'employee', accountAccessState: 'enabled', isAssessorOnly: false, canViewAll: false, deptId: null } as AuthUser;
+function operatorTx(tx: any) {
+  tx.$queryRaw ??= jest.fn(async () => []);
+  tx.user ??= {};
+  const original = tx.user.findUnique;
+  tx.user.findUnique = jest.fn(async (query: any) => query.where.id === operator.id ? { ...operator, archivedAt: null, deletedAt: null }
+    : original ? original(query) : null);
+  return tx;
+}
 
 describe('EmployeeOnboardingService', () => {
   it('rejects adding a source to an existing source-free reentry before changing the request', async () => {
@@ -15,10 +28,11 @@ describe('EmployeeOnboardingService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeOnboardingService({ $transaction: async (run: any) => run(tx) } as any, {} as any, {} as any, {} as any);
-    await expect(service.reviseReentry('r1', { performanceOnly: true, talentCandidateId: 'candidate' } as any, 'hr1'))
+    const service = new EmployeeOnboardingService({ $transaction: async (run: any) => run(operatorTx(tx)) } as any, {} as any, {} as any, {} as any);
+    await expect(service.reviseReentry('r1', { performanceOnly: true, talentCandidateId: 'candidate' } as any, operator))
       .rejects.toThrow('申请来源人才不能更换');
-    expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(tx.$queryRaw.mock.calls[0][0].join('')).toContain('FROM users');
     expect(tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
     expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
@@ -44,7 +58,7 @@ describe('EmployeeOnboardingService', () => {
         talentApplicationEvent: { create: jest.fn() }, auditLog: { create: jest.fn() },
       };
       const numbers = { releaseReservation: jest.fn() };
-      const service = new EmployeeOnboardingService({ $transaction: async (run: any) => run(tx) } as any, numbers as any, {} as any, {} as any);
+      const service = new EmployeeOnboardingService({ $transaction: async (run: any) => run(operatorTx(tx)) } as any, numbers as any, {} as any, {} as any);
       return { service, tx, numbers, application };
     }
 
@@ -53,7 +67,7 @@ describe('EmployeeOnboardingService', () => {
       { archivedAt: null, recordStatus: 'archived' },
     ])('rejects archived state %j without releasing numbers or rewinding the reused application', async archive => {
       const { service, tx, numbers, application } = cancellationSetup(archive);
-      await expect(service.cancelReentry('old-request', { reason: 'Synthetic cancellation' }, 'hr1'))
+      await expect(service.cancelReentry('old-request', { reason: 'Synthetic cancellation' }, operator))
         .rejects.toBeInstanceOf(ConflictException);
       expect(numbers.releaseReservation).not.toHaveBeenCalled();
       expect(tx.talentApplication.findUnique).not.toHaveBeenCalled();
@@ -66,14 +80,14 @@ describe('EmployeeOnboardingService', () => {
 
     it.each(['  ', '其他', '其他：  '])('rejects incomplete intake cancellation reason %j before changing the request', async reason => {
       const { service, numbers, tx } = cancellationSetup({ archivedAt: null, recordStatus: 'draft' });
-      await expect(service.cancelReentry('old-request', { reason }, 'hr1')).rejects.toThrow('取消原因');
+      await expect(service.cancelReentry('old-request', { reason }, operator)).rejects.toThrow('取消原因');
       expect(numbers.releaseReservation).not.toHaveBeenCalled();
       expect(tx.auditLog.create).not.toHaveBeenCalled();
     });
 
     it('still cancels a live intake and records its application transition', async () => {
       const { service, tx, numbers, application } = cancellationSetup({ archivedAt: null, recordStatus: 'draft' });
-      await service.cancelReentry('old-request', { reason: 'Synthetic cancellation' }, 'hr1');
+      await service.cancelReentry('old-request', { reason: 'Synthetic cancellation' }, operator);
       expect(numbers.releaseReservation).toHaveBeenCalledTimes(1);
       expect(application.stage).toBe('accepted');
       expect(tx.talentApplicationEvent.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -96,8 +110,8 @@ describe('EmployeeOnboardingService', () => {
     const tx: any = { employeeDataChangeRequest: { findUnique: async () => request, update: async ({ data }: any) => Object.assign(request, data) },
       user: { findUnique: async () => ({ id: 'new-manager' }), update: jest.fn(), updateMany: jest.fn() },
       employmentRecord: { deleteMany: jest.fn() }, auditLog: { create: async () => ({}) } };
-    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(tx) } as any, {} as any, {} as any, {} as any);
-    const result = await service.reviseReentry('r1', { performanceOnly: true, performanceManagerId: 'new-manager' } as any, 'hr1');
+    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(operatorTx(tx)) } as any, {} as any, {} as any, {} as any);
+    const result = await service.reviseReentry('r1', { performanceOnly: true, performanceManagerId: 'new-manager' } as any, operator);
     expect(request.proposedValue).toEqual({ ...originalProfile, performance: { managerId: 'new-manager' } });
     expect(request).toMatchObject({ id: 'r1', employeeNo: '358', profileReviewStatus: 'approved', profileReviewedById: 'hr-original', performanceReviewStatus: 'pending', onboardingStatus });
     expect(tx.user.update).not.toHaveBeenCalled();
@@ -135,7 +149,7 @@ describe('EmployeeOnboardingService', () => {
       department: { findUnique: jest.fn().mockResolvedValue({ id: 'd1', isActive: true }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as any;
-    const prisma = { $transaction: jest.fn((callback) => callback(tx)) } as any;
+    const prisma = { $transaction: jest.fn((callback) => callback(operatorTx(tx))) } as any;
     const numberService = { reserveNext: jest.fn().mockResolvedValue('358') } as any;
     const identity = {} as any;
     const effective = {} as any;
@@ -145,7 +159,7 @@ describe('EmployeeOnboardingService', () => {
       company: CompanyCode.fuede, deptId: 'd1', effectiveDate: new Date('2099-10-01'),
       employeeStatus: UserStatus.active, employmentType: EmploymentType.full_time,
       rosterManagerId: 'roster-manager', performanceManagerId: 'performance-manager',
-    }, 'hr1');
+    }, operator);
 
     expect(result.userId).toBe(user.id);
     expect(result.employeeNo).toBe('358');
@@ -190,14 +204,14 @@ describe('EmployeeOnboardingService', () => {
       department: { findUnique: jest.fn().mockResolvedValue({ id: 'd1', isActive: true }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     } as any;
-    const prisma = { $transaction: jest.fn((callback) => callback(tx)) } as any;
+    const prisma = { $transaction: jest.fn((callback) => callback(operatorTx(tx))) } as any;
     const numberService = { reserveNext: jest.fn().mockResolvedValue('358') } as any;
     const service = new EmployeeOnboardingService(prisma, numberService, {} as any, {} as any);
 
     await expect(service.createReentry(user.id, {
       company: CompanyCode.fuede, deptId: 'd1', effectiveDate: new Date('2026-09-17'),
       employeeStatus: UserStatus.probation, employmentType: EmploymentType.full_time,
-    }, 'hr1')).resolves.toEqual(expect.objectContaining({ employeeNo: '358' }));
+    }, operator)).resolves.toEqual(expect.objectContaining({ employeeNo: '358' }));
 
     expect(tx.employmentRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({
       orderBy: { effectiveFrom: 'desc' },
@@ -218,7 +232,8 @@ describe('EmployeeOnboardingService', () => {
       auditLog: { create: jest.fn() },
     } as any;
     const service = new EmployeeOnboardingService({} as any, {} as any, {} as any, {} as any);
-    await service.applyApprovedReentry(tx, 'r1', 'hr1', new Date('2026-09-18'));
+    operatorTx(tx);
+    await service.applyApprovedReentry(tx, 'r1', operator, new Date('2026-09-18'));
     expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ sysRole: SysRole.employee, hrCapabilities: { set: [] }, status: UserStatus.pending_entry }),
     }));

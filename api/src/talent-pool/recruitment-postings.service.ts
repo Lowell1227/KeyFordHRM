@@ -3,7 +3,7 @@ import { Prisma, RecruitmentPosting } from '@prisma/client';
 import { createHash } from 'node:crypto';
 import { PrismaService } from '@/prisma/prisma.service';
 import type { AuthUser } from '@/common/types/auth.types';
-import { assertRecruitmentEditor } from './talent-recruitment-policy';
+import { assertRecruitmentEditor, canEditRecruitment, recruitmentActorSelect } from './talent-recruitment-policy';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
 import { CreateRecruitmentPostingDto, RecruitmentPostingQueryDto, UpdateRecruitmentPostingDto } from './recruitment-postings.dto';
 import type { RecruitmentPostingView } from './recruitment-intakes.types';
@@ -21,7 +21,8 @@ export function sourceFingerprint(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
 }
 export async function sourceOwner(tx: Prisma.TransactionClient, ownerId: string) {
-  try { await assertRecruitmentEditor(tx, { id: ownerId } as AuthUser); }
+  try { const owner = await tx.user.findUnique({ where: { id: ownerId }, select: recruitmentActorSelect });
+    if (!owner || !canEditRecruitment(owner)) throw new Error('not eligible'); }
   catch { throw new BadRequestException('请选择当前具备招聘经办权限的负责人'); }
 }
 

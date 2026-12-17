@@ -1,3 +1,4 @@
+import { assertRecruitmentWriter } from './talent-recruitment-policy';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma, type TalentShare } from '@prisma/client';
 import { randomBytes } from 'crypto';
@@ -77,7 +78,7 @@ export class TalentSharesService {
     return {
       ...currentWorkerWhere,
       OR: [
-        { sysRole: { in: ['hr', 'hr_user', 'system_admin'] } },
+        { isAssessorOnly: false, hrCapabilities: { hasSome: ['recruitment_view', 'recruitment_edit', 'recruitment_manage', 'recruitment_export'] } },
         { id: { in: [...rosterManagerIds].sort() } },
         { ledDepartments: { some: { isActive: true } } },
       ],
@@ -126,6 +127,7 @@ export class TalentSharesService {
     try {
       return await this.prisma.$transaction(async tx => {
         await tx.$queryRaw`SELECT id FROM talent_candidates WHERE id = ${candidateId}::uuid FOR UPDATE`;
+        await assertRecruitmentWriter(tx, operator);
         if (input.requestId) {
           const prior = await tx.talentShare.findUnique({ where: { requestId: input.requestId } });
           if (prior) return this.replay(prior, candidateId, input, operator);
@@ -164,6 +166,7 @@ export class TalentSharesService {
     } catch (error) {
       // The UUID is globally unique; a different candidate lock cannot serialize its reuse.
       if (input.requestId && error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        await assertRecruitmentWriter(this.prisma, operator);
         const prior = await this.prisma.talentShare.findUnique({ where: { requestId: input.requestId } });
         if (prior) return this.replay(prior, candidateId, input, operator);
       }
@@ -192,18 +195,15 @@ export class TalentSharesService {
     const share = await this.prisma.talentShare.findUnique({ where: { id: shareId } });
     if (!share) throw new NotFoundException('分享不存在');
     if (share.revokedAt) return { id: share.id, revoked: true };
-    await this.prisma.$transaction([
-      this.prisma.talentShare.update({ where: { id: shareId }, data: { revokedAt: new Date() } }),
-      this.prisma.auditLog.create({
-        data: {
-          userId: operator.id,
-          action: 'revoke_talent_share',
-          entityType: 'talent_share',
-          entityId: shareId,
-          oldValue: { candidateId: share.candidateId } as Prisma.InputJsonValue,
-        },
-      }),
-    ]);
+    await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM talent_shares WHERE id=${shareId}::uuid FOR UPDATE`;
+      await assertRecruitmentWriter(tx, operator);
+      await tx.talentShare.update({ where: { id: shareId }, data: { revokedAt: new Date() } });
+      await tx.auditLog.create({
+        data: { userId: operator.id, action: 'revoke_talent_share', entityType: 'talent_share', entityId: shareId,
+          oldValue: { candidateId: share.candidateId } as Prisma.InputJsonValue },
+      });
+    });
     return { id: share.id, revoked: true };
   }
 

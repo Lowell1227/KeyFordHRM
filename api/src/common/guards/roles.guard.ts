@@ -39,9 +39,10 @@ export class RolesGuard implements CanActivate {
     if ((!required || required.length === 0) && (!requiredCapabilities || requiredCapabilities.length === 0)) return true;
 
     const user = context.switchToHttp().getRequest().user as AuthUser;
-    if (user && (
-      required?.includes(user.sysRole)
-      || requiredCapabilities?.some((capability) => hasHrCapability(user, capability))
+    if (user && !user.isAssessorOnly && (
+      requiredCapabilities?.length
+        ? requiredCapabilities.some((capability) => hasHrCapability(user, capability))
+        : required?.includes(user.sysRole)
     )) return true;
 
     throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '无权限执行此操作' });

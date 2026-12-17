@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, StreamableFile } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -65,24 +66,13 @@ export class TalentsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async assertRead(operator: AuthUser) {
-    if (!operator?.id) throw new ForbiddenException('无权限查看招聘资料');
-    const actor = await this.prisma.user.findUnique({ where: { id: operator.id }, select: {
-      id: true, sysRole: true, hrCapabilities: true, status: true,
-      archivedAt: true, deletedAt: true, isAssessorOnly: true,
-    } });
-    if (!actor || !isCurrentRecruitmentActor(actor) || !canReadRecruitment(actor)) throw new ForbiddenException('无权限查看招聘资料');
+    const actor = await assertCurrentModuleSession(this.prisma, operator);
+    if (!canReadRecruitment(actor)) throw new ForbiddenException('无权限查看招聘资料');
     return actor;
   }
 
   private async assertWriter(tx: Prisma.TransactionClient, operator: AuthUser, permission: 'edit' | 'manage' = 'manage') {
-    if (!operator?.id) throw new ForbiddenException('无权限维护人才资料');
-    // Hold the current actor while writing; permission revocation then has a defined order.
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${operator.id}::uuid FOR SHARE`;
-    const actor = await tx.user.findUnique({ where: { id: operator.id }, select: {
-      id: true, sysRole: true, hrCapabilities: true, status: true,
-      archivedAt: true, deletedAt: true, isAssessorOnly: true,
-    } });
-    if (!actor || !(permission === 'edit' ? canEditRecruitment(actor) : canWriteRecruitment(actor))) throw new ForbiddenException('当前无权限维护人才资料，请保留输入并联系管理员');
+    await assertCurrentModuleCapability(tx, operator, permission === 'edit' ? 'recruitment_edit' : 'recruitment_manage');
   }
 
   async list(query: TalentQueryDto, operator?: AuthUser): Promise<Paginated<TalentListItem>> {
@@ -118,11 +108,12 @@ export class TalentsService {
   /** One row per matching application; candidates without applications retain one row without application filters. */
   async exportApplications(query: TalentQueryDto, operator: AuthUser): Promise<StreamableFile> {
     const actor = await this.assertRead(operator);
-    if (!hasHrCapability(actor, 'employee_archive_edit') && !hasHrCapability(actor, 'employee_archive_review')) {
+    if (!hasHrCapability(actor, 'recruitment_export')) {
       throw new ForbiddenException('无权限导出人才应聘记录');
     }
     const { where, applicationWhere, responsibilityScope } = this.buildFilters(query, operator);
     const items = await this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, operator, 'recruitment_export');
       const applicationCount = await tx.talentApplication.count({ where: { candidate: where, ...applicationWhere } });
       const withoutApplications = applicationWhere ? 0 : await tx.talentCandidate.count({ where: { AND: [where, { applications: { none: {} } }] } });
       if (applicationCount + withoutApplications > TALENT_EXPORT_MAX_ROWS) throw new BadRequestException(`导出超过${TALENT_EXPORT_MAX_ROWS}行，请缩小筛选范围`);

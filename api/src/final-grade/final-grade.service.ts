@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { buildResultEvidence, RESULT_PERIOD_SELECT, ResultEvidence } from '@/tasks/result-evidence';
 import {
   BadRequestException,
@@ -324,7 +325,7 @@ export class FinalGradeService {
     viewer: AuthUser,
     allowAdminRead = false,
   ): void {
-    if (task.employeeId === viewer.id || (task.managerId !== viewer.id && !(allowAdminRead && viewer.sysRole === 'system_admin'))) {
+    if (task.employeeId === viewer.id || (task.managerId !== viewer.id && !(allowAdminRead && hasHrCapability(viewer, 'performance_lifecycle_view')))) {
       throw new ForbiddenException({
         code: ERROR_CODE.FORBIDDEN,
         message: '仅直属上级可操作',

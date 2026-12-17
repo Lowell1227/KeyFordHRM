@@ -1,7 +1,8 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { EmployeeArchiveIssuesService } from './employee-archive-issues.service';
-const editor: any = { id: 'hr-1', sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_edit'] };
+const editor: any = { id: 'hr-1', sysRole: SysRole.employee, authVersion: 0, loginMode: 'formal', hrCapabilities: ['employee_archive_edit'] };
 function fixture() {
   const u: any = { id: 'employee-1', accountType: 'employee', archivedAt: null, deletedAt: null, status: 'active',
     entryDate: null, deptId: 'dept', employeeContracts: [{ id: 'c', isActive: true, effectiveFrom: new Date('2020-01-01'), expiresAt: new Date('2035-01-01') }] };
@@ -12,6 +13,7 @@ function fixture() {
       create: jest.fn(async ({ data }) => exemption = { ...data, id: 'exemption-1', version: 1 }),
       updateMany: jest.fn(async ({ where, data }) => { if (!exemption || where.version !== exemption.version) return { count: 0 };exemption = { ...exemption, ...data, version: exemption.version + 1 };return { count: 1 }; }) },
     auditLog: { create: jest.fn().mockResolvedValue({}) } };
+  withModuleActors(tx, [editor]);
   const prisma: any = { ...tx, $transaction: jest.fn(async callback => callback(tx)) };
   return { service: new EmployeeArchiveIssuesService(prisma), tx, u, state: () => exemption };
 }
@@ -40,7 +42,7 @@ describe('reversible current issue exemptions', () => {
   });
   it('denies changes to review-only HR and employees', async () => {
     const { service, tx, u } = fixture();
-    for (const operator of [{ ...editor, hrCapabilities: ['employee_archive_review'] }, { ...editor, sysRole: SysRole.employee }]) {
+    for (const operator of [{ ...editor, hrCapabilities: ['employee_archive_review'] }, { ...editor, hrCapabilities: [] }]) {
       await expect(service.setExemption(u.id, 'current:entry-missing', 'a'.repeat(64), true, 0, undefined, operator)).rejects.toBeInstanceOf(ForbiddenException);
     }expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
@@ -71,4 +73,19 @@ describe('reversible current issue exemptions', () => {
     expect(tx.auditLog.create.mock.calls[1][0].data.newValue).toMatchObject({ fingerprint: issue.fingerprint, currentValue: issue.current.value });
     expect((await service.listForEmployee(u.id, editor)).items.find(i => i.id === issue.id)?.fingerprint).not.toBe(issue.fingerprint);
   });
+  it.each([{ hrCapabilities: [] }, { authVersion: 1 }])('rechecks current edit grant and session after business locks %j', async change => {
+    const f = fixture();
+    const issue = (await f.service.listForEmployee(f.u.id, editor)).items[0];
+    f.tx.$queryRaw.mockImplementation(async () => {
+      f.tx.user.findUnique.mockImplementation(async ({ where }: any) => where.id === editor.id
+        ? { ...editor, ...change, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null }
+        : f.u);
+      return [{ id: 'locked' }];
+    });
+    await expect(f.service.setExemption(f.u.id, issue.id, issue.fingerprint, true, 0, undefined, editor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(f.tx.auditLog.create).not.toHaveBeenCalled();
+    expect(f.tx.employeeArchiveIssueExemption.create).not.toHaveBeenCalled();
+    expect(f.tx.employeeArchiveIssueExemption.updateMany).not.toHaveBeenCalled();
+  });
+
 });

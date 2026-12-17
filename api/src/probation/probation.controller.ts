@@ -1,3 +1,4 @@
+import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
 import {
   Body,
   Controller,
@@ -26,12 +27,14 @@ export class ProbationController {
 
   @Post()
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('confirmation_manage')
   create(@Body() dto: CreateProbationReviewDto, @CurrentUser() viewer: AuthUser) {
     return this.retired();
   }
 
   @Get()
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('confirmation_manage')
   findAll(@Query() dto: ProbationReviewQueryDto, @CurrentUser() viewer: AuthUser) {
     return this.probationService.findAll(dto, viewer);
   }
@@ -53,6 +56,7 @@ export class ProbationController {
 
   @Put(':id')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('confirmation_manage')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateProbationReviewDto,
@@ -81,6 +85,7 @@ export class ProbationController {
 
   @Post(':id/close')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('confirmation_manage')
   close(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() viewer: AuthUser) {
     return this.retired();
   }

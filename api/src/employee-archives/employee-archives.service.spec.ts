@@ -2,6 +2,22 @@ import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client
 import { ConflictException } from '@nestjs/common';
 import { EmployeeArchivesService } from './employee-archives.service';
 
+// Each archive-edit fixture has one explicit operator; target employee rows remain unchanged.
+function withArchiveOperator(db: any) {
+  const operator = { id: '20000000-0000-4000-8000-000000000001', name: 'Synthetic operator', sysRole: SysRole.employee,
+    hrCapabilities: ['employee_archive_edit', 'employee_contract_manage', 'employee_lifecycle_manage', 'employee_archive_review'],
+    authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled', isAssessorOnly: false, archivedAt: null, deletedAt: null };
+  db.$transaction ??= jest.fn(async (run: any) => typeof run === 'function' ? run(db) : Promise.all(run));
+  db.user ??= {};
+  db.user.findUnique ??= jest.fn(async () => null);
+  if (db.user.findUnique && !(db.user.findUnique as any).__operatorFixture) {
+    const original = db.user.findUnique.getMockImplementation();
+    db.user.findUnique.mockImplementation(async (query: any) => query.where.id === operator.id ? operator : original?.(query));
+    (db.user.findUnique as any).__operatorFixture = true;
+  }
+  return db;
+}
+
 describe('EmployeeArchivesService', () => {
   it('keeps the original cancelled onboarding reachable while an archive draft blocks reopening', async () => {
     const original = { id: 'original-onboarding' };
@@ -57,7 +73,7 @@ describe('EmployeeArchivesService', () => {
     ];
     const db = { employeeDataChangeRequest: { findMany: jest.fn(async () => [{ id: 'request', baseValue: {}, proposedValue: {} }]) },
       auditLog: { findMany: jest.fn(async () => events) } };
-    const result = await new EmployeeArchivesService(db as any).history('employee');
+    const result = await new EmployeeArchivesService(withArchiveOperator(db) as any).history('employee');
     expect(db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { OR: expect.arrayContaining([
       { entityType: 'user', entityId: 'employee', action: { in: ['archive_resigned_employee', 'restore_employee_archive', 'employee_profile_direct_update', 'resolve_employee_archive_current_issue'] } },
     ]) } }));
@@ -82,7 +98,7 @@ describe('EmployeeArchivesService', () => {
       employmentRecord: { findMany: jest.fn(async () => []) },
       employeeDataChangeRequest: { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }) => ({ id: 'request', ...data })) },
       position: { findUnique: jest.fn(async () => ({ id, name: 'Catalog name', jobFamily: family, isActive: true })) } };
-    const result = await new EmployeeArchivesService(db as any).createEmploymentRecord(user.id, {
+    const result = await new EmployeeArchivesService(withArchiveOperator(db) as any).createEmploymentRecord(user.id, {
       effectiveFrom: new Date('2026-11-14'), company: CompanyCode.fuede, positionId: id, position: 'Override', jobFamily: 'Override',
       changeType: 'transfer', employmentType: EmploymentType.full_time, employeeStatus: UserStatus.active,
     }, hrOperator);
@@ -117,10 +133,12 @@ describe('EmployeeArchivesService', () => {
   const hrOperator = {
     id: '20000000-0000-4000-8000-000000000001',
     name: 'HR',
-    sysRole: SysRole.hr,
+    sysRole: SysRole.employee,
     deptId: null,
     isAssessorOnly: false,
     canViewAll: true,
+    hrCapabilities: ['employee_archive_edit', 'employee_contract_manage', 'employee_lifecycle_manage', 'employee_archive_review'],
+    authVersion: 0, loginMode: 'formal' as const, status: 'active', accountType: 'employee', accountAccessState: 'enabled',
   };
 
   it('员工档案的当前所属公司来自有效任职记录而不是部门元数据', async () => {
@@ -154,7 +172,7 @@ describe('EmployeeArchivesService', () => {
       user: { findUnique: jest.fn().mockResolvedValue(archive) },
       employeeDataChangeRequest: { findFirst: findLatestResignationReview },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     const result = await service.findOne('user-1');
 
@@ -210,10 +228,9 @@ describe('EmployeeArchivesService', () => {
       employmentRecord: { findMany: jest.fn().mockResolvedValue([]), create: employmentCreate },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(null), create: reviewCreate },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
     const operator = {
-      id: '20000000-0000-4000-8000-000000000001', name: 'HR', sysRole: SysRole.hr,
-      deptId: null, isAssessorOnly: false, canViewAll: true,
+      ...hrOperator,
     };
 
     const result = await service.createEmploymentRecord(user.id, {
@@ -262,7 +279,7 @@ describe('EmployeeArchivesService', () => {
         create: reviewCreate,
       },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.createEmploymentRecord(user.id, {
       effectiveFrom: new Date('2026-01-01T00:00:00.000Z'), effectiveTo: null, company: CompanyCode.fuede,
@@ -310,15 +327,8 @@ describe('EmployeeArchivesService', () => {
       },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(null), create: reviewCreate },
     };
-    const service = new EmployeeArchivesService(prisma as any);
-    const operator = {
-      id: '20000000-0000-4000-8000-000000000001',
-      name: 'HR',
-      sysRole: SysRole.hr,
-      deptId: null,
-      isAssessorOnly: false,
-      canViewAll: true,
-    };
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
+    const operator = hrOperator;
 
     await expect(service.createEmploymentRecord(user.id, {
       effectiveFrom: new Date('2026-01-01T00:00:00.000Z'),
@@ -357,7 +367,7 @@ describe('EmployeeArchivesService', () => {
       status: 'enabled',
       endedAt: null,
     };
-    const actor = { id: '20000000-0000-4000-8000-000000000001', accountType: 'employee', status: 'active', accountAccessState: 'enabled', authVersion: 0, sysRole: SysRole.hr, hrCapabilities: ['employee_account_manage'] };
+    const actor = { id: '20000000-0000-4000-8000-000000000001', accountType: 'employee', status: 'active', accountAccessState: 'enabled', authVersion: 0, sysRole: SysRole.employee, hrCapabilities: ['employee_account_manage'] };
     const tx = {
       $queryRaw: jest.fn(),
       externalIdentityBinding: {
@@ -380,7 +390,7 @@ describe('EmployeeArchivesService', () => {
     const operator = {
       id: '20000000-0000-4000-8000-000000000001',
       name: 'HR',
-      sysRole: SysRole.hr, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: ['employee_account_manage'],
+      sysRole: SysRole.employee, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: ['employee_account_manage'],
       deptId: null,
       isAssessorOnly: false,
       canViewAll: true,
@@ -409,7 +419,7 @@ describe('EmployeeArchivesService', () => {
       user: { findUnique: jest.fn().mockResolvedValue(archiveEditorUser()) },
       employeeDataChangeRequest: { findFirst: jest.fn(), create: jest.fn() },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
     const images = Array.from({ length: 6 }, (_, index) => ({
       name: `合同-${index + 1}.jpg`,
       url: `/storage/download?key=image-${index + 1}`,
@@ -434,7 +444,7 @@ describe('EmployeeArchivesService', () => {
       user: { findUnique: jest.fn().mockResolvedValue(archiveEditorUser()) },
       employeeDataChangeRequest: { findFirst: jest.fn(), create: jest.fn() },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.submitDraft(archiveEditorUser().id, {
       baseVersion: (service as any).archiveVersion(archiveEditorUser()),
@@ -513,7 +523,7 @@ describe('EmployeeArchivesService', () => {
         update,
       },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.submitDraft(user.id, {
       baseVersion: (service as any).archiveVersion(user),
@@ -581,7 +591,7 @@ describe('EmployeeArchivesService', () => {
         create,
       },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await service.saveArchiveDraft(archiveEditorUser().id, {
       baseVersion: (service as any).archiveVersion(archiveEditorUser()),
@@ -611,7 +621,7 @@ describe('EmployeeArchivesService', () => {
       },
       employeeContract: { update: contractUpdate },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
     const images = [{
       name: '合同.jpg',
       url: '/storage/download?key=employee-contracts%2Fimages%2F2026%2F08%2F28%2Fimage.jpg',
@@ -649,7 +659,7 @@ describe('EmployeeArchivesService', () => {
       user: { findUnique: jest.fn().mockResolvedValue(archiveEditorUser()) },
       employeeDataChangeRequest: { findFirst: jest.fn(), create: reviewCreate },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.submitDraft(archiveEditorUser().id, {
       baseVersion: (service as any).archiveVersion(archiveEditorUser()),
@@ -706,10 +716,10 @@ describe('EmployeeArchivesService', () => {
     };
     const prisma = {
       ...tx,
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     };
     const reviews = { applyArchiveChange: jest.fn(async () => ({})) };
-    const service = new EmployeeArchivesService(prisma as any, undefined, undefined, undefined, undefined, reviews as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any, undefined, undefined, undefined, undefined, reviews as any);
 
     const result = await service.submitDepartmentAssignments(
       users.map((user) => user.id),
@@ -740,9 +750,9 @@ describe('EmployeeArchivesService', () => {
     };
     const prisma = {
       ...tx,
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.submitDepartmentAssignments(
       ['employee-1', 'employee-missing'],
@@ -773,9 +783,9 @@ describe('EmployeeArchivesService', () => {
     };
     const prisma = {
       ...tx,
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.submitDepartmentAssignments(
       ['employee-1', 'employee-2'],
@@ -811,7 +821,7 @@ describe('EmployeeArchivesService', () => {
         create: reviewCreate,
       },
     };
-    const transaction = jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx));
+    const transaction = jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx)));
     const applyArchiveChange = jest.fn().mockResolvedValue({ id: 'review-1', appliedAt: new Date() });
     const service = new EmployeeArchivesService(
       { ...tx, $transaction: transaction } as any,
@@ -870,10 +880,10 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const prisma = {
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     };
     const numberService = { reserveNext: jest.fn().mockResolvedValue('901') };
-    const service = new EmployeeArchivesService(prisma as any, undefined, numberService as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any, undefined, numberService as any);
 
     const ordinaryHire = {
       positionId: '40000000-0000-4000-8000-000000000001',
@@ -934,7 +944,7 @@ describe('EmployeeArchivesService', () => {
     const numberService = { reserveNext: jest.fn().mockResolvedValue('903') };
     const config = { get: jest.fn().mockReturnValue('test-employee-archive-secret') };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, config as any, numberService as any);
 
     await service.createEmployee({
@@ -1003,7 +1013,7 @@ describe('EmployeeArchivesService', () => {
     };
     const numberService = { reserveNext: jest.fn().mockResolvedValue('902') };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, undefined, numberService as any);
 
     await expect(service.createEmployee({
@@ -1030,13 +1040,14 @@ describe('EmployeeArchivesService', () => {
       employeeDataChangeRequest: { create },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
       $transaction: jest.fn(async (callback: (client: any) => unknown) => callback({
+        user: { findUnique: jest.fn(async () => ({ ...hrOperator, archivedAt: null, deletedAt: null })) },
         employeeDataChangeRequest: { create },
         auditLog: { create: jest.fn().mockResolvedValue({}) },
       })),
     };
     const numberService = { reserveNext: jest.fn() };
     const config = { get: jest.fn().mockReturnValue('test-employee-archive-secret') };
-    const service = new EmployeeArchivesService(prisma as any, config as any, numberService as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any, config as any, numberService as any);
 
     await service.saveEmployeeCreateDraft({
       name: '草稿员工',
@@ -1126,7 +1137,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await service.saveEmployeeCreateDraft({
@@ -1197,7 +1208,7 @@ describe('EmployeeArchivesService', () => {
     };
     const numberService = { reserveNext: jest.fn().mockResolvedValue('903') };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, undefined, numberService as any);
 
     await service.createEmployee({
@@ -1264,7 +1275,7 @@ describe('EmployeeArchivesService', () => {
       lookupStoredIdentity: jest.fn().mockResolvedValue({ outcome: 'identity_match', candidates: [{ id: 'existing' }] }),
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, undefined, { reserveNext: jest.fn() } as any, identityMatcher as any);
 
     await expect(service.createEmployee({
@@ -1306,7 +1317,7 @@ describe('EmployeeArchivesService', () => {
     };
     const config = { get: jest.fn().mockReturnValue('test-employee-archive-secret') };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, config as any, { reserveNext: jest.fn() } as any, identityMatcher as any);
     jest.spyOn(service as any, 'encryptAndFingerprint').mockReturnValue({
       encrypted: Buffer.from('encrypted-id'), fingerprint: pendingFingerprint,
@@ -1342,7 +1353,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await expect(service.saveEmployeeCreateDraft({
@@ -1363,7 +1374,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any, undefined, { reserveNext: jest.fn().mockResolvedValue('904') } as any);
 
     await service.createEmployee({
@@ -1390,6 +1401,7 @@ describe('EmployeeArchivesService', () => {
     const create = jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'draft-create-1', ...data }));
     const service = new EmployeeArchivesService({
       $transaction: jest.fn(async (callback: (client: any) => unknown) => callback({
+        user: { findUnique: jest.fn(async () => ({ ...hrOperator, archivedAt: null, deletedAt: null })) },
         employeeDataChangeRequest: { create }, auditLog: { create: jest.fn() },
       })),
     } as any, { get: jest.fn().mockReturnValue('test-secret') } as any);
@@ -1425,7 +1437,7 @@ describe('EmployeeArchivesService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await service.saveArchiveDraft(user.id, {
       baseVersion: (service as any).archiveVersion(user),
@@ -1456,7 +1468,7 @@ describe('EmployeeArchivesService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeArchivesService(prisma as any);
+    const service = new EmployeeArchivesService(withArchiveOperator(prisma) as any);
 
     await expect(service.saveArchiveDraft(user.id, {
       employee: { position: '高级专员' },
@@ -1487,7 +1499,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await expect(service.archiveEmployees([archiveEditorUser().id], hrOperator)).resolves.toEqual({ archived: 1 });
@@ -1518,7 +1530,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await expect(service.archiveEmployees([archiveEditorUser().id], hrOperator)).rejects.toMatchObject({
@@ -1541,7 +1553,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await expect(service.archiveEmployees([archiveEditorUser().id], hrOperator)).rejects.toMatchObject({
@@ -1647,7 +1659,7 @@ describe('EmployeeArchivesService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const service = new EmployeeArchivesService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withArchiveOperator(tx))),
     } as any);
 
     await expect(service.archiveDrafts(['draft-1'], hrOperator)).resolves.toEqual({ archived: 1 });

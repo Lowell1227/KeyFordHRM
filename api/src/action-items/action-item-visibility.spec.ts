@@ -24,9 +24,14 @@ describe('buildActionItemVisibilityWhere', () => {
   });
 
   it.each([SysRole.hr, SysRole.system_admin])(
-    'keeps %s unrestricted',
+    'keeps role-only %s within the original employee scope',
     (sysRole) => {
-      expect(buildActionItemVisibilityWhere({ ...viewer, sysRole })).toEqual({});
+      expect(buildActionItemVisibilityWhere({ ...viewer, sysRole })).toEqual(buildActionItemVisibilityWhere(viewer));
     },
   );
+  it.each(['performance_lifecycle_view', 'performance_global_manage'])('gives explicit %s a global read predicate', capability => {
+    expect(buildActionItemVisibilityWhere({ ...viewer, hrCapabilities: [capability] })).toEqual({});
+    expect(buildActionItemVisibilityWhere({ ...viewer, hrCapabilities: [capability], isAssessorOnly: true })).toEqual(buildActionItemVisibilityWhere(viewer));
+  });
+
 });

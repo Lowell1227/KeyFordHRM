@@ -23,7 +23,9 @@ function makeViewer(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
     id: "hr-1",
     name: "HR",
-    sysRole: "hr" as any,
+    sysRole: "employee" as any,
+    hrCapabilities: ["performance_publish", "performance_global_manage"],
+    authVersion: 0, loginMode: "formal",
     deptId: "dept-1",
     isAssessorOnly: false,
     canViewAll: false,
@@ -145,6 +147,7 @@ describe("PublishService", () => {
   beforeEach(async () => {
     tx = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      user: { findUnique: jest.fn(async ({ where }: any) => where.id === "hr-1" ? { ...makeViewer(), status: "active", accountType: "employee", accountAccessState: "enabled", deletedAt: null, archivedAt: null } : null) },
       assessmentCycle: { update: jest.fn() },
       assessmentTask: {
         update: jest.fn(),
@@ -716,6 +719,20 @@ describe("PublishService", () => {
   });
 
   describe("公示发布事务", () => {
+    it.each([
+      { label: "revoked publishing capability", hrCapabilities: [], authVersion: 0 },
+      { label: "rotated session version", hrCapabilities: ["performance_publish", "performance_global_manage"], authVersion: 1 },
+    ])("refuses $label after locking result tasks", async change => {
+      prisma.assessmentCycle.findUnique.mockResolvedValue(makeCycle());
+      prisma.systemConfig.findUnique.mockResolvedValue(null);
+      tx.user.findUnique.mockResolvedValue({ ...makeViewer(), status: "active", accountType: "employee", accountAccessState: "enabled", deletedAt: null, archivedAt: null, ...change });
+      await expect(service.publishCycle("cycle-1", { taskIds: ["task-1"] }, makeViewer())).rejects.toThrow(ForbiddenException);
+      expect(tx.assessmentTask.findMany).not.toHaveBeenCalled();
+      expect(tx.assessmentTask.update).not.toHaveBeenCalled();
+      expect(tx.gradeResult.updateMany).not.toHaveBeenCalled();
+      expect(flowService.transitionTx).not.toHaveBeenCalled();
+    });
+
     it("锁定后审批结果已变化时回滚公示事务", async () => {
       prisma.assessmentCycle.findUnique.mockResolvedValue(makeCycle());
       prisma.systemConfig.findUnique.mockResolvedValue(null);

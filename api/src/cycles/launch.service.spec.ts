@@ -9,7 +9,7 @@ describe('LaunchService preflight', () => {
   const companyFinalApproverId = '88888888-8888-4888-8888-888888888888';
   const operator = {
     id: '11111111-1111-4111-8111-111111111111',
-    sysRole: SysRole.hr,
+    sysRole: SysRole.employee, hrCapabilities: ['cycle_plan_edit', 'performance_global_manage'], authVersion: 0, loginMode: 'formal', isAssessorOnly: false,
     deptId: null,
     canViewAll: true,
   } as AuthUser;
@@ -110,7 +110,8 @@ describe('LaunchService preflight', () => {
   ) {
     tx.user.findMany.mockResolvedValue(scopedUsers);
     tx.user.findUnique.mockImplementation(({ where }: { where: { id: string } }) => (
-      where.id === finalApprover?.id
+      where.id === operator.id ? { ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null }
+        : where.id === finalApprover?.id
         ? finalApprover
         : scopedUsers.find((user) => user.id === where.id) ?? null
     ));
@@ -178,7 +179,7 @@ describe('LaunchService preflight', () => {
         findMany: jest.fn().mockResolvedValue([candidate]),
         findFirst: jest.fn().mockResolvedValue({ id: operator.id, name: '测试 HR' }),
         findUnique: jest.fn().mockImplementation(({ where }: { where: { id: string } }) => (
-          where.id === candidate.id ? candidate : null
+          where.id === operator.id ? { ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null } : where.id === candidate.id ? candidate : null
         )),
       },
       employmentRecord: {
@@ -297,7 +298,8 @@ describe('LaunchService preflight', () => {
     { ...candidate, archivedAt: new Date('2026-12-23T00:00:00.000Z') },
   ])('rejects a no-longer-eligible employee after the participant query: %j', async (employee) => {
     const checked = await service.preflight(cycleId);
-    tx.user.findUnique.mockResolvedValue(employee);
+    tx.user.findUnique.mockImplementation(({ where }: any) => Promise.resolve(where.id === operator.id
+      ? { ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null } : employee));
 
     await expect(service.launch(cycleId, operator, {
       now: new Date('2026-12-23T00:00:00.000Z'),
@@ -1449,6 +1451,10 @@ describe('LaunchService preflight', () => {
     ]);
     const checked = await service.preflight('55555555-5555-4555-8555-555555555555');
     const admin = { ...operator, sysRole: SysRole.system_admin };
+    const originalLookup = tx.user.findUnique.getMockImplementation();
+    tx.user.findUnique.mockImplementation((query: any) => query.where.id === admin.id
+      ? Promise.resolve({ ...admin, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null })
+      : originalLookup(query));
 
     await expect(service.launch('55555555-5555-4555-8555-555555555555', admin, {
       now: new Date('2026-12-01T00:00:00.000Z'),

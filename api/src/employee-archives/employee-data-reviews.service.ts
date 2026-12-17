@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { cancelledFirstHireIdentity } from './cancelled-first-hire-identity';
 import { normalizeEmployeePosition } from './employee-position-reference';
 import { validatePersonnelReferences } from '@/personnel-reference-data/personnel-reference-validation';
@@ -319,6 +320,7 @@ export class EmployeeDataReviewsService {
     };
 
     const approveScope = async (tx: Prisma.TransactionClient, requestId: string, scope: EmployeeReviewScope): Promise<boolean> => {
+        await assertCurrentModuleCapability(tx, operator, 'employee_archive_review');
         const requestVersion = input.requestVersions?.[requestId];
         if (!Number.isSafeInteger(requestVersion) || requestVersion! < 1) throw new ReviewVersionConflictException();
         const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
@@ -372,7 +374,7 @@ export class EmployeeDataReviewsService {
             await tx.employeeDataChangeRequest.update({ where: { id: requestId }, data: {
               profileReviewStatus: 'approved', profileReviewedAt: now, profileReviewedById: operator.id,
             } });
-            await this.onboarding.applyApprovedReentry(tx, request.id, operator.id, new Date());
+            await this.onboarding.applyApprovedReentry(tx, request.id, operator, new Date());
             subjectUserId = request.userId;
           } else {
             subjectUserId = await this.applyProfile(tx, request, operator);
@@ -526,7 +528,8 @@ export class EmployeeDataReviewsService {
 
   /** Apply a submitted archive edit in its caller's transaction, without granting review authority. */
   async applyArchiveChange(tx: Prisma.TransactionClient, requestId: string, operator: AuthUser) {
-    if (!hasHrCapability(operator, 'employee_archive_edit')) throw new ForbiddenException('无权限编辑员工档案');
+    if (!hasHrCapability(operator, 'employee_archive_edit') && !hasHrCapability(operator, 'employee_contract_manage')) throw new ForbiddenException('无权限编辑员工档案');
+    await assertCurrentModuleCapability(tx, operator, 'employee_archive_edit', 'employee_contract_manage');
     const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
     if (!request || request.sourceType !== 'manual_archive_change' || request.intakeType || !request.userId
       || request.sourceSystem === 'archive_assistant_pilot' || request.archivedAt || request.cancelledAt
@@ -607,6 +610,7 @@ export class EmployeeDataReviewsService {
     for (const requestId of [...new Set(requestIds)]) {
       try {
         await this.prisma.$transaction(async (tx) => {
+          await assertCurrentModuleCapability(tx, operator, 'employee_archive_review');
           const requestVersion = requestVersions?.[requestId];
           if (!Number.isSafeInteger(requestVersion) || requestVersion! < 1) throw new ReviewVersionConflictException();
           const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });

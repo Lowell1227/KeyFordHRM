@@ -87,7 +87,7 @@ watch(action, value => emit('dirty', value !== null));
           <el-button v-if="account.state === 'enabled' && account.personalPasswordConfigured" :disabled="saving" @click="beginAction('reset')">重置本人密码</el-button>
         </div>
       </div>
-      <p v-if="account && !bindingReady" class="account-binding-help">{{ account.bindingState === 'unbound' ? '请联系系统管理员核验并关联该员工的钉钉身份，关联完成后再开通正式登录。' : '钉钉关联已停用，请联系系统管理员核验并启用关联后再恢复正式登录。' }}</p>
+      <p v-if="account && !bindingReady" class="account-binding-help">{{ account.bindingState === 'unbound' ? '试用期员工也可开通；需先完成钉钉关联。请联系系统管理员核验并关联该员工身份，完成后再开通正式登录。' : '钉钉关联已停用，请联系系统管理员核验并启用关联后再恢复正式登录。' }}</p>
       <dl v-if="account" class="account-facts">
         <div><dt>钉钉关联</dt><dd>{{ bindingLabels[account.bindingState] }}</dd></div>
         <div><dt>本人密码</dt><dd>{{ account.personalPasswordConfigured ? '已设置' : '未设置' }}</dd></div>

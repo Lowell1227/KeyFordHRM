@@ -19,7 +19,7 @@ import { RecruitmentMailAutomationService } from "./recruitment-mail-automation.
 import { SaveMailboxAutomationDto } from "./recruitment-mail-automation.dto";
 @Controller("recruitment-mailboxes/:mailboxId/automation")
 @Roles(SysRole.hr, SysRole.system_admin)
-@HrCapabilities("recruitment_edit", "employee_archive_edit")
+@HrCapabilities("recruitment_edit")
 @UseGuards(TalentManagementGuard)
 export class RecruitmentMailAutomationController {
   constructor(private readonly service: RecruitmentMailAutomationService) {}
@@ -36,13 +36,13 @@ export class RecruitmentMailAutomationController {
   ) {
     return this.service.runs(id, Number(page ?? 1), user);
   }
-  @Post("preview") @Roles(SysRole.system_admin) preview(
+  @Post("preview") @Roles(SysRole.system_admin) @HrCapabilities() preview(
     @Param("mailboxId") id: string,
     @CurrentUser() user: AuthUser,
   ) {
     return this.service.preview(id, user);
   }
-  @Put() @Roles(SysRole.system_admin) save(
+  @Put() @Roles(SysRole.system_admin) @HrCapabilities() save(
     @Param("mailboxId") id: string,
     @Body() input: SaveMailboxAutomationDto,
     @CurrentUser() user: AuthUser,

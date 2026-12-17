@@ -29,11 +29,11 @@ import PersonnelReferenceSelect from '@/components/common/PersonnelReferenceSele
 import type { Department, User } from '@/types/api.types';
 import EmployeeReentryNameMatches from './EmployeeReentryNameMatches.vue';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import type { RecruitmentOnboardingPrefill } from '@/views/talent/application-presentation';
 
 const auth = useAuthStore();
-const canMaintainPositions = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
-  || (auth.user?.sysRole === 'hr_user' && auth.user.hrCapabilities?.includes('organization_edit')));
+const canMaintainPositions = computed(() => hasModuleCapability(auth.user, 'organization_edit'));
 
 const props = defineProps<{
   modelValue: boolean;

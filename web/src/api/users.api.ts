@@ -17,6 +17,27 @@ export interface RosterExportModule {
   fields: { key: string; label: string; defaultSelected: boolean }[];
 }
 
+export interface ModulePermissionOption {
+  value: string;
+  label: string;
+  description: string;
+  risk?: 'high';
+  implies?: string[];
+}
+
+export interface PermissionModule {
+  key: 'archives' | 'lifecycle' | 'organization' | 'recruitment' | 'performance' | 'accounts';
+  label: string;
+  scope: string;
+  options: ModulePermissionOption[];
+}
+
+export interface ModulePermissions {
+  version: number;
+  capabilities: string[];
+  modules: PermissionModule[];
+}
+
 function apiGet<T>(url: string, params?: Record<string, unknown>): Promise<T> {
   return http.get(url, { params }) as unknown as Promise<T>;
 }
@@ -26,6 +47,12 @@ function apiPatch<T>(url: string, data?: unknown): Promise<T> {
 }
 
 export const usersApi = {
+  getModulePermissions(id: string): Promise<ModulePermissions> {
+    return apiGet(`/users/${encodeURIComponent(id)}/module-permissions`);
+  },
+  updateModulePermissions(id: string, moduleKey: PermissionModule['key'], body: { capabilities: string[]; version: number }): Promise<ModulePermissions> {
+    return http.patch(`/users/${encodeURIComponent(id)}/module-permissions/${moduleKey}`, body, { skipErrorMessage: true }) as unknown as Promise<ModulePermissions>;
+  },
   getAccountAccess(id: string): Promise<EmployeeAccountAccess> {
     return apiGet(`/users/${id}/account-access`);
   },

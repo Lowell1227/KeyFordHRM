@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { hasApprovedGoalBaseline } from '@/tasks/goal-workflow';
 import { assertLifecycleActive } from '@/performance-lifecycle/lifecycle-policy';
 import { lockActiveTask } from '@/performance-lifecycle/lifecycle-lock';
@@ -965,8 +967,7 @@ export class ObjectivesService {
     if (
       task.employeeId !== viewer.id
       && task.managerId !== viewer.id
-      && viewer.sysRole !== SysRole.hr
-      && viewer.sysRole !== SysRole.system_admin
+      && !hasHrCapability(viewer, 'performance_global_manage')
     ) {
       this.throwAlignmentForbidden();
     }
@@ -1099,6 +1100,7 @@ export class ObjectivesService {
           WHERE "id" = ${indicatorId}::uuid
           FOR UPDATE
         `;
+        if (this.isAdminLike(viewer)) await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
         const currentIndicator = await tx.indicatorInstance.findUnique(indicatorQuery);
         if (!currentIndicator) {
           throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '指标已变更，请刷新后重试' });
@@ -1652,7 +1654,8 @@ export class ObjectivesService {
     }
     const reviewStatus = await this.resolveReviewStatus(dto.ownerId, ObjectiveStatus.active);
 
-    const created = await this.prisma.objective.create({
+    const created = await this.withGlobalWrite(viewer, null, async tx => {
+      const result = await tx.objective.create({
       data: {
         title: dto.title,
         description: dto.description,
@@ -1668,6 +1671,8 @@ export class ObjectivesService {
         createdBy: viewer.id,
       },
       include: objectiveIncludeDef,
+    });
+      return result;
     });
 
     const context = await this.getViewerContext(viewer);
@@ -1731,7 +1736,8 @@ export class ObjectivesService {
         }
       : {};
 
-    const updated = await this.prisma.objective.update({
+    const updated = await this.withGlobalWrite(viewer, id, async tx => {
+      const result = await tx.objective.update({
       where: { id },
       data: {
         title: dto.title,
@@ -1748,6 +1754,8 @@ export class ObjectivesService {
         ...reviewReset,
       },
       include: objectiveIncludeDef,
+    });
+      return result;
     });
 
     const context = await this.getViewerContext(viewer);
@@ -1773,10 +1781,13 @@ export class ObjectivesService {
 
     await this.assertCanManage(existing, viewer);
 
-    const updated = await this.prisma.objective.update({
+    const updated = await this.withGlobalWrite(viewer, id, async tx => {
+      const result = await tx.objective.update({
       where: { id },
       data: { progress: dto.progress },
       include: objectiveIncludeDef,
+    });
+      return result;
     });
 
     const context = await this.getViewerContext(viewer);
@@ -1912,7 +1923,9 @@ export class ObjectivesService {
       });
     }
 
-    await this.prisma.objective.delete({ where: { id } });
+    await this.withGlobalWrite(viewer, id, async tx => {
+      await tx.objective.delete({ where: { id } });
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1985,7 +1998,7 @@ export class ObjectivesService {
     // 主管/部门负责人额外看到其数据范围内的目标；HR/system_admin 看全部。
     if (!this.isAdminLike(viewer)) {
       const viewerContext = context ?? await this.getViewerContext(viewer);
-      const scope = await this.dataScope.getVisibleEmployeeFilter(viewer);
+      const scope = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
       const visibleOwners = await this.prisma.user.findMany({
         where: scope,
         select: { id: true },
@@ -2164,7 +2177,7 @@ export class ObjectivesService {
 
     if (viewer.deptId && objective.deptId === viewer.deptId) return;
 
-    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
     const visible = objective.ownerId
       ? await this.prisma.user.count({ where: { AND: [{ id: objective.ownerId }, scopeFilter] } })
       : 0;
@@ -2252,7 +2265,17 @@ export class ObjectivesService {
     });
   }
 
+
+  private async withGlobalWrite<T>(viewer: AuthUser, id: string | null,
+    write: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    if (!this.isAdminLike(viewer)) return write(this.prisma);
+    return this.prisma.$transaction(async tx => {
+      if (id) await tx.$queryRaw`SELECT id FROM objectives WHERE id=${id}::uuid FOR UPDATE`;
+      await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
+      return write(tx);
+    });
+  }
   private isAdminLike(user: AuthUser): boolean {
-    return user.sysRole === SysRole.system_admin || user.sysRole === SysRole.hr;
+    return hasHrCapability(user, 'performance_global_manage');
   }
 }

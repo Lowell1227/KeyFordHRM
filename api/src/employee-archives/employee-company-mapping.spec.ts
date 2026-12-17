@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 const selectedPositionId = '00000000-0000-4000-8000-000000000099';
 import { ValidationPipe } from '@nestjs/common';
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
@@ -9,7 +10,7 @@ import { CreateEmployeeReentryDto, ReviseEmployeeReentryDto } from './dto/employ
 
 const subjectId = '11111111-1111-4111-8111-111111111111';
 const deptId = '22222222-2222-4222-8222-222222222222';
-const operator = { id: 'hr', sysRole: SysRole.hr } as any;
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr', sysRole: SysRole.hr } as any;
 const input = { positionId: selectedPositionId, name: 'Synthetic', company: CompanyCode.fuede, deptId,
   entryDate: new Date('2020-01-01'), effectiveFrom: new Date('2020-01-01'),
   effectiveDate: new Date('2020-01-01'), employmentType: EmploymentType.full_time,
@@ -36,7 +37,7 @@ function setup(internalCompany: CompanyCode | null = CompanyCode.fansibao) {
         requestVersion: data.requestVersion?.increment ? request.requestVersion + 1 : request.requestVersion })),
     }, auditLog: { create: jest.fn() },
   };
-  const db: any = { ...tx, $transaction: async (run: any) => run(tx) };
+  const db: any = { ...tx, $transaction: async (run: any) => run(withModuleActors(tx, [operator])) };
   const numbers = { reserveNext: jest.fn(async () => '002') };
   return { tx, user, subject, numbers, request: () => request,
     archives: new EmployeeArchivesService(db, undefined, numbers as any),
@@ -62,27 +63,27 @@ describe('company directory at employee write boundaries', () => {
   it.each([undefined, 'Unverified company text'])('rejects a new reentry without a directory or legacy code before creating the request: %s', async companyText => {
     const f = setup(null);
     await expect(f.onboarding.createReentry('user', { ...input, company: undefined,
-      contractSubjectId: undefined, companyText }, operator.id)).rejects.toThrow('请选择所属公司');
+      contractSubjectId: undefined, companyText }, operator)).rejects.toThrow('请选择所属公司');
     expect(f.tx.employeeDataChangeRequest.create).not.toHaveBeenCalled();
     expect(f.numbers.reserveNext).not.toHaveBeenCalled();
   });
 
   it('rejects clearing the selected company on an unreviewed reentry revision', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
-    await expect(f.onboarding.reviseReentry(result.id, { ...unmappedInput, contractSubjectId: null, company: null }, operator.id))
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
+    await expect(f.onboarding.reviseReentry(result.id, { ...unmappedInput, contractSubjectId: null, company: null }, operator))
       .rejects.toThrow('请选择所属公司');
     expect(f.request().requestVersion).toBe(1);
   });
 
   it('retains a reviewed legacy company text when an existing reentry changes only its date', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
     Object.assign(f.request().proposedValue.employee, { contractSubjectId: null, company: null, companyText: 'Reviewed historical company' });
     f.tx.employmentRecord.findUnique.mockResolvedValue({ id: 'reviewed', contractSubjectId: null, company: null,
       companyText: 'Reviewed historical company' });
     const revised = await f.onboarding.reviseReentry(result.id, { ...unmappedInput, contractSubjectId: null, company: null,
-      companyText: 'Reviewed historical company', effectiveDate: new Date('2020-01-02') }, operator.id);
+      companyText: 'Reviewed historical company', effectiveDate: new Date('2020-01-02') }, operator);
     expect(revised.proposedValue.employee).toMatchObject({ company: null, companyText: 'Reviewed historical company' });
   });
 
@@ -103,27 +104,27 @@ describe('company directory at employee write boundaries', () => {
 
   it('submits and revises unmapped reentry without manufacturing a legacy code', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
     expect(result.proposedValue.employee).toMatchObject({ company: null, companyText: 'Synthetic subject' });
     f.subject.internalCompany = CompanyCode.fuede_sports;
     f.subject.name = 'Renamed subject';
-    expect((await f.onboarding.reviseReentry(result.id, unmappedInput, operator.id)).proposedValue.employee)
+    expect((await f.onboarding.reviseReentry(result.id, unmappedInput, operator)).proposedValue.employee)
       .toMatchObject({ company: null, companyText: 'Synthetic subject' });
   });
 
   it('preserves unlinked legacy company text and code when an old reentry is revised without company fields', async () => {
     const f = setup(null);
     const legacyInput = { ...input, contractSubjectId: undefined, company: CompanyCode.fansibao, companyText: 'Historical company' };
-    const result = await f.onboarding.createReentry('user', legacyInput, operator.id);
+    const result = await f.onboarding.createReentry('user', legacyInput, operator);
     const revised = await f.onboarding.reviseReentry(result.id,
-      { ...legacyInput, company: undefined, companyText: undefined }, operator.id);
+      { ...legacyInput, company: undefined, companyText: undefined }, operator);
     expect(revised.proposedValue.employee).toMatchObject({ company: 'fansibao', companyText: 'Historical company' });
   });
 
   it('keeps intake draft incomplete without inferring a company', async () => {
     const f = setup(null);
     await f.onboarding.createOnboardingIntake({ ...unmappedInput, sourceSystem: 'synthetic', sourceReference: 'test',
-      intakeType: 'new_hire', identitySnapshot: { name: 'Synthetic' } }, operator.id);
+      intakeType: 'new_hire', identitySnapshot: { name: 'Synthetic' } }, operator);
     expect(f.request()).toMatchObject({ recordStatus: 'draft', proposedValue: { employee: { company: null } } });
   });
 
@@ -136,9 +137,9 @@ describe('company directory at employee write boundaries', () => {
 
   it('applies unmapped reentry without changing the submitted snapshot after rename', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
     f.subject.name = 'Renamed subject';
-    await expect(f.onboarding.applyApprovedReentry(f.tx, result.id, operator.id)).resolves.toBe('pending_entry');
+    await expect(f.onboarding.applyApprovedReentry(withModuleActors(f.tx, [operator]), result.id, operator)).resolves.toBe('pending_entry');
     expect(f.tx.employmentRecord.create).toHaveBeenCalledWith({ data: expect.objectContaining({ company: null,
       companyText: 'Synthetic subject', contractSubjectId: subjectId }) });
   });
@@ -153,9 +154,9 @@ describe('company directory at employee write boundaries', () => {
 
   it('rejects a newly selected company deactivated before approval', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
     f.subject.isActive = false;
-    await expect(f.onboarding.applyApprovedReentry(f.tx, result.id, operator.id)).rejects.toThrow('已停用');
+    await expect(f.onboarding.applyApprovedReentry(withModuleActors(f.tx, [operator]), result.id, operator)).rejects.toThrow('已停用');
     expect(f.tx.employmentRecord.create).not.toHaveBeenCalled();
   });
 
@@ -176,11 +177,11 @@ describe('company directory at employee write boundaries', () => {
 
   it('preserves reviewed reentry company on date-only approval after deactivation', async () => {
     const f = setup(null);
-    const result = await f.onboarding.createReentry('user', unmappedInput, operator.id);
+    const result = await f.onboarding.createReentry('user', unmappedInput, operator);
     f.subject.isActive = false;
     f.tx.employmentRecord.findUnique.mockResolvedValue({ id: 'employment', userId: 'user',
       contractSubjectId: subjectId, company: 'fansibao', companyText: 'Original subject' });
-    await expect(f.onboarding.applyApprovedReentry(f.tx, result.id, operator.id)).resolves.toBe('pending_entry');
+    await expect(f.onboarding.applyApprovedReentry(withModuleActors(f.tx, [operator]), result.id, operator)).resolves.toBe('pending_entry');
     expect(f.tx.employmentRecord.update).toHaveBeenCalledWith({ where: { id: 'employment' },
       data: expect.objectContaining({ company: 'fansibao', companyText: 'Original subject' }) });
     expect(f.tx.employmentRecord.create).not.toHaveBeenCalled();

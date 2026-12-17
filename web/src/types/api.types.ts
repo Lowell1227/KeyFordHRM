@@ -154,6 +154,15 @@ export interface BusinessCapabilities {
 export type SystemPermission = 'standard_user' | 'hr_user' | 'hr_admin' | 'system_admin';
 
 export type HrCapability =
+  | 'employee_archive_view'
+  | 'employee_archive_export'
+  | 'employee_contract_manage'
+  | 'employee_lifecycle_manage'
+  | 'personnel_reference_edit'
+  | 'recruitment_export'
+  | 'performance_global_manage'
+  | 'employee_directory_export'
+  | 'recruitment_manage'
   | 'employee_account_manage'
   | 'recruitment_view'
   | 'recruitment_edit'
@@ -161,6 +170,7 @@ export type HrCapability =
   | 'employee_archive_edit'
   | 'employee_archive_review'
   | 'organization_edit'
+  | 'organization_review'
   | 'cycle_plan_edit'
   | 'cycle_plan_review'
   | 'cycle_terminate'

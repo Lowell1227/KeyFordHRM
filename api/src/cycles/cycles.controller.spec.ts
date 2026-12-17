@@ -1,3 +1,6 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { RolesGuard } from '@/common/guards/roles.guard';
 import { PATH_METADATA } from '@nestjs/common/constants';
 import { SysRole } from '@prisma/client';
 import { HR_CAPABILITIES_KEY } from '@/common/decorators/hr-capabilities.decorator';
@@ -21,17 +24,22 @@ describe('CyclesController schedule preview route', () => {
     expect(methods.indexOf('findTrackingContexts')).toBeLessThan(methods.indexOf('findOne'));
   });
 
-  it('authorizes cycle review as HR business work without a system-administrator fallback', () => {
-    expect(Reflect.getMetadata(ROLES_KEY, CyclesController.prototype.review)).toEqual([SysRole.hr]);
-    expect(Reflect.getMetadata(HR_CAPABILITIES_KEY, CyclesController.prototype.review)).toBeUndefined();
+  it('authorizes cycle review by explicit capability without a role fallback', () => {
+    expect(Reflect.getMetadata(ROLES_KEY, CyclesController.prototype.review)).toBeUndefined();
+    expect(Reflect.getMetadata(HR_CAPABILITIES_KEY, CyclesController.prototype.review)).toEqual(['cycle_plan_review']);
+    const guard = new RolesGuard(new Reflector());
+    const context = (sysRole: string, hrCapabilities: string[]) => ({ getClass: () => CyclesController, getHandler: () => CyclesController.prototype.review, switchToHttp: () => ({ getRequest: () => ({ user: { id: 'synthetic', sysRole, hrCapabilities, isAssessorOnly: false } }) }) }) as never;
+    expect(guard.canActivate(context('employee', ['cycle_plan_review']))).toBe(true);
+    for (const role of ['employee', 'hr', 'system_admin']) expect(() => guard.canActivate(context(role, []))).toThrow(ForbiddenException);
   });
 
-  it('limits cycle review reminders to ordinary HR accounts', () => {
+  it('requires explicit cycle-plan edit for reminders', () => {
     const handler = (CyclesController.prototype as unknown as Record<string, object>).remindCycleReview;
 
     expect(handler).toBeDefined();
     expect(Reflect.getMetadata(PATH_METADATA, handler)).toBe(':id/review-reminder');
-    expect(Reflect.getMetadata(ROLES_KEY, handler)).toEqual([SysRole.hr_user]);
+    expect(Reflect.getMetadata(ROLES_KEY, handler)).toBeUndefined();
+    expect(Reflect.getMetadata(HR_CAPABILITIES_KEY, handler)).toEqual(['cycle_plan_edit']);
   });
 
   it('keeps system administrators on cycle creation without granting implicit HR ownership', () => {

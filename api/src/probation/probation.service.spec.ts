@@ -53,13 +53,13 @@ describe('ProbationService list ownership', () => {
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { AND: [ownership] } }));
   });
 
-  it.each([SysRole.hr, SysRole.system_admin])('preserves the unrestricted HR query for %s', async (sysRole) => {
+  it.each([SysRole.hr, SysRole.system_admin])('preserves the explicitly authorized confirmation query for %s', async (sysRole) => {
     const { service, count, findMany } = setup();
     const query = Object.assign(new ProbationReviewQueryDto(), {
       employeeId: 'other-employee', managerId: 'other-manager',
     });
 
-    await service.findAll(query, { ...viewer, sysRole });
+    await service.findAll(query, { ...viewer, sysRole, hrCapabilities: ['confirmation_manage'] });
 
     const where = { AND: [{}], employeeId: 'other-employee', managerId: 'other-manager' };
     expect(count).toHaveBeenCalledWith({ where });

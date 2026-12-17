@@ -45,12 +45,12 @@ function options(name = '合同.pdf') {
 }
 
 // Real component setup/reactivity, stubbed services and renderer: technical checks, not browser acceptance.
-async function mount(t, name, input, upload = async () => material(), api = {}) {
+async function mount(t, name, input, upload = async () => material(), api = {}, capabilities = ['employee_archive_edit', 'employee_contract_manage', 'organization_edit']) {
   const filename = path.join(root, 'views/admin/components', name);
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
   const calls = [];
   const component = load(filename, {
-    '@/stores/auth.store': { useAuthStore: () => ({ user: { sysRole: 'hr' } }) },
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { sysRole: 'employee', hrCapabilities: capabilities } }) },
     '@/api/upload.api': { uploadApi: { upload } },
     '@/api/positions.api': { positionsApi: { findAll: async () => [{ id: 'fixture-position', name: '虚构岗位', isActive: true }] } },
     '@/api/employee-archives.api': { employeeArchivesApi: {
@@ -75,6 +75,24 @@ async function mount(t, name, input, upload = async () => material(), api = {}) 
 async function editor(t, contracts = [], upload) {
   return mount(t, 'EmployeeArchiveInlineEditor.vue', { editing: true, archive: archive(contracts), departments: [] }, upload);
 }
+
+test('archive editing does not grant contract actions; contract-only work does not grant archive editing', async t => {
+  const contracts = [{ id: 'fixture-contract', contractType: 'contract', name: '虚构合同', images: [], attachments: [] }];
+  const archiveOnly = await mount(t, 'EmployeeArchiveInlineEditor.vue', { editing: true, archive: archive(contracts), departments: [] }, undefined, {}, ['employee_archive_edit']);
+  assert.equal(archiveOnly.state.canEditArchive.value, true);
+  assert.equal(archiveOnly.state.canManageContracts.value, false);
+  await archiveOnly.state.beginContractAction('renew', 'fixture-contract');
+  archiveOnly.state.addContract();
+  archiveOnly.state.removeContract(archiveOnly.state.form.contracts[0]);
+  assert.equal(archiveOnly.state.form.contracts.length, 1);
+  assert.equal(archiveOnly.state.form.contracts[0].__removed, undefined);
+  const contractsOnly = await mount(t, 'EmployeeArchiveInlineEditor.vue', { editing: true, contractOnly: true, archive: archive(contracts), departments: [] }, undefined, {}, ['employee_contract_manage']);
+  assert.equal(contractsOnly.state.canEditArchive.value, false);
+  assert.equal(contractsOnly.state.canManageContracts.value, true);
+  await contractsOnly.state.beginContractAction('renew', 'fixture-contract');
+  assert.equal(contractsOnly.state.form.contracts.length, 2);
+  assert.equal(contractsOnly.events.some(event => event[0] === 'whole-archive'), false);
+});
 
 test('reopening an imported transfer and continuing its contract use the transferred company and subject', async t => {
   const { state } = await editor(t, [{ id: 'fictional-transfer', contractType: 'transfer', sequence: 0,

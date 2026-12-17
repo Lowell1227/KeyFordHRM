@@ -1,9 +1,10 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 const locationId = '00000000-0000-4000-8000-000000000002';
 import { SysRole } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 
 const operator = { id: 'synthetic-hr', name: 'HR', sysRole: SysRole.hr,
-  deptId: null, isAssessorOnly: false, canViewAll: true };
+  deptId: null, isAssessorOnly: false, hrCapabilities: ['employee_archive_edit', 'employee_archive_review'], authVersion: 0, loginMode: 'formal' as const, canViewAll: true };
 
 function archiveReview(positionChanged: boolean, directoryFamily: string | null, proposedFamily?: string | null) {
   const employee = { employeeNo: 'S001', name: '合成员工', phone: null, company: 'fuede',
@@ -38,6 +39,7 @@ function archiveReview(positionChanged: boolean, directoryFamily: string | null,
     employeeContract: { findMany: jest.fn(async () => []) },
     auditLog: { create: jest.fn(async () => ({})) },
   };
+  withModuleActors(tx, [operator]);
   const service = new EmployeeDataReviewsService({ $transaction: async (run: any) => run(tx) } as any);
   return { written, current, review, tx, approve: () => service.approveBatch({ requestIds: [review.id], requestVersions: { [review.id]: review.requestVersion }, scopes: ['profile'] }, operator) };
 }

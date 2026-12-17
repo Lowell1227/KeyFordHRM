@@ -2,7 +2,7 @@ import { BadRequestException, ForbiddenException, ConflictException } from '@nes
 import { GoalChangesService } from './goal-changes.service';
 
 describe('GoalChangesService access and revisions', () => {
-  const viewer: any = { id: 'employee', sysRole: 'employee', isAssessorOnly: false, canViewAll: false };
+  const viewer: any = { id: 'employee', sysRole: 'employee', authVersion: 0, loginMode: 'formal', isAssessorOnly: false, canViewAll: false };
   const task: any = { id: 'task', employeeId: 'employee', managerId: 'manager', deptHeadId: 'head', approverId: 'vp',
     lifecycleStatus: 'active', lifecycleVersion: 0, updatedAt: new Date(),
     employee: { id: 'employee', status: 'active', deletedAt: null, archivedAt: null },
@@ -18,6 +18,7 @@ describe('GoalChangesService access and revisions', () => {
       const sql = query.join('');
       if (sql.includes('FROM assessment_periods')) return task.periods.map((period: { id: string }) => ({ id: period.id }));
       if (sql.includes('FROM assessment_tasks')) return [{ id: task.id }];
+      if (sql.includes('FROM users')) return [{ id: viewer.id }];
       throw new Error(`Unexpected goal-change lock query: ${sql}`);
     }),
       assessmentTask: { findUnique: jest.fn().mockResolvedValue(task), findMany: jest.fn().mockResolvedValue([task]) },
@@ -26,6 +27,7 @@ describe('GoalChangesService access and revisions', () => {
           expect(where.lifecycleStatus).toBe('active');
           return { count: 1 };
         }) },
+      user: { findUnique: jest.fn(async ({where}) => ({ ...viewer, id: where.id, status: 'active', deletedAt: null, archivedAt: null, accountType: 'employee', accountAccessState: 'enabled', hrCapabilities: where.id === 'hr' ? ['performance_lifecycle_view'] : [] })) },
       goalChangeGrant: { findUnique: jest.fn().mockResolvedValue(task.goalChangeGrant) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
@@ -43,7 +45,7 @@ describe('GoalChangesService access and revisions', () => {
   });
   it('HR global visibility does not bypass the assigned approval actor', async () => {
     const { service, tx } = setup({ id: 'request', taskId: 'task', creatorId: 'employee', status: 'indicator_reviewing', revision: 2 });
-    await expect(service.decide('request', { expectedRevision: 2, approve: true }, { ...viewer, id: 'hr', sysRole: 'hr' })).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.decide('request', { expectedRevision: 2, approve: true }, { ...viewer, id: 'hr', sysRole: 'employee', hrCapabilities: ['performance_lifecycle_view'] })).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.goalChangeRequest.updateMany).not.toHaveBeenCalled();
   });
   it('rechecks revoked grants inside the transaction', async () => {
@@ -127,7 +129,7 @@ describe('GoalChangesService access and revisions', () => {
     expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
     expect(tx.auditLog.create.mock.calls[0][0].data.action).toBe('submit');
     expect(tx.$queryRaw.mock.calls.map(([query]: [TemplateStringsArray]) => query.join(''))).toEqual([
-      expect.stringContaining('FROM assessment_periods'), expect.stringContaining('FROM assessment_tasks'),
+      expect.stringContaining('FROM assessment_periods'), expect.stringContaining('FROM assessment_tasks'), expect.stringContaining('FROM users'),
     ]);
     expect(tx.assessmentTask.findUnique.mock.invocationCallOrder[0]).toBeLessThan(tx.goalChangeRequest.updateMany.mock.invocationCallOrder[0]);
   });

@@ -5,13 +5,13 @@ import { RecruitmentDemandsService } from './recruitment-demands.service';
 import { createHash } from 'node:crypto';
 import type { RecruitmentDemandSource } from './recruitment-demands.types';
 
-const hr = { id: 'hr', name: 'Synthetic HR', sysRole: 'hr', deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: [] } as AuthUser;
-const participant = { ...hr, id: 'participant', sysRole: 'employee' } as AuthUser;
+const hr = { id: 'hr', name: 'Synthetic HR', sysRole: 'hr', deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: ['recruitment_edit', 'recruitment_manage', 'talent_hiring_confirm'], authVersion: 0, loginMode: 'formal' } as AuthUser;
+const participant = { ...hr, id: 'participant', sysRole: 'employee', hrCapabilities: [] } as AuthUser;
 const applicationInput = { positionName: 'Synthetic engineer', deptId: 'dept' };
 const demandSelection = { recruitmentDemandId: 'ef10a762-94bd-4ca9-803f-93fc5c426b68', expectedDemandRevision: 1 };
 
 function setup(applicationChanges = {}, interviewChanges = {}) {
-  const actors = [hr, participant, { ...hr, id: 'submitter' }].map(user => ({ ...user, status: 'active', deletedAt: null, archivedAt: null }));
+  const actors = [hr, participant, { ...hr, id: 'submitter' }].map(user => ({ ...user, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null }));
   const app = { id: 'app', candidateId: 'candidate', positionName: 'Synthetic engineer', recruitmentBatch: null, deptId: 'dept', departmentNameSnapshot: null,
     ownerId: hr.id, stage: 'interviewing', revision: 1, expectedEntryDate: null, hiringReason: null, hiringRequestedById: null, hiringRequestedAt: null,
     hiringReviewedById: null, hiringReviewedAt: null, reviewReturnStage: null, createdById: hr.id, createdAt: new Date(), updatedAt: new Date(),
@@ -393,7 +393,7 @@ describe('talent recruitment transactions and boundaries', () => {
     const { sut, app, actors, tx } = setup({ stage: 'hiring_review', hiringRequestedById: hr.id });
     await expect(sut.act('app', { expectedRevision: 1, action: 'approve_hiring' }, hr)).rejects.toThrow(ForbiddenException);
     Object.assign(app, { hiringRequestedById: 'submitter' });
-    actors[0].sysRole = 'system_admin';
+    actors[0].sysRole = 'system_admin'; actors[0].hrCapabilities = [];
     await expect(sut.act('app', { expectedRevision: 1, action: 'approve_hiring' }, { ...hr, canViewAll: true })).rejects.toThrow(ForbiddenException);
     actors[0].hrCapabilities = ['talent_hiring_confirm'];
     await expect(sut.act('app', { expectedRevision: 1, action: 'approve_hiring' }, hr)).resolves.toMatchObject({ stage: 'offered', hiringReviewedById: hr.id });
@@ -413,11 +413,13 @@ describe('talent recruitment transactions and boundaries', () => {
       events: [expect.objectContaining({ actorName: hr.name, note: 'Synthetic hiring reason' })] });
     expect(tx.talentInterviewFeedback.findMany).not.toHaveBeenCalled();
     expect(JSON.stringify(tx.auditLog.create.mock.calls)).not.toContain('Synthetic hiring reason');
-    expect(tx.$queryRaw.mock.calls.map(([sql]) => sql.join('?'))).toEqual([
-      expect.stringContaining('pg_advisory_xact_lock'), expect.stringContaining('users'),
+    const lockOrder = tx.$queryRaw.mock.calls.map(([sql]) => sql.join('?'));
+    expect(lockOrder.map(sql => sql.includes('FROM users')).lastIndexOf(true)).toBeGreaterThan(lockOrder.findIndex(sql => sql.includes('FROM talent_applications')));
+    expect(tx.$queryRaw.mock.calls.map(([sql]) => sql.join('?')).filter(sql => !sql.includes('FROM users'))).toEqual([
+      expect.stringContaining('pg_advisory_xact_lock'),
       expect.stringContaining('pg_advisory_xact_lock'),
       expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'),
-      expect.stringContaining('pg_advisory_xact_lock'), expect.stringContaining('users'), expect.stringContaining('departments'), expect.stringContaining('positions'),
+      expect.stringContaining('pg_advisory_xact_lock'), expect.stringContaining('departments'), expect.stringContaining('positions'),
     ]);
   });
   it('rejects stale revision and CAS loss before writing events or audit', async () => {
@@ -489,7 +491,7 @@ describe('talent recruitment transactions and boundaries', () => {
     app.stage = 'screening';
     await expect(sut.update('app', { expectedRevision: 1, ownerId: participant.id }, hr)).rejects.toThrow(BadRequestException);
     actors[1].sysRole = 'hr_user';
-    actors[1].hrCapabilities = ['employee_archive_edit'];
+    actors[1].hrCapabilities = ['recruitment_edit'];
     actors[1].status = 'probation';
     await expect(sut.update('app', { expectedRevision: 1, ownerId: participant.id, expectedEntryDate: '2026-02-30' }, hr)).rejects.toThrow(BadRequestException);
     const result = await sut.update('app', { expectedRevision: 1, ownerId: participant.id, recruitmentBatch: null }, hr);
@@ -513,7 +515,7 @@ describe('talent recruitment transactions and boundaries', () => {
     const result = await sut.owners({ keyword: ' Synthetic ', page: 2, pageSize: 10 } as any, hr);
     expect(result).toEqual({ items: [{ id: hr.id, name: hr.name, employeeNo: 'SYNTHETIC-HR', deptName: 'Synthetic department' }], total: 1, page: 2, pageSize: 10 });
     expect(tx.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ skip: 10, take: 10, where: expect.objectContaining({ status: { in: ['active', 'probation'] }, archivedAt: null,
-      deletedAt: null, isAssessorOnly: false, OR: [{ sysRole: { in: ['hr', 'system_admin'] } }, { sysRole: 'hr_user', hrCapabilities: { has: 'employee_archive_edit' } }, { hrCapabilities: { has: 'recruitment_edit' } }] }) }));
+      deletedAt: null, isAssessorOnly: false, hrCapabilities: { hasSome: ['recruitment_edit', 'recruitment_manage'] } }) }));
     await expect(sut.owners({ page: 1, pageSize: 10 } as any, participant)).rejects.toThrow(ForbiddenException);
   });
   it.each(['event', 'audit'])('does not swallow transactional %s write failures', async part => {
@@ -558,7 +560,7 @@ describe('talent recruitment transactions and boundaries', () => {
   });
   it.each(['employee', 'hr'] as const)('offers the narrow pending hiring queue to %s confirmers only, excluding their submissions', async sysRole => {
     const { sut, actors, tx } = setup({ stage: 'hiring_review', hiringRequestedById: 'submitter' });
-    Object.assign(actors[0], { sysRole, hrCapabilities: sysRole === 'employee' ? ['talent_hiring_confirm'] : [] });
+    Object.assign(actors[0], { sysRole, hrCapabilities: ['talent_hiring_confirm'] });
     const result = await sut.hiringReviews(hr);
     expect(result).toEqual([expect.objectContaining({ candidateName: 'Synthetic candidate', stage: 'hiring_review', allowedActions: expect.arrayContaining(['approve_hiring', 'return_hiring']) })]);
     expect(result[0]).not.toHaveProperty('candidate');
@@ -696,7 +698,7 @@ describe('talent interview feedback', () => {
     expect(result.own).toMatchObject({ status: 'submitted', revision: 1 });
     expect(tx.talentApplication.findUnique).not.toHaveBeenCalled();
     expect(tx.$queryRaw.mock.calls.map(([sql]) => sql.join('?'))).toEqual([
-      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_interviews'), expect.stringContaining('talent_interview_feedback'),
+      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_interviews'), expect.stringContaining('talent_interview_feedback'), expect.stringContaining('users'),
     ]);
   });
   it('checks interview and feedback revisions and locks candidate before application before interview/feedback', async () => {
@@ -750,7 +752,7 @@ describe('talent interview feedback', () => {
   it('HR reviewers can read all feedback but cannot return it or edit uninvited', async () => {
     const { sut, actors, feedbacks } = setup();
     actors[0].sysRole = 'hr_user';
-    actors[0].hrCapabilities = ['employee_archive_review'];
+    actors[0].hrCapabilities = ['recruitment_view'];
     feedbacks.push({ interviewId: 'interview', userId: participant.id, status: 'submitted', revision: 1 });
     await expect(sut.feedback('interview', hr)).resolves.toMatchObject({ canEdit: false, canReturn: false, items: [expect.objectContaining({ userId: participant.id })] });
     await expect(sut.returnFeedback('interview', participant.id, { interviewVersion: 1, expectedRevision: 1, note: 'Synthetic return' }, hr)).rejects.toThrow(ForbiddenException);

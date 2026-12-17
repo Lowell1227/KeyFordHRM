@@ -34,7 +34,8 @@ describe('goal change rules', () => {
     expect(canGrantChanges(viewer, { hrOwnerId: 'u' })).toBe(false);
     expect(canGrantChanges({ ...viewer, sysRole: 'hr_user', hrCapabilities: ['cycle_plan_edit'] }, { hrOwnerId: 'other' })).toBe(false);
     expect(canGrantChanges({ ...viewer, sysRole: 'hr_user', hrCapabilities: ['cycle_plan_edit'] }, { hrOwnerId: 'u' })).toBe(true);
-    expect(canGrantChanges({ ...viewer, sysRole: 'hr' }, {})).toBe(true);
+    expect(canGrantChanges({ ...viewer, sysRole: 'hr' }, {})).toBe(false);
+    expect(canGrantChanges({ ...viewer, sysRole: 'employee', hrCapabilities: ['performance_global_manage'] }, {})).toBe(true);
   });
   it('permits additions and removals without reusing foreign goal identities', () => {
     expect(validateChangeGoals([{ ...item, sourceInstanceId: null, name: 'New goal' }], [item])).toHaveLength(1);

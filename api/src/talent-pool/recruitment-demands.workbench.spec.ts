@@ -4,10 +4,10 @@ import { PaginationDto } from '@/common/dto/pagination.dto';
 import { RecruitmentDemandsService } from './recruitment-demands.service';
 import { recruitmentDemandWorkbenchWhere } from './talent-workbench.service';
 
-const user = { id: 'actor' } as AuthUser;
+const user = { id: 'actor', authVersion: 0, loginMode: 'formal' } as AuthUser;
 function setup(hrCapabilities: string[]) {
   const actor = { id: user.id, name: 'Synthetic', sysRole: 'employee', hrCapabilities,
-    status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false };
+    status: 'active', accountType: 'employee', accountAccessState: 'enabled', authVersion: 0, archivedAt: null, deletedAt: null, isAssessorOnly: false };
   const prisma = { user: { findUnique: jest.fn().mockResolvedValue(actor) },
     recruitmentDemand: { count: jest.fn().mockResolvedValue(9), findMany: jest.fn().mockResolvedValue([]) },
     talentApplication: { findMany: jest.fn() } };

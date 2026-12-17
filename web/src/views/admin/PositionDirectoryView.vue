@@ -12,10 +12,10 @@ import BusinessDetailDrawer from '@/components/common/business-list/BusinessDeta
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import PersonnelReferenceSelect from '@/components/common/PersonnelReferenceSelect.vue';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 
 const auth = useAuthStore();
-const canMaintain = computed(() => auth.user?.sysRole === 'hr' || auth.user?.sysRole === 'system_admin'
-  || (auth.user?.sysRole === 'hr_user' && Boolean(auth.user.hrCapabilities?.includes('organization_edit'))));
+const canMaintain = computed(() => hasModuleCapability(auth.user, 'organization_edit'));
 const items = ref<PositionRecord[]>([]);
 const loading = ref(false);
 const keyword = ref('');

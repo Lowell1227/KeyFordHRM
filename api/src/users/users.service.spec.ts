@@ -56,7 +56,7 @@ describe('UsersService', () => {
       );
 
       const result = await service.findAll({ page: 1, pageSize: 20, skip: 0, take: 20 } as any, {
-        id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true,
+        id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null, isAssessorOnly: false, canViewAll: true,
       });
 
       expect(result.items).toHaveLength(1);
@@ -101,14 +101,14 @@ describe('UsersService', () => {
       const prisma = { user: { count, findMany }, auditLog: { create: jest.fn() }, $queryRaw: jest.fn().mockResolvedValue([{ userId: 'retained', requestId: 'cancelled-application' }]) };
       const service = new UsersService(prisma as any, { getVisibleEmployeeFilter: jest.fn().mockResolvedValue(scope) } as any, noBusinessIdentities as any);
       const dto = { cancelledOnboarding, status: UserStatus.pending_entry, page: 1, pageSize: 20, skip: 0, take: 20 } as any;
-      const viewer = { id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: false };
+      const viewer = { id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null, isAssessorOnly: false, canViewAll: false };
       await service.findAll(dto, viewer);
       await service.exportRoster({ ...dto, columns: 'name,status' }, viewer);
       expect(count).toHaveBeenCalledTimes(2);
       for (const [args] of count.mock.calls) expect(args.where.AND).toEqual([scope, {
         status: 'pending_entry', id: cancelledOnboarding ? { in: ['retained'] } : { notIn: ['retained'] },
       }]);
-      const basic = { ...viewer, sysRole: SysRole.employee };
+      const basic = { ...viewer, sysRole: SysRole.employee, hrCapabilities: [] };
       await expect(service.findAll(dto, basic)).rejects.toBeInstanceOf(ForbiddenException);
       expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
     });
@@ -125,7 +125,7 @@ describe('UsersService', () => {
       await service.findAll({
         page: 1, pageSize: 20, skip: 0, take: 20, archived: true,
       } as any, {
-        id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null,
+        id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null,
         isAssessorOnly: false, canViewAll: true,
       });
 
@@ -149,7 +149,7 @@ describe('UsersService', () => {
       await service.findAll({
         page: 1, pageSize: 20, skip: 0, take: 20, includeResigned: true,
       } as any, {
-        id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null,
+        id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null,
         isAssessorOnly: false, canViewAll: true,
       });
 
@@ -174,7 +174,7 @@ describe('UsersService', () => {
       await service.findAll({
         page: 1, pageSize: 20, skip: 0, take: 20, unassigned: true,
       } as any, {
-        id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null,
+        id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null,
         isAssessorOnly: false, canViewAll: true,
       });
 
@@ -479,7 +479,7 @@ describe('UsersService', () => {
           deptId: null, isAssessorOnly: false, canViewAll: true,
         },
       )).rejects.toMatchObject({
-        response: { message: '系统权限仅支持标准用户、普通 HR、HR 管理员或系统管理员' },
+        response: { message: '业务授权请通过模块权限维护，系统身份仅支持标准用户或系统管理员' },
       });
 
       expect(transactionUpdate).not.toHaveBeenCalled();
@@ -562,7 +562,7 @@ describe('UsersService', () => {
 
     it.each([
       { id: 'manager-1', sysRole: SysRole.employee, canViewAll: false },
-      { id: 'hr', sysRole: SysRole.hr, canViewAll: false },
+      { id: 'hr', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view'], canViewAll: false },
       { id: 'admin', sysRole: SysRole.system_admin, canViewAll: false },
       { id: 'viewer', sysRole: SysRole.employee, canViewAll: true },
     ])('保留已有$id查看下属资格', async (viewer) => {
@@ -589,7 +589,7 @@ describe('UsersService', () => {
 
   describe('exportRoster', () => {
     const hrViewer = {
-      id: 'hr-1', name: 'HR', sysRole: SysRole.hr, deptId: null,
+      id: 'hr-1', name: 'HR', sysRole: SysRole.employee, hrCapabilities: ['employee_archive_view', 'employee_archive_export'], deptId: null,
       isAssessorOnly: false, canViewAll: true,
     };
     const employee = {

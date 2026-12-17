@@ -8,6 +8,7 @@ import {
 } from '@element-plus/icons-vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { objectivesApi } from '@/api/objectives.api';
 import { departmentsApi } from '@/api/departments.api';
 import { cyclesApi } from '@/api/cycles.api';
@@ -245,7 +246,7 @@ async function loadUsers() {
       const subs = await usersApi.getSubordinates(u.id);
       directReports.value = subs;
       users.value = [...subs, u as User];
-    } else if (u.sysRole === 'hr' || u.sysRole === 'system_admin') {
+    } else if (hasModuleCapability(u, 'performance_global_manage')) {
       const res = await usersApi.findAll({ page: 1, pageSize: 100 });
       users.value = res.items;
     } else {

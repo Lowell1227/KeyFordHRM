@@ -19,7 +19,7 @@ export class NotificationSettingsController {
   }
 
   @Patch('dingtalk')
-  @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   updateDingtalkSettings(
     @Body() dto: UpdateDingtalkNotificationSettingsDto,
     @CurrentUser() user: AuthUser,

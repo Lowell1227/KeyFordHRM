@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import {
   ForbiddenException,
   Injectable,
@@ -128,15 +129,7 @@ type SummaryRow = Prisma.AssessmentTaskGetPayload<{
 
 export function canMonitorGoals(viewer: AuthUser): boolean {
   if (viewer.isAssessorOnly) return false;
-  return (
-    canManageLifecycle(viewer, 'view') ||
-    viewer.sysRole === SysRole.hr ||
-    viewer.sysRole === SysRole.system_admin ||
-    (viewer.sysRole === SysRole.hr_user &&
-      ["cycle_plan_edit", "performance_publish"].every((capability) =>
-        viewer.hrCapabilities?.includes(capability),
-      ))
-  );
+  return canManageLifecycle(viewer, 'view') || hasHrCapability(viewer, 'performance_global_manage') || (hasHrCapability(viewer, 'cycle_plan_edit') && hasHrCapability(viewer, 'performance_publish'));
 }
 
 function goalExtraData(
@@ -249,8 +242,7 @@ export class GoalPlansService {
       (!usesFiveStepGoalWorkflow(version) || !isEmployee);
     const legacyAdmin =
       !usesFiveStepGoalWorkflow(version) &&
-      (viewer.sysRole === SysRole.hr ||
-        viewer.sysRole === SysRole.system_admin);
+      hasHrCapability(viewer, 'performance_global_manage');
     const reviewState = [
       "indicator_reviewing",
       "indicator_setting",

@@ -11,8 +11,11 @@ import { addDays, contractDeadline, dateKey, defaultDigestReminderDays, digestDa
 export class PersonnelDigestService {
   constructor(private readonly prisma: PrismaService, private readonly config: ConfigService) {}
 
-  async list(viewer: Pick<AuthUser, 'id' | 'sysRole' | 'hrCapabilities'>, day = digestDay(new Date()).day) {
-    if (!hasHrCapability(viewer, 'employee_archive_edit') && !hasHrCapability(viewer, 'employee_archive_review')) {
+  async list(viewer: Pick<AuthUser, 'id' | 'sysRole' | 'hrCapabilities'> & Partial<Pick<AuthUser, 'isAssessorOnly'>>, day = digestDay(new Date()).day) {
+    const archive = hasHrCapability(viewer, 'employee_archive_view');
+    const lifecycle = hasHrCapability(viewer, 'employee_lifecycle_manage');
+    const confirmation = hasHrCapability(viewer, 'confirmation_manage');
+    if (!archive && !lifecycle && !confirmation) {
       throw new ForbiddenException('无权限查看人事待办');
     }
     const [staff, requests] = await Promise.all([
@@ -34,7 +37,7 @@ export class PersonnelDigestService {
     const archiveIssues = await loadCurrentArchiveIssues(this.prisma, staff.map(person => person.id));
     const items: DigestItem[] = requests.flatMap(row => {
       const item = projectApplication(row, viewer.id, day);
-      return item ? [item] : [];
+      return item && (lifecycle || archive) ? [item] : [];
     });
     const reminderDays = {
       probation: this.window('PERSONNEL_DIGEST_PROBATION_DAYS', defaultDigestReminderDays.probation),
@@ -45,15 +48,15 @@ export class PersonnelDigestService {
     for (const person of staff) {
       const common = { id: person.id, employee: person.name, link: '/users?employeeId=' + person.id };
       const planned = dateKey(person.plannedRegularDate);
-      if (person.status === 'probation' && !person.actualRegularDate && planned && planned <= probationHorizon) {
+      if ((confirmation || lifecycle || archive) && person.status === 'probation' && !person.actualRegularDate && planned && planned <= probationHorizon) {
         items.push({ ...common, kind: 'probation', due: planned, next: '核对试用期结束日期并跟进转正办理' });
       }
       const expiry = contractDeadline(person.employeeContracts, day, contractHorizon);
-      if (expiry) {
+      if (archive && expiry) {
         items.push({ ...common, kind: 'contract', due: expiry, next: '核对续签或合同结束情况' });
       }
       const issues = (archiveIssues.get(person.id) ?? []).filter(issue => !expiry || issue.id !== 'current:contract-expired');
-      if (issues.length) {
+      if (archive && issues.length) {
         items.push({ ...common, kind: 'archive', due: null, next: issues.map(issue => issue.message).join('、') });
       }
     }

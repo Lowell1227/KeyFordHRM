@@ -8,14 +8,7 @@ const vue = require('vue');
 const { parse, compileScript, compileTemplate } = require('@vue/compiler-sfc');
 
 function load(relative, dependencies = {}) {
-  const filename = path.resolve(__dirname, '../src', relative);
-  const loaded = new Module(filename, module);
-  loaded.paths = module.paths;
-  loaded.require = name => name in dependencies ? dependencies[name] : module.require(name);
-  loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, filename);
-  return loaded.exports;
+  return require('./module-permissions-loader.cjs').loadSource(relative, dependencies);
 }
 
 const { routes } = load('router/routes.ts');
@@ -73,16 +66,16 @@ for (const sysRole of ['hr', 'system_admin', 'hr_user', 'employee']) {
   });
 }
 
-test('existing archive read/edit and HR/admin permissions stay compatible', () => {
+test('archive abilities and HR/admin roles do not imply recruitment access', () => {
   for (const [sysRole, hrCapabilities, edit] of [
     ['hr', [], true], ['system_admin', [], true], ['hr_user', ['employee_archive_edit'], true], ['hr_user', ['employee_archive_review'], false],
   ]) {
     auth.user = { sysRole, hrCapabilities };
     const permissions = useTalentPermissions();
-    assert.equal(permissions.canRead?.value, true);
-    assert.equal(permissions.canEdit.value, edit);
-    assert.equal(permissions.canExport?.value, true);
-    for (const action of ['canDelete', 'canShare', 'canOnboard']) assert.equal(permissions[action]?.value, edit, action);
+    assert.equal(permissions.canRead?.value, false);
+    assert.equal(permissions.canEdit.value, false);
+    assert.equal(permissions.canExport?.value, false);
+    for (const action of ['canDelete', 'canShare', 'canOnboard']) assert.equal(permissions[action]?.value, false, action);
   }
   auth.user = null;
   assert.equal(useTalentPermissions().canRead?.value, false);
@@ -139,8 +132,8 @@ test('recruitment-only reader cannot see or invoke the list Excel export', async
   assert.equal(view.downloads(), 0);
 });
 
-test('existing archive reviewer keeps list export without gaining editor actions', async t => {
-  const view = talentList(t, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'], isAssessorOnly: false });
+test('explicit recruitment exporter keeps list export without gaining editor actions', async t => {
+  const view = talentList(t, { sysRole: 'employee', hrCapabilities: ['recruitment_export'], isAssessorOnly: false });
   assert.equal(view.buttons().includes('导出应聘记录'), true);
   assert.equal(view.buttons().includes('建档'), false);
   await view.state.exportApplications();

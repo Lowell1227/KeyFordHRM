@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { canAccessRoute, navigationTarget } from '@/router/navigation';
 import { configurationTargets, type ConfigurationTarget } from '@/router/configuration-targets';
 
@@ -19,11 +20,11 @@ const target = computed(() => {
   const to = { path: item.path, query: { ...(typeof scoped === 'string' ? {} : scoped.query), ...('query' in item ? item.query : {}), ...(props.setting === 'personnel-manager' && props.employeeId ? { employeeId: props.employeeId } : {}) } };
   const user = auth.user;
   const resolved = router.resolve(to);
-  const isHrAdministrator = user?.sysRole === 'hr' || user?.sysRole === 'system_admin';
+  const isHrAdministrator = user?.sysRole === 'system_admin';
   if ((props.setting === 'dingtalk-notifications' && !isHrAdministrator)
     || (props.setting === 'improvement-reviewer' && user?.sysRole !== 'system_admin')
-    || (props.setting === 'organization-roles' && !isHrAdministrator && !user?.hrCapabilities?.includes('organization_edit'))
-    || (props.setting === 'personnel-manager' && !isHrAdministrator && !user?.hrCapabilities?.includes('employee_archive_edit'))) {
+    || (props.setting === 'organization-roles' && !hasModuleCapability(user, 'organization_edit'))
+    || (props.setting === 'personnel-manager' && !hasModuleCapability(user, 'employee_archive_edit'))) {
     return { to: help, label: '查看配置方式' };
   }
   const allowed = user && canAccessRoute(resolved, user);

@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { cancelledOnboardingIds, firstHireArrivalCount, firstHireArrivalUnconfirmed } from './cancelled-onboarding-directory';
 import { cancelledFirstHireIdentity } from './cancelled-first-hire-identity';
 import { normalizeEmployeePosition, requireEmployeePosition } from './employee-position-reference';
@@ -124,6 +125,7 @@ export class EmployeeArchivesService {
           sourceSystem: true, validationWarnings: true, talentCandidateId: true, talentApplicationId: true, requiresArrivalConfirmation: true },
       }) : null;
       if (sourceDraft?.sourceSystem === 'archive_assistant_pilot') throw new BadRequestException('测试资料仅可保存待核草稿');
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       if (input.draftId) this.assertDraftVersion(sourceDraft, input.expectedVersion);
       requireEmployeePosition(input.positionId);
       const name = input.name.trim();
@@ -340,6 +342,7 @@ export class EmployeeArchivesService {
         proposed = this.preserveSensitiveProfile(proposed, draft.proposedValue);
         draftVersion = draft.requestVersion;
       }
+      await assertCurrentModuleCapability(tx, operator, source || savedDraft?.sourceSystem === 'archive_assistant_pilot' ? 'employee_archive_edit' : 'employee_lifecycle_manage');
       await this.normalizeSubjectPayload(tx, proposed, {}, this.record(savedDraft?.proposedValue));
       const talentCandidateId = await resolveTalentSource(tx, input.talentCandidateId, savedDraft as any, undefined, input.talentApplicationId);
       const talentApplicationId = await resolveTalentApplicationSource(tx, talentCandidateId, input.talentApplicationId, savedDraft as any);
@@ -694,7 +697,7 @@ export class EmployeeArchivesService {
       }),
       this.prisma.employeeDataChangeRequest.count({ where }),
     ]);
-    const canReadIssues = operator && (hasHrCapability(operator, 'employee_archive_edit') || hasHrCapability(operator, 'employee_archive_review'));
+    const canReadIssues = operator && hasHrCapability(operator, 'employee_archive_view');
     const issueUsers = canReadIssues ? [...new Set(items.filter(item => item.userId && Array.isArray(item.validationWarnings) && item.validationWarnings.length).map(item => item.userId!))] : [];
     const facts = issueUsers.length ? await this.prisma.user.findMany({ where: { id: { in: issueUsers }, deletedAt: null },
       select: { id: true, name: true, employeeNo: true, phone: true, status: true, deptId: true, position: true, entryDate: true, employmentType: true,
@@ -894,10 +897,11 @@ export class EmployeeArchivesService {
     if (request.sourceSystem === 'archive_assistant_pilot' && request.createdById !== operator.id) throw new NotFoundException('申请不存在');
     if (request.intakeType && request.onboardingStatus !== 'effective') {
       if (!this.onboarding) throw new BadRequestException('入职服务未就绪');
-      return this.onboarding.cancelReentry(id, { reason }, operator.id);
+      return this.onboarding.cancelReentry(id, { reason }, operator);
     }
     return this.prisma.$transaction(async (tx) => {
       await lockTalentSource(tx, request.talentCandidateId);
+      await assertCurrentModuleCapability(tx, operator, request.sourceSystem === 'archive_assistant_pilot' ? 'employee_archive_edit' : 'employee_lifecycle_manage');
       if (request.sourceSystem === 'archive_assistant_pilot') {
         const current = await tx.employeeDataChangeRequest.findUnique({ where: { id }, select: { createdById: true } });
         if (current?.createdById !== operator.id) throw new NotFoundException('申请不存在');
@@ -967,7 +971,7 @@ export class EmployeeArchivesService {
       });
     const [enriched] = await this.enrichChangeNames([request]);
     const reopenBlock = request.intakeType === 'new_hire' && request.onboardingStatus === 'cancelled'
-      && operator && hasHrCapability(operator, 'employee_archive_edit')
+      && operator && hasHrCapability(operator, 'employee_lifecycle_manage')
       ? await this.onboarding?.cancelledReopenBlock(request, operator.id) : undefined;
     return { ...employeeDataChangeView(enriched), reopenBlock, events: employeeDataChangeView(events), canResume: this.canResumeApplication(request),
       canCancel: !request.cancelledAt && (request.profileReviewStatus === 'pending' || request.performanceReviewStatus === 'pending'
@@ -1038,6 +1042,32 @@ export class EmployeeArchivesService {
         performance: { ...performance, managerName: performance.managerName ?? userNames.get(String(performance.managerId)) ?? null } };
     };
     return requests.map((request) => ({ ...request, baseValue: enrich(request.baseValue), proposedValue: enrich(request.proposedValue) }));
+  }
+
+  async lifecycleProfile(userId: string) {
+    const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null, accountType: AccountType.employee },
+      select: { id: true, name: true, employeeNo: true, status: true, archivedAt: true, deptId: true, position: true, positionId: true,
+        dept: { select: { id: true, name: true, fullPath: true } },
+        entryDate: true, plannedRegularDate: true, actualRegularDate: true, leaveDate: true, employmentType: true,
+        employmentHistory: { where: approvedEmploymentSourceWhere, orderBy: { effectiveFrom: 'desc' },
+          select: { id: true, company: true, companyText: true, contractSubjectId: true, deptId: true, positionId: true, position: true,
+            jobFamily: true, jobFamilyId: true, jobGrade: true, jobGradeId: true, workLocation: true, workLocationId: true,
+            directManagerId: true, directManager: { select: { id: true, name: true } },
+            plannedRegularDate: true, actualRegularDate: true, probationMonths: true,
+            employmentType: true, employeeStatus: true, effectiveFrom: true, effectiveTo: true, entryDate: true, leaveDate: true } } } });
+    if (!user) throw new NotFoundException('员工不存在');
+    const currentEmployment = selectEmploymentAt(user.employmentHistory, shanghaiBusinessDate()).current
+      ?? user.employmentHistory[0] ?? null;
+    const resignation = await this.prisma.employeeDataChangeRequest.findFirst({ where: { userId,
+      sourceType: 'manual_employment_change', archivedAt: null, cancelledAt: null,
+      proposedValue: { path: ['employee', 'changeType'], equals: 'resignation' } },
+      orderBy: { createdAt: 'desc' }, select: { id: true, requestVersion: true, recordStatus: true, profileReviewStatus: true,
+        performanceReviewStatus: true, proposedValue: true, rejectedReason: true, appliedAt: true, updatedAt: true } });
+    const employee = this.record(this.record(resignation?.proposedValue).employee);
+    return { ...user, currentEmployment, rosterManager: currentEmployment?.directManager ?? null,
+      employeeProfile: null, employeeContracts: [], changeHistory: [], archiveEvents: [],
+      latestResignationReview: resignation ? { ...resignation, proposedValue: { employee: this.pickFields(employee,
+        ['effectiveFrom', 'leaveDate', 'changeType', 'reason', 'employeeStatus']) } } : null };
   }
 
   async findOne(userId: string) {
@@ -1192,7 +1222,7 @@ export class EmployeeArchivesService {
 
   private async submitArchiveChange(userId: string, input: SubmitEmployeeArchiveDraftDto,
     operator: AuthUser, requireBaseVersion = true) {
-    if (!hasHrCapability(operator, 'employee_archive_edit')) throw new ForbiddenException('无权限编辑员工档案');
+    if (!hasHrCapability(operator, 'employee_archive_edit') && !hasHrCapability(operator, 'employee_contract_manage')) throw new ForbiddenException('无权限编辑员工档案');
     return this.withDraftTransaction(async tx => {
       const persisted = await this.persistArchiveChangeWithClient(tx, userId, input, operator, 'submitted', requireBaseVersion);
       if (persisted.request) {
@@ -1213,7 +1243,7 @@ export class EmployeeArchivesService {
   }
 
   async saveArchiveDraft(userId: string, input: SubmitEmployeeArchiveDraftDto, operator: AuthUser) {
-    if (!hasHrCapability(operator, 'employee_archive_edit')) throw new ForbiddenException('无权限编辑员工档案');
+    if (!hasHrCapability(operator, 'employee_archive_edit') && !hasHrCapability(operator, 'employee_contract_manage')) throw new ForbiddenException('无权限编辑员工档案');
     return this.withDraftTransaction(async tx => {
       const { request } = await this.persistArchiveChangeWithClient(tx, userId, input, operator, 'draft');
       if (!request) {
@@ -1243,6 +1273,8 @@ export class EmployeeArchivesService {
     recordStatus: 'draft' | 'submitted',
     requireBaseVersion = true,
   ): Promise<{ request: ReturnType<typeof employeeDataChangeView> | null; directApplied: string[] }> {
+    const currentActor = await assertCurrentModuleCapability(client, operator, 'employee_archive_edit', 'employee_contract_manage');
+    operator = { ...operator, hrCapabilities: currentActor.hrCapabilities };
     if (input.employee.companyText != null && (typeof input.employee.companyText !== 'string'
       || input.employee.companyText.length > 150)) {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '所属公司须为不超过150字的文字',
@@ -1312,6 +1344,21 @@ export class EmployeeArchivesService {
     let baseEmployee = this.employeeReviewData(user, employment);
     let baseProfile = this.profileReviewData(user.employeeProfile);
     const baseContracts = user.employeeContracts.map((contract) => this.contractReviewData(contract));
+    if (!hasHrCapability(operator, 'employee_archive_edit') && (
+      !this.sameReviewRecord(baseEmployee, input.employee, Object.keys(input.employee))
+      || !this.sameReviewRecord(baseProfile, input.profile, Object.keys(input.profile))
+      || (input.performance && !this.sameReviewRecord({ managerId: user.directManagerId }, input.performance, Object.keys(input.performance)))
+    )) throw new ForbiddenException('合同维护权限不能修改员工档案或绩效关系');
+    if (input.contracts) {
+      for (const [index, contract] of input.contracts.entries()) {
+        if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+          throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '合同记录格式不正确',
+            data: { fieldErrors: { [`contracts.${index}`]: '合同记录格式不正确' } } });
+        }
+      }
+    }
+    if (input.contracts && !this.sameContractSet(baseContracts, input.contracts)
+      && !hasHrCapability(operator, 'employee_contract_manage')) throw new ForbiddenException('无权限维护员工合同');
     const directBefore = { ...baseProfile, phone: baseProfile.phone ?? user.phone };
     const finish = async (request: ReturnType<typeof employeeDataChangeView> | null, association = request) => {
       const keys = Object.keys(directChanges);
@@ -1617,7 +1664,10 @@ export class EmployeeArchivesService {
   }
 
   async createEmploymentRecord(userId: string, input: CreateEmploymentRecordInput, operator: AuthUser) {
-    const user = await this.prisma.user.findUnique({
+    if (!hasHrCapability(operator, 'employee_lifecycle_manage')) throw new ForbiddenException('无权限办理员工任职变更');
+    return this.prisma.$transaction(async tx => {
+    await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
+    const user = await tx.user.findUnique({
       where: { id: userId, deletedAt: null },
       include: {
         employeeProfile: true,
@@ -1641,7 +1691,7 @@ export class EmployeeArchivesService {
     }
 
     assertManualEmploymentBoundary({ ...input, currentStatus: user.status });
-    const pendingEmploymentChange = await this.prisma.employeeDataChangeRequest.findFirst({
+    const pendingEmploymentChange = await tx.employeeDataChangeRequest.findFirst({
       where: {
         userId,
         sourceType: 'manual_employment_change',
@@ -1659,7 +1709,7 @@ export class EmployeeArchivesService {
       });
     }
 
-    const overlappingRecords = await this.prisma.employmentRecord.findMany({
+    const overlappingRecords = await tx.employmentRecord.findMany({
       where: {
         userId,
         effectiveFrom: { lte: input.effectiveTo ?? new Date('9999-12-31T00:00:00.000Z') },
@@ -1705,12 +1755,12 @@ export class EmployeeArchivesService {
       reason: input.reason ?? null,
     };
     if (input.contractSubjectId === undefined) delete proposedEmployee.contractSubjectId;
-    await normalizeContractSubject(this.prisma, proposedEmployee as Record<string, unknown>, baseEmployee, 'companyText');
-    await validateContractSubject(this.prisma, proposedEmployee as Record<string, unknown>, baseEmployee, 'companyText');
-    const referenceBase = await normalizeEmployeePosition(this.prisma, proposedEmployee, baseEmployee);
-    await validatePersonnelReferences(this.prisma, { employee: proposedEmployee }, { employee: referenceBase });
+    await normalizeContractSubject(tx, proposedEmployee as Record<string, unknown>, baseEmployee, 'companyText');
+    await validateContractSubject(tx, proposedEmployee as Record<string, unknown>, baseEmployee, 'companyText');
+    const referenceBase = await normalizeEmployeePosition(tx, proposedEmployee, baseEmployee);
+    await validatePersonnelReferences(tx, { employee: proposedEmployee }, { employee: referenceBase });
     const profile = this.profileReviewData(user.employeeProfile);
-    const view = employeeDataChangeView(await this.prisma.employeeDataChangeRequest.create({
+    const view = employeeDataChangeView(await tx.employeeDataChangeRequest.create({
       data: {
         userId,
         employeeNo: user.employeeNo,
@@ -1743,6 +1793,7 @@ export class EmployeeArchivesService {
       },
     }));
     return { ...view, reviewOutcome: 'pending' as const };
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
   async bindDingtalkIdentity(userId: string, input: BindDingtalkIdentityInput, operator: AuthUser) {

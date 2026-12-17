@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { createHmac } from 'crypto';
@@ -5,14 +6,14 @@ import { createHmac } from 'crypto';
 // Missing boundary must fail an assertion during the initial red run.
 let Boundary: any;
 try { Boundary = require('./archive-assistant.service').ArchiveAssistantService; } catch {}
-const viewer: any = { id: 'actor', name: 'HR', sysRole: 'hr', deptId: null, canViewAll: true, isAssessorOnly: false };
+const viewer: any = { hrCapabilities: ['employee_archive_edit', 'employee_archive_review'], authVersion: 0, loginMode: 'formal', id: 'actor', name: 'HR', sysRole: 'hr', deptId: null, canViewAll: true, isAssessorOnly: false };
 const source = { corpId: 'corp', senderStaffId: 'staff', conversationId: 'private', deliveryId: 'event' };
 const key = 'synthetic-test-key';
 
 function fixture() {
   expect(Boundary).toBeDefined();
   const rows: any[] = [], audits: any[] = [];
-  const actor: any = { ...viewer, employeeNo: '312', accountType: 'employee', status: 'active', deletedAt: null, archivedAt: null };
+  const actor: any = { ...viewer, employeeNo: '312', accountType: 'employee', accountAccessState: 'enabled', status: 'active', deletedAt: null, archivedAt: null };
   const binding: any = { id: 'binding', externalUserId: 'staff', status: 'enabled', endedAt: null };
   const tx: any = {
     user: { findUnique: jest.fn(async () => actor) },
@@ -56,10 +57,10 @@ describe('archive assistant controlled synthetic reception', () => {
     expect(f.rows).toHaveLength(0); expect(f.audits).toHaveLength(0);
     expect(Buffer.from(token.split('.')[0], 'base64url').toString()).not.toMatch(/员工|测试|staff|corp|312/);
   });
-  it.each(['disabled', 'role', 'employeeNo', 'deleted', 'archived', 'account', 'status', 'binding', 'employment'])('rejects live access revocation: %s', async kind => {
+  it.each(['disabled', 'capability', 'employeeNo', 'deleted', 'archived', 'account', 'status', 'binding', 'employment'])('rejects live access revocation: %s', async kind => {
     const f = fixture(), token = await f.token();
     if (kind === 'disabled') f.settings.ARCHIVE_ASSISTANT_PILOT_ENABLED = 'false';
-    if (kind === 'role') f.actor.sysRole = 'employee';
+    if (kind === 'capability') f.actor.hrCapabilities = [];
     if (kind === 'employeeNo') f.actor.employeeNo = '313';
     if (kind === 'deleted') f.actor.deletedAt = new Date();
     if (kind === 'archived') f.actor.archivedAt = new Date();
@@ -161,7 +162,7 @@ describe('archive assistant controlled synthetic reception', () => {
   });
   it('blocks submitted pilot approval before applying either scope', async () => {
     const tx: any = { employeeDataChangeRequest: { findUnique: jest.fn(async () => ({ id: 'pilot', requestVersion: 1, sourceSystem: 'archive_assistant_pilot', recordStatus: 'submitted', profileReviewStatus: 'pending', performanceReviewStatus: 'pending' })) } };
-    const service = new EmployeeDataReviewsService({ $transaction: async (fn: any) => fn(tx) } as any);
+    const service = new EmployeeDataReviewsService({ $transaction: async (fn: any) => fn(withModuleActors(tx, [viewer])) } as any);
     const result = await service.approveBatch({ requestIds: ['pilot'], requestVersions: { pilot: 1 }, scopes: ['profile', 'performance'] }, viewer);
     expect(result.failed[0].reason).toBe('测试资料仅可保存待核草稿');
   });

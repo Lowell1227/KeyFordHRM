@@ -61,10 +61,10 @@ describe('local recruitment demands: two-connection PostgreSQL ordering and orig
       ['Synthetic concurrent operator', ['recruitment_edit']],
       ['Synthetic independent demand reviewer', ['recruitment_demand_review']],
     ] as const) {
-      accounts.push(await db.user.create({ data: { name, sysRole: 'employee', status: 'active', hrCapabilities: [...hrCapabilities] } }));
+      accounts.push(await db.user.create({ data: { accountAccessState: 'enabled', name, sysRole: 'employee', status: 'active', hrCapabilities: [...hrCapabilities] } }));
     }
     const [editor, reviewer]: AuthUser[] = accounts.map(row => ({ id: row.id, name: row.name, sysRole: row.sysRole,
-      deptId: null, hrCapabilities: row.hrCapabilities, isAssessorOnly: false, canViewAll: false }));
+      deptId: null, hrCapabilities: row.hrCapabilities, isAssessorOnly: false, canViewAll: false, loginMode: 'formal' as const, authVersion: 0 }));
     let demand = await demands.createLocal({ requestId: suffix, deptId: department.id, positionId: position.id, headcount: 2,
       reason: 'Synthetic concurrency test justification' }, editor);
     expect(demand).toMatchObject({ sourceKind: 'local', sourceState: 'draft', usable: false });

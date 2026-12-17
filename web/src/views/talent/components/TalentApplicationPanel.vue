@@ -15,6 +15,7 @@ import ConfigurationLink from '@/components/common/ConfigurationLink.vue';
 import { applicationStageLabel, applicationNextStep, hiringApplicationIssues, hiringPreflightIssues } from '../application-presentation';
 import { canAccessRoute } from '@/router/navigation';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import type { Department } from '@/types/api.types';
 import {
   APPLICATION_ACTION_LABELS, APPLICATION_STAGE_LABELS,
@@ -37,8 +38,7 @@ const emit = defineEmits<{ changed: []; selected: [application: TalentApplicatio
 const router = useRouter();
 const auth = useAuthStore();
 const { canEdit: canEditRecruitment, canOnboard: canMaintainArchive } = useTalentPermissions();
-const canViewArchive = computed(() => !auth.user?.isAssessorOnly && (canMaintainArchive.value
-  || (auth.user?.sysRole === 'hr_user' && auth.user.hrCapabilities?.includes('employee_archive_review'))));
+const canViewArchive = computed(() => hasModuleCapability(auth.user, 'employee_archive_view'));
 const rows = ref<TalentApplicationView[]>([]), selectedId = ref(''), current = ref<TalentApplicationView | null>(null);
 const loading = ref(false), busy = ref(false), error = ref(''), loadFailed = ref(false), conflict = ref(false);
 const confirming = ref(false), hiringNeedsRefresh = ref(false), actionResult = ref('');

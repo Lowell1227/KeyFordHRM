@@ -1,3 +1,4 @@
+import { assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'node:crypto';
@@ -26,8 +27,8 @@ export class TalentRecruitmentService {
   constructor(private readonly prisma: PrismaService, @Optional() private readonly demands?: RecruitmentDemandsService) {}
 
   private async actor(tx: Prisma.TransactionClient, user: AuthUser) {
-    const actor = await tx.user.findUnique({ where: { id: user.id }, select: actorSelect });
-    if (!actor || !isCurrentRecruitmentActor(actor)) throw new ForbiddenException('当前账号不具备办理资格');
+    const actor = await assertCurrentModuleSession(tx, user);
+    if (!isCurrentRecruitmentActor(actor)) throw new ForbiddenException('当前账号不具备办理资格');
     return actor;
   }
 

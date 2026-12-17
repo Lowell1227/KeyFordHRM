@@ -6,14 +6,14 @@ import type { AuthUser } from '@/common/types/auth.types';
 
 const HR: AuthUser = {
   id: 'hr-1', name: 'Synthetic HR', sysRole: 'hr' as never,
-  deptId: null, isAssessorOnly: false, canViewAll: false,
+  deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: ['recruitment_edit'], authVersion: 0, loginMode: 'formal',
 };
 
 function setup() {
   const prisma = {
     talentFollowUp: { create: jest.fn(), findMany: jest.fn() },
     talentCandidate: { updateMany: jest.fn() },
-    user: { findMany: jest.fn(), findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active' }) },
+    user: { findMany: jest.fn(), findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active', accountType: 'employee', accountAccessState: 'enabled' }) },
     $transaction: jest.fn(),
   };
   const talents = { findActive: jest.fn().mockResolvedValue({ id: 'cand-1' }) };

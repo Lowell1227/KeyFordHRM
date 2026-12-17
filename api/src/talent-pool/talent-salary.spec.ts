@@ -92,7 +92,7 @@ describe('talent yuan DTO contract', () => {
 });
 
 describe('TalentsService yuan salary wiring', () => {
-  const operator = { id: 'hr-one', sysRole: 'hr' } as never;
+  const operator = { id: 'hr-one', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as never;
   function fixture(patch = {}) {
     let row = { id: 'candidate-one', name: '虚构人才', phone: '17000000000', sourceChannel: 'referral', status: 'new',
       deletedAt: null, expectSalaryMin: 5, expectSalaryMax: 8, expectSalaryUnit: 'legacy_k', education: null, educationReferenceDataId: null,
@@ -103,7 +103,7 @@ describe('TalentsService yuan salary wiring', () => {
       update: jest.fn(async ({ data }) => { row = { ...row, ...data }; return row; }),
       findMany: jest.fn(async () => [row]), count: jest.fn(async () => 1),
     }, user: { findFirst: jest.fn(async () => ({ id: 'hr-one' })), findMany: jest.fn(async () => []),
-      findUnique: jest.fn(async () => ({ id: 'hr-one', sysRole: 'hr', status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false })) },
+      findUnique: jest.fn(async () => ({ ...operator as any, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null, isAssessorOnly: false })) },
       $queryRaw: jest.fn(async () => []), auditLog: { create: jest.fn() } };
     prisma.$transaction = jest.fn(async ops => typeof ops === 'function' ? ops(prisma) : Promise.all(ops));
     return { prisma, service: new TalentsService(prisma), row: () => row };
@@ -115,8 +115,8 @@ describe('TalentsService yuan salary wiring', () => {
     expect(f.row()).toMatchObject({ expectSalaryMin: 5500, expectSalaryMax: 5501, expectSalaryUnit: 'yuan' });
     expect(created).toMatchObject({ expectSalaryMin: 5.5, expectSalaryMax: 5.501, expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5501, salaryNeedsReview: false });
     expect(created.editVersion).toBe(talentEditVersion(f.row() as never));
-    expect(await f.service.detail(f.row().id)).toMatchObject({ expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5501 });
-    expect((await f.service.list({ skip: 0, take: 20, salaryMinYuan: 5501 } as never)).items[0]).toMatchObject({ expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5501 });
+    expect(await f.service.detail(f.row().id, operator)).toMatchObject({ expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5501 });
+    expect((await f.service.list({ skip: 0, take: 20, salaryMinYuan: 5501 } as never, operator)).items[0]).toMatchObject({ expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5501 });
     expect(f.prisma.talentCandidate.findMany.mock.calls[0][0].where.AND[0].OR[0]).toEqual({ expectSalaryUnit: 'yuan', expectSalaryMax: { gte: 5501 } });
     const updated = await f.service.update(f.row().id, { expectSalaryMaxYuan: 5502, editVersion: created.editVersion } as never, operator);
     expect(updated).toMatchObject({ expectSalaryMinYuan: 5500, expectSalaryMaxYuan: 5502 });

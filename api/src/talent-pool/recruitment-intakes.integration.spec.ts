@@ -20,6 +20,7 @@ import { backfillStateId, encodeBackfillCursor } from './recruitment-mail-backfi
 import { recruitmentIntakeWorkbenchWhere } from './talent-workbench.service';
 import { RecruitmentDemandApplicationsService } from './recruitment-demand-applications.service';
 import { TalentFollowUpsService } from './talent-follow-ups.service';
+import * as intakeStorageQuota from '@/storage/intake-storage-quota';
 
 describe('resume intake isolated PostgreSQL and HTTP',()=>{
   let container:StartedPostgreSqlContainer|undefined,db:PrismaService,other:PrismaService,app:INestApplication;
@@ -49,8 +50,8 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const accounts:AuthUser[]=[];
     for(const [name,hrCapabilities]of [['Synthetic intake editor',['recruitment_edit']],['Synthetic second intake editor',['recruitment_edit']],
       ['Synthetic demand reviewer',['recruitment_demand_review']],['Synthetic intake viewer',['recruitment_view']],['Synthetic narrow confirmer',['talent_hiring_confirm']]] as const){
-      const row=await db.user.create({data:{name,sysRole:'employee',status:'active',hrCapabilities:[...hrCapabilities]}});
-      accounts.push({id:row.id,name:row.name,sysRole:row.sysRole,hrCapabilities:row.hrCapabilities,deptId:null,isAssessorOnly:false,canViewAll:false} as AuthUser);
+      const row=await db.user.create({data:{name,sysRole:'employee',status:'active',accountType:'employee',accountAccessState:'enabled',authVersion:0,hrCapabilities:[...hrCapabilities]}});
+      accounts.push({id:row.id,name:row.name,sysRole:row.sysRole,hrCapabilities:row.hrCapabilities,deptId:null,isAssessorOnly:false,canViewAll:false,authVersion:row.authVersion,loginMode:'formal'} as AuthUser);
     }
     [editor,second,reviewer,reader,confirmer]=accounts;for(const actor of accounts)identities.set(actor.id,actor);
     deptId=(await db.department.create({data:{name:'Synthetic intake department'}})).id;
@@ -593,9 +594,12 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     }finally{spy.mockRestore();}
   });
   it('retains a private bound object when upload commit succeeds but its acknowledgement is lost',async()=>{
-    const row=await manual(),original=db.$transaction.bind(db);
-    const spy=jest.spyOn(db,'$transaction').mockImplementationOnce((async(...args:unknown[])=>{
-      await (original as (...values:unknown[])=>Promise<unknown>)(...args);throw new Error('Synthetic commit acknowledgement lost');
+    const row=await manual(),original=db.$transaction.bind(db);let acknowledgementLost=false;
+    const spy=jest.spyOn(db,'$transaction').mockImplementation((async(...args:unknown[])=>{
+      const result=await (original as (...values:unknown[])=>Promise<unknown>)(...args);
+      // Authorization now has its own read-only transaction: lose only the file-binding commit acknowledgement.
+      if(!acknowledgementLost&&await other.recruitmentIntakeFile.findFirst({where:{intakeId:row.id}})){acknowledgementLost=true;throw new Error('Synthetic commit acknowledgement lost');}
+      return result;
     }) as never);
     try{await expect(intakes.upload(row.id,row.revision,pdf(),editor)).rejects.toThrow('Synthetic commit acknowledgement lost');}
     finally{spy.mockRestore();}
@@ -617,7 +621,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   });
   it('requires admin approval for an independent seven-day job and allows bounded historical review recovery',async()=>{
     const requestId=randomUUID(),key='recruitment-mail|alimail:'+'a'.repeat(64),normalBefore=await db.recruitmentMailboxState.findUnique({where:{id:'primary'}});
-    const adminRow=await db.user.create({data:{name:'Synthetic historical intake administrator',sysRole:'system_admin',status:'active'}}),admin={...editor,id:adminRow.id,sysRole:'system_admin'} as AuthUser;
+    const adminRow=await db.user.create({data:{name:'Synthetic historical intake administrator',sysRole:'system_admin',status:'active',accountType:'employee',accountAccessState:'enabled',authVersion:0,hrCapabilities:['recruitment_edit']}}),admin={...editor,id:adminRow.id,sysRole:'system_admin',hrCapabilities:adminRow.hrCapabilities,authVersion:adminRow.authVersion,loginMode:'formal'} as AuthUser;
     const source={id:'recruitment-mail',name:'Synthetic inbox',stateId:'primary',sourceKey:key,planBackfill:jest.fn(async(f:string,u:string)=>({from:f,until:u,after:1,maxUid:20,validity:'2'}))};
     (mailbox as any).select=jest.fn(()=>source);(mailbox as any).selectBackfill=jest.fn(scope=>({...source,stateId:backfillStateId(scope.j),readPage:jest.fn(async()=>({mailboxKey:key,authorizedFrom:scope.f,messages:[{...mailPage('alimail:'+'a'.repeat(64)+':2:2').messages[0],receivedAt:new Date(Date.now()-86400000).toISOString(),classification:'uncertain',classificationReason:'Synthetic uncertain history',sender:'fixture@example.invalid',attachmentNames:[]}],nextCursor:null,checkpointCursor:encodeBackfillCursor(scope,'done')})),readMessage:jest.fn(async()=>({mailboxKey:key,authorizedFrom:scope.f,messages:[{...mailPage('alimail:'+'a'.repeat(64)+':2:2').messages[0],receivedAt:new Date(Date.now()-86400000).toISOString()}],nextCursor:null}))}));
     mailbox.status.mockReturnValue({configured:true});
@@ -787,8 +791,8 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const row=await db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:key,messageId:randomUUID(),sourcePartId:'body',receivedAt:date}});
     const bytes=Buffer.from('%PDF-1.4\nfictional\n%%EOF');
     gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({sourceKey:key,readAttachment:async()=>({id:'2',fileName:'fictional.pdf',mimeType:'application/pdf',bytes})});
-    let release!:()=>void,entered!:()=>void,held=true;const ready=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve),query=db.$queryRaw.bind(db);
-    const spy=jest.spyOn(db,'$queryRaw').mockImplementation((async(...args:any[])=>{if(held&&String(args[0]).includes('sum(size)')){held=false;entered();await gate;}return(query as any)(...args);}) as any);
+    let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve),usage=intakeStorageQuota.materialUsage;
+    const spy=jest.spyOn(intakeStorageQuota,'materialUsage').mockImplementationOnce(async client=>{entered();await gate;return usage(client);});
     const first=intakes.extractAttachment(row.id,{expectedRevision:row.revision,partId:'2'},editor);const outcome=first.then(value=>({value}),error=>({error}));
     try{await ready;await expect(intakes.extractAttachment(row.id,{expectedRevision:row.revision,partId:'2'},editor)).rejects.toMatchObject({status:409});}
     finally{release();await outcome;spy.mockRestore();delete gateway.select;delete gateway.sourceForKey;}

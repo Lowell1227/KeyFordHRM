@@ -3,6 +3,7 @@ export const HR_CAPABILITIES = [
   'employee_archive_edit',
   'employee_archive_review',
   'organization_edit',
+  'organization_review',
   'cycle_plan_edit',
   'cycle_plan_review',
   'cycle_terminate',
@@ -17,6 +18,15 @@ export const HR_CAPABILITIES = [
   'recruitment_view',
   'recruitment_edit',
   'recruitment_demand_review',
+  'employee_archive_view',
+  'employee_archive_export',
+  'employee_contract_manage',
+  'employee_lifecycle_manage',
+  'personnel_reference_edit',
+  'recruitment_export',
+  'performance_global_manage',
+  'employee_directory_export',
+  'recruitment_manage',
 ] as const;
 
 export type HrCapability = typeof HR_CAPABILITIES[number];
@@ -24,24 +34,21 @@ export type HrCapability = typeof HR_CAPABILITIES[number];
 export interface HrCapabilitySubject {
   sysRole: string;
   hrCapabilities?: readonly string[] | null;
+  isAssessorOnly?: boolean;
 }
 
 export function hasHrCapability(
   subject: HrCapabilitySubject,
   capability: HrCapability,
 ): boolean {
-  if (capability === 'employee_account_manage') return subject.sysRole === 'system_admin'
-    || (['hr', 'hr_user'].includes(subject.sysRole) && Boolean(subject.hrCapabilities?.includes(capability)));
-  if (capability === 'cycle_terminate' || capability === 'cycle_delete') return ['hr_user', 'hr', 'system_admin'].includes(subject.sysRole)
-    && Boolean(subject.hrCapabilities?.includes(capability));
-  if (capability === 'recruitment_edit' || capability === 'recruitment_demand_review') return Boolean(subject.hrCapabilities?.includes(capability));
-  if (capability === 'recruitment_view') {
-    return subject.sysRole === 'hr' || subject.sysRole === 'system_admin'
-      || Boolean(subject.hrCapabilities?.some(value => value === capability || value === 'recruitment_edit'));
-  }
-  if (capability === 'talent_hiring_confirm') {
-    return subject.sysRole === 'hr' || Boolean(subject.hrCapabilities?.includes(capability));
-  }
-  if (subject.sysRole === 'system_admin' || subject.sysRole === 'hr') return true;
-  return subject.sysRole === 'hr_user' && Boolean(subject.hrCapabilities?.includes(capability));
+  if (subject.isAssessorOnly) return false;
+  const capabilities = subject.hrCapabilities ?? [];
+  if (capabilities.includes(capability)) return true;
+  // Account administration remains part of the independent technical administrator identity.
+  if (capability === 'employee_account_manage' && subject.sysRole === 'system_admin') return true;
+  if (capability === 'employee_archive_view') return capabilities.some(value =>
+    ['employee_archive_edit', 'employee_archive_review', 'employee_archive_export', 'employee_contract_manage'].includes(value));
+  if (capability === 'recruitment_view') return capabilities.some(value => ['recruitment_edit', 'recruitment_export', 'recruitment_manage'].includes(value));
+  if (capability === 'recruitment_edit') return capabilities.includes('recruitment_manage');
+  return false;
 }

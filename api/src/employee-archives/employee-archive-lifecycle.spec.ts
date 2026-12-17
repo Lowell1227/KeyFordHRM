@@ -1,7 +1,8 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { SysRole } from '@prisma/client';
 
-const operator = { id: 'hr', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
+const operator = { id: 'hr', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true, hrCapabilities: ['employee_archive_edit', 'employee_lifecycle_manage'], authVersion: 0, loginMode: 'formal' as const };
 
 describe('employee draft and archive lifecycle', () => {
   it('keeps a previously saved sensitive replacement when a resumed draft sends a blank input', async () => {
@@ -14,6 +15,7 @@ describe('employee draft and archive lifecycle', () => {
     const db = { $transaction: jest.fn(async callback => callback(db)), user: { findUnique: jest.fn().mockResolvedValue(user) },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(existing), update },
       auditLog: { create: jest.fn() } };
+    withModuleActors(db, [operator]);
     const result = await new EmployeeArchivesService(db as any).saveArchiveDraft('u', {
       draftId: 'd', expectedVersion: 1, employee: { name: '员工更名' }, profile: { idNumber: '' },
     }, operator);
@@ -24,6 +26,7 @@ describe('employee draft and archive lifecycle', () => {
   it('restores only archive markers, never employment status, number or binding permissions', async () => {
     const updateMany = jest.fn().mockResolvedValue({ count: 1 });
     const tx = { user: { updateMany }, auditLog: { create: jest.fn() } };
+    withModuleActors(tx, [operator]);
     const db = { $transaction: (run: any) => run(tx) };
     const result = await new EmployeeArchivesService(db as any).restoreRecords(['u'], operator, 'employee');
     expect(result).toMatchObject({ restored: 1, failed: [] });
@@ -34,6 +37,7 @@ describe('employee draft and archive lifecycle', () => {
     const updateMany = jest.fn().mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
     const findUnique = jest.fn(async ({ where }: any) => ({ id: where.id, sourceSystem: null, createdById: operator.id }));
     const tx = { employeeDataChangeRequest: { findUnique, updateMany }, auditLog: { create: jest.fn() } };
+    withModuleActors(tx, [operator]);
     const db = { $transaction: (run: any) => run(tx) };
     const result = await new EmployeeArchivesService(db as any).restoreRecords(['d1', 'd2'], operator, 'draft');
     expect(result).toMatchObject({ restored: 1, succeeded: [{ id: 'd1' }], failed: [{ id: 'd2' }] });

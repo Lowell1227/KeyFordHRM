@@ -5,7 +5,7 @@ import { TALENT_FILE_LIMIT } from './talent.constants';
 import { TalentFilesService } from './talent-files.service';
 import { TalentsService } from './talents.service';
 
-const HR = { id: 'hr-1', name: 'HR', sysRole: 'hr', deptId: null, isAssessorOnly: false, canViewAll: false } as AuthUser;
+const HR = { id: 'recruitment-editor', name: 'Synthetic recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], authVersion: 0, loginMode: 'formal', deptId: null, isAssessorOnly: false, canViewAll: false } as AuthUser;
 const INPUT = { objectKey: 'talent-resume/new.pdf', fileName: 'resume.pdf', mimeType: 'application/pdf', fileSize: 1024 };
 
 function deferred() {
@@ -44,9 +44,10 @@ function setup(initialCount = 0) {
     $transaction: jest.fn(async (run: (tx: any) => Promise<unknown>) => {
       let release: (() => void) | undefined;
       const tx = {
-        user: { findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active' }) },
+        user: { findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active', accountType: 'employee', accountAccessState: 'enabled' }) },
         talentCandidate, talentResumeFile,
         $queryRaw: async (sql: TemplateStringsArray, id: string) => {
+          if (sql.join('?') === 'SELECT id FROM users WHERE id = ?::uuid FOR SHARE') return [{ id }];
           expect(sql.join('?')).toBe('SELECT id FROM talent_candidates WHERE id = ?::uuid FOR UPDATE');
           const previous = locks.get(id) ?? Promise.resolve();
           const current = deferred();

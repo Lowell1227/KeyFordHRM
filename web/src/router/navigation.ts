@@ -4,6 +4,7 @@ import type { BusinessCapabilities, HrCapability } from '@/types/api.types';
 import type { PayrollAccess } from '@/types/payroll.types';
 import type { PayrollReturnTarget } from './payroll-return-context';
 import { companySelectionQuery, parseCompanySelection } from '../views/compensation/payroll/payroll-company-selection';
+import { hasModuleCapability, hasAnyModuleCapability } from '../utils/module-permissions';
 import type {
   NavigationGroup,
   NavigationItem,
@@ -37,8 +38,7 @@ export function navigationTarget(path: string, current: { path: string; query: R
 }
 
 export function canAccessAppealLedger(user: NavigationUser): boolean {
-  return user.sysRole === 'hr' || (user.sysRole === 'hr_user'
-    && Boolean(user.hrCapabilities?.includes('cycle_plan_edit') && user.hrCapabilities.includes('performance_publish')));
+  return hasModuleCapability(user, 'cycle_plan_edit') && hasModuleCapability(user, 'performance_publish');
 }
 
 const moduleDefinitions: Record<
@@ -67,9 +67,7 @@ export function canAccessRoute(
   if (route.meta?.navigation?.module === 'compensation' && !route.meta.payrollOnly
     && access?.enabled && access.subjects.some(subject => subject.capabilities.length)) return false;
   if (route.meta?.talentHiringOnly) return canConfirmHiring(user);
-  if (route.meta?.recruitmentEditorOnly) return !user.isAssessorOnly && (['hr', 'system_admin'].includes(user.sysRole)
-    || Boolean(user.hrCapabilities?.includes('recruitment_edit'))
-    || (user.sysRole === 'hr_user' && Boolean(user.hrCapabilities?.includes('employee_archive_edit'))));
+  if (route.meta?.recruitmentEditorOnly) return hasModuleCapability(user, 'recruitment_edit');
   if (route.meta?.recruitmentDemandOnly) return canReadTalent(user)
     || (!user.isAssessorOnly && Boolean(user.hrCapabilities?.includes('recruitment_demand_review')));
   if (route.meta?.talentPoolOnly) return canReadTalent(user);
@@ -85,24 +83,17 @@ export function canAccessRoute(
   const roles = route.meta?.roles;
   const hrCapabilities = route.meta?.hrCapabilities;
   if (hrCapabilities?.length) {
-    return Boolean(
-      roles?.includes(user.sysRole)
-      || (user.sysRole === 'hr_user' && hrCapabilities.some((item) => user.hrCapabilities?.includes(item))),
-    );
+    return hasAnyModuleCapability(user, hrCapabilities);
   }
-  return !roles || roles.includes(user.sysRole);
+  return !roles || (!user.isAssessorOnly && roles.includes(user.sysRole));
 }
 
 function canConfirmHiring(user: NavigationUser): boolean {
-  return !user.isAssessorOnly && (user.sysRole === 'hr' || Boolean(user.hrCapabilities?.includes('talent_hiring_confirm')));
+  return hasModuleCapability(user, 'talent_hiring_confirm');
 }
 
 function canReadTalent(user: NavigationUser): boolean {
-  return !user.isAssessorOnly && (['hr', 'system_admin'].includes(user.sysRole)
-    || Boolean(user.hrCapabilities?.includes('recruitment_view'))
-    || Boolean(user.hrCapabilities?.includes('recruitment_edit'))
-    || (user.sysRole === 'hr_user' && Boolean(user.hrCapabilities?.some(capability =>
-      capability === 'employee_archive_edit' || capability === 'employee_archive_review'))));
+  return hasModuleCapability(user, 'recruitment_view');
 }
 
 function navigationMeta(route: RouteRecordRaw): NavigationMeta | null {

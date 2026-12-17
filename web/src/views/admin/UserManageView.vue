@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { isHistoricalFirstHire } from '@/utils/onboarding-validation';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router';
 import { isAxiosError } from 'axios';
@@ -31,7 +32,6 @@ import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import EmployeeArchiveIssues from '@/components/common/EmployeeArchiveIssues.vue';
 import { archiveMaintenanceHint } from '@/utils/employee-archive-maintenance';
-import { maintainedHrCapabilities } from '@/utils/business-permissions';
 import type { EmployeeArchiveIssueExemption } from '@/api/employee-archives.api';
 import QueryFilterPanel from '@/components/common/QueryFilterPanel.vue';
 import UserSelect from '@/components/common/UserSelect.vue';
@@ -53,6 +53,7 @@ import EmployeeChangeHistory from './components/EmployeeChangeHistory.vue';
 import PersonnelPendingReviews from './components/PersonnelPendingReviews.vue';
 import PersonnelMoreActions from './components/PersonnelMoreActions.vue';
 import EmployeeAccountPanel from './components/EmployeeAccountPanel.vue';
+import ModulePermissionsPanel from './components/ModulePermissionsPanel.vue';
 import EmployeeAccountSourcesDrawer from './components/EmployeeAccountSourcesDrawer.vue';
 import { accountAccessLabels } from '@/utils/account-access';
 import OnboardingHandoffList from './components/OnboardingHandoffList.vue';
@@ -108,20 +109,21 @@ const employmentTypeLabels: Record<string, string> = {
 };
 
 const activeView = ref<PersonnelView>(props.mode);
-const isSystemAdmin = computed(() => auth.user?.sysRole === 'system_admin');
+const isSystemAdmin = computed(() => auth.user?.sysRole === 'system_admin' && !auth.user.isAssessorOnly);
 const canManageEmployeeAccounts = computed(() => auth.user?.loginMode === 'formal' && auth.user.canManageEmployeeAccounts === true);
 const accountSourcesVisible = ref(false);
 const accountSaving = ref(false);
-const hasHrCapability = (capability: HrCapability) => (
-  ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
-  || Boolean(auth.user?.hrCapabilities?.includes(capability))
-);
+const hasHrCapability = (capability: HrCapability) => hasModuleCapability(auth.user, capability);
 const canEditArchive = computed(() => hasHrCapability('employee_archive_edit'));
 const canReviewArchive = computed(() => hasHrCapability('employee_archive_review'));
-const canViewArchive = computed(() => canEditArchive.value || canReviewArchive.value);
+const canViewArchive = computed(() => hasHrCapability('employee_archive_view'));
+const canManageLifecycle = computed(() => hasHrCapability('employee_lifecycle_manage'));
+const canManageContracts = computed(() => hasHrCapability('employee_contract_manage'));
+const canExportRoster = computed(() => hasHrCapability('employee_archive_export') || hasHrCapability('employee_directory_export'));
+const canViewPersonnelWorkflow = computed(() => canViewArchive.value || canManageLifecycle.value || canReviewArchive.value);
 const canEditOrganization = computed(() => hasHrCapability('organization_edit'));
-const accountManagementOnly = computed(() => canManageEmployeeAccounts.value && !canViewArchive.value && !canEditOrganization.value && !isSystemAdmin.value);
-const canReviewDepartmentChanges = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? ''));
+const canReviewDepartmentChanges = computed(() => hasHrCapability('organization_review'));
+const accountManagementOnly = computed(() => canManageEmployeeAccounts.value && !canViewPersonnelWorkflow.value && !canEditOrganization.value && !canReviewDepartmentChanges.value && !isSystemAdmin.value);
 
 const roleLabels: Record<SysRole, string> = {
   system_admin: '系统管理员',
@@ -180,32 +182,6 @@ function systemPermissionLabel(user: Pick<ManagedUser, 'sysRole' | 'systemPermis
 function businessIdentityText(identity: BusinessIdentity): string {
   return formatBusinessIdentityLabel(identity);
 }
-
-const hrCapabilityOptions: { label: string; value: HrCapability }[] = [
-  { label: '员工档案编辑', value: 'employee_archive_edit' },
-  { label: '员工档案审核', value: 'employee_archive_review' },
-  { label: '组织架构编辑', value: 'organization_edit' },
-  { label: '考核周期创建与编辑', value: 'cycle_plan_edit' },
-  { label: '考核周期审核', value: 'cycle_plan_review' },
-  { label: '考核周期终止（独立授权）', value: 'cycle_terminate' },
-  { label: '考核周期删除（独立授权）', value: 'cycle_delete' },
-  { label: '绩效校准', value: 'performance_calibration' },
-  { label: '结果公示', value: 'performance_publish' },
-  { label: '绩效流程全局查看', value: 'performance_lifecycle_view' },
-  { label: '绩效流程终止', value: 'performance_lifecycle_terminate' },
-  { label: '绩效记录删除', value: 'performance_lifecycle_delete' },
-  { label: '转正管理与 HR 审批', value: 'confirmation_manage' },
-  { label: '招聘查看', value: 'recruitment_view' },
-  { label: '招聘经办', value: 'recruitment_edit' },
-  { label: '招聘需求审核', value: 'recruitment_demand_review' },
-  { label: '人才录用确认', value: 'talent_hiring_confirm' },
-];
-
-const personCapabilityGroups = [
-  { label: '档案与组织', options: hrCapabilityOptions.filter(item => ['employee_archive_edit', 'employee_archive_review', 'organization_edit', 'confirmation_manage'].includes(item.value)) },
-  { label: '招聘', options: hrCapabilityOptions.filter(item => item.value.startsWith('recruitment_') || item.value === 'talent_hiring_confirm') },
-  { label: '绩效', options: hrCapabilityOptions.filter(item => !['employee_archive_edit', 'employee_archive_review', 'organization_edit', 'confirmation_manage', 'talent_hiring_confirm'].includes(item.value) && !item.value.startsWith('recruitment_')) },
-];
 
 function directoryStatus(person: { status: UserStatus; cancelledOnboardingId?: string }) {
   return person.cancelledOnboardingId ? '入职已取消' : statusLabels[person.status];
@@ -300,10 +276,10 @@ const isApplicationsCategory = computed(() => isArchiveApplications.value || (ac
 const isReviewsCategory = computed(() => activeView.value === 'processing' && processingCategory.value === 'reviews');
 const visibleProcessingCategoryOptions = computed(() => processingCategoryOptions.filter((item) => (
   item.value === 'applications' || item.value === 'arrivals'
-    ? canViewArchive.value
+    ? canViewPersonnelWorkflow.value
     : item.value === 'reviews'
-      ? canReviewArchive.value
-      : canEditArchive.value
+      ? canReviewArchive.value || canReviewDepartmentChanges.value
+      : (canEditArchive.value || canManageLifecycle.value)
 )));
 const canSelectEmployeesForArchive = computed(() => (
   canEditArchive.value && (isResignedCategory.value || userArchiveView.value)
@@ -548,7 +524,7 @@ const rosterExportQuery = ref<UserQuery>({});
 const rosterExportTotal = ref(0);
 
 function openRosterExport() {
-  if (!appliedUserQuery.value || userLoading.value || userLoadError.value || isApplicationsCategory.value) return;
+  if (!canExportRoster.value || !appliedUserQuery.value || userLoading.value || userLoadError.value || isApplicationsCategory.value) return;
   rosterExportQuery.value = { ...appliedUserQuery.value };
   rosterExportTotal.value = userTotal.value;
   rosterExportVisible.value = true;
@@ -694,10 +670,10 @@ async function jumpToIssue(item: IssueItem) {
     orgMemberPage.value = 1;
     await loadOrgMembers();
     const dept = flattenedDepartments.value.find((row) => row.id === item.deptId) ?? null;
-    if (dept && item.action === 'open-leader' && isSystemAdmin.value) {
+    if (dept && item.action === 'open-leader' && canEditOrganization.value) {
       openLeaderDialog(dept);
     }
-    if (dept && item.action === 'open-approver' && isSystemAdmin.value) {
+    if (dept && item.action === 'open-approver' && canEditOrganization.value) {
       openApproverDialog(dept);
     }
     return;
@@ -809,7 +785,7 @@ function unfinishedArchiveChange(archive: EmployeeArchive) {
 
 async function startArchiveEdit(reload = false) {
   const current = employeeArchiveDrawer.value.data;
-  if (!current || !canEditArchive.value || archiveReadOnly.value || archiveEntryLoading.value || archiveEditSaving.value
+  if (!current || !(archiveContractOnly.value ? canManageContracts.value : canEditArchive.value) || archiveReadOnly.value || archiveEntryLoading.value || archiveEditSaving.value
     || (archiveEditing.value && !reload)) return;
   const generation = ++archiveLoadGeneration;
   archiveEntryLoading.value = true;
@@ -861,6 +837,7 @@ async function reloadArchiveEdit() {
 }
 
 async function startContractAction(action: 'create' | 'renew' | 'transfer' | 'historical' | 'materials' | 'edit' | 'remove', contractId?: string) {
+  if (!canManageContracts.value) return;
   archiveContractOnly.value = true;
   await startArchiveEdit();
   if (!archiveEditing.value) return;
@@ -1160,7 +1137,7 @@ const applicationGroups = computed(() => {
 const pagedApplicationGroups = computed(() => applicationGroups.value.slice((userPage.value - 1) * userPageSize.value, userPage.value * userPageSize.value));
 
 async function loadApplications() {
-  if (!canViewArchive.value) return;
+  if (!canViewPersonnelWorkflow.value) return;
   applicationsLoading.value = true;
   applicationsError.value = '';
   try {
@@ -1186,7 +1163,7 @@ function applicationEffectiveDate(request: EmployeeDataReview) {
 }
 
 function applicationActionLabel(request: EmployeeDataReview) {
-  return canReviewArchive.value && isPendingArrival(request) ? '确认到岗' : '查看办理详情';
+  return canManageLifecycle.value && isPendingArrival(request) ? '确认到岗' : '查看办理详情';
 }
 
 function currentApplications(row: ManagedUser): EmployeeDataReview[] {
@@ -1234,12 +1211,13 @@ function closeApplication() {
 }
 
 function chooseLifecycleEmployee(kind: 'resignation' | 'reentry') {
+  if (!canManageLifecycle.value) return;
   lifecycleAction.value = { visible: true, kind, userId: undefined, loading: false, error: '' };
 }
 
 async function startLifecycleAction() {
   const action = lifecycleAction.value;
-  if (!action.userId || action.loading) return;
+  if (!canManageLifecycle.value || !action.userId || action.loading) return;
   action.loading = true;
   action.error = '';
   try {
@@ -1249,7 +1227,7 @@ async function startLifecycleAction() {
       openEmployeeReentry(user);
     } else {
       if (!['active', 'probation'].includes(user.status)) { action.error = '仅在职或试用期人员可办理离职。'; return; }
-      const archive = await employeeArchivesApi.getArchive(user.id);
+      const archive = await lifecycleProfile(user.id);
       openEmploymentRecord(archive, 'resignation');
     }
     action.visible = false;
@@ -1265,8 +1243,12 @@ function afterArrivalConfirmed(request: EmployeeOnboardingResult) {
   window.dispatchEvent(new CustomEvent('personnel-data-changed'));
 }
 
+function canEditApplication(request: EmployeeDataReview) {
+  return isPersonnelLifecycleRequest(request) ? canManageLifecycle.value : canEditArchive.value;
+}
+
 async function resumeApplication(request: EmployeeDataReview) {
-  if (!canEditArchive.value || applicationSaving.value) return;
+  if (!canEditApplication(request) || applicationSaving.value) return;
   if (canReviseArrivalDate(request) && (request.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(request))) {
     await openApplication(request.id);
     return;
@@ -1396,6 +1378,7 @@ const orgDragEnabled = ref(false);
 let orgLongPressTimer: ReturnType<typeof setTimeout> | null = null;
 
 function openEmployeeCreate() {
+  if (!canManageLifecycle.value) return;
   talentPrefillGeneration++;
   talentCreatePrefill.value = null;
   archiveIssueContext.value = null;
@@ -1413,7 +1396,7 @@ async function applyTalentCreatePrefill() {
   const id = route.query.talentId;
   const applicationId = route.query.talentApplicationId;
   talentPrefillError.value = '';
-  if (props.mode !== 'processing' || !canEditArchive.value || typeof id !== 'string' || !id) return;
+  if (props.mode !== 'processing' || !canManageLifecycle.value || typeof id !== 'string' || !id) return;
   try {
     const candidate = await talentPoolApi.detail(id);
     if (typeof applicationId !== 'string' || !applicationId) throw new Error('Missing recruitment application');
@@ -1441,6 +1424,7 @@ function openNextCreateDraft() {
 }
 
 function openEmployeeReentry(row: ManagedUser) {
+  if (!canManageLifecycle.value) return;
   reentryTalentCandidateId.value = undefined;
   reentryTalentApplicationId.value = undefined;
   employeeReentryEmployee.value = row;
@@ -1455,7 +1439,7 @@ async function openPendingOnboarding(row: ManagedUser) {
   let request = currentApplications(row).find((item) => item.intakeType);
   if (!request) request = await employeeArchivesApi.getCurrentReentry(row.id) ?? undefined;
   if (!request) {
-    const archive = await employeeArchivesApi.getArchive(row.id);
+    const archive = await lifecycleProfile(row.id);
     request = archive.changeHistory?.find((item) => item.intakeType && item.onboardingStatus === 'pending_entry');
   }
   if (request) await openApplication(request.id);
@@ -1568,6 +1552,7 @@ function draftMissingLabel(draft: EmployeeDataReview) {
 }
 
 async function deleteDraft(draft: EmployeeDataReview) {
+  if (!canEditApplication(draft)) return;
   try {
     await ElMessageBox.confirm(
       `确认删除“${draftObjectLabel(draft)}”草稿？删除后将从草稿列表移除，不影响正式员工档案。`,
@@ -1591,7 +1576,7 @@ async function deleteDraft(draft: EmployeeDataReview) {
 }
 
 async function continueDraft(draft: EmployeeDataReview): Promise<boolean> {
-  if (!canEditArchive.value || applicationSaving.value) return false;
+  if (!canEditApplication(draft) || applicationSaving.value) return false;
   if (canReviseArrivalDate(draft) && (draft.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(draft))) {
     await openApplication(draft.id);
     return true;
@@ -1613,6 +1598,11 @@ async function continueDraft(draft: EmployeeDataReview): Promise<boolean> {
     createDraftQueue.value = draftDialog.value.items.filter(request => request.sourceType === 'manual_employee_create');
     employeeCreateDraft.value = draft;
     employeeCreateDrawerVisible.value = true;
+    return true;
+  }
+  if (draft.userId && isPersonnelLifecycleRequest(draft)) {
+    if (draft.intakeType === 'reentry' || draft.sourceType === 'manual_reentry') await openEmployeeReentryById(draft.userId);
+    else { const archive = await lifecycleProfile(draft.userId); await openEmploymentRecord(archive, 'resignation'); }
     return true;
   }
   if (!draft.userId) {
@@ -1658,7 +1648,7 @@ function archiveCurrentSelection() {
 }
 
 async function openEmploymentRecord(archive: EmployeeArchive, mode: 'default' | 'resignation' = 'default') {
-  if (!canEditArchive.value) return;
+  if (!canManageLifecycle.value) return;
   const fromArchive = employeeArchiveDrawer.value.visible;
   const generation = archiveLoadGeneration;
   if (fromArchive && !await prepareArchiveLeave()) return;
@@ -1735,10 +1725,15 @@ async function resumeResignationAfterDepartment() {
     && !employeeArchiveDrawer.value.visible && !employmentRecordDrawerVisible.value) employmentRecordDrawerVisible.value = true;
 }
 
+async function lifecycleProfile(id: string) {
+  return canViewArchive.value ? employeeArchivesApi.getArchive(id) : employeeArchivesApi.getLifecycleProfile(id);
+}
+
 async function openResignation(row: ManagedUser) {
+  if (!canManageLifecycle.value) return;
   const generation = ++archiveLoadGeneration;
   try {
-    const archive = await employeeArchivesApi.getArchive(row.id);
+    const archive = await lifecycleProfile(row.id);
     if (generation !== archiveLoadGeneration) return;
     openEmploymentRecord(archive, 'resignation');
   } catch {
@@ -1910,57 +1905,6 @@ const personSettingsDialog = ref({
 });
 let managerLookupRequestId = 0;
 
-function setPerformanceSpecialist(enabled: string | number | boolean) {
-  const capabilities = new Set(personSettingsDialog.value.hrCapabilities);
-  for (const capability of ['cycle_plan_edit', 'performance_publish'] as const) {
-    if (enabled) capabilities.add(capability);
-    else capabilities.delete(capability);
-  }
-  personSettingsDialog.value.hrCapabilities = [...capabilities];
-}
-
-function setTalentHiringConfirmation(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'talent_hiring_confirm');
-  if (enabled === true) capabilities.push('talent_hiring_confirm');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setRecruitmentViewing(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'recruitment_view');
-  if (enabled === true) capabilities.push('recruitment_view');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setRecruitmentEditing(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'recruitment_edit');
-  if (enabled === true) capabilities.push('recruitment_edit');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setRecruitmentDemandReview(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'recruitment_demand_review');
-  if (enabled === true) capabilities.push('recruitment_demand_review');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setCycleTermination(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'cycle_terminate');
-  if (enabled === true) capabilities.push('cycle_terminate');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setCycleDeletion(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'cycle_delete');
-  if (enabled === true) capabilities.push('cycle_delete');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
-function setEmployeeAccountManagement(enabled: string | number | boolean) {
-  const capabilities: HrCapability[] = personSettingsDialog.value.hrCapabilities.filter(item => item !== 'employee_account_manage');
-  if (enabled === true) capabilities.push('employee_account_manage');
-  personSettingsDialog.value.hrCapabilities = capabilities;
-}
-
 function toggleOrgMemberSelection(item: ManagedUser, checked: boolean) {
   selectedOrgMembers.value = checked
     ? [...selectedOrgMembers.value.filter((row) => row.id !== item.id), item]
@@ -1971,6 +1915,7 @@ async function openPersonSettingsDialog(row: ManagedUser) {
   if (personSettingsDialog.value.visible && !await preparePersonSettingsLeave()) return;
   personSettingsError.value = '';
   accountFormDirty.value = false;
+  moduleFormDirty.value = false;
   personSettingsTab.value = canManageEmployeeAccounts.value ? 'account' : isSystemAdmin.value ? 'permissions' : 'performance';
   personSettingsDialog.value = {
     visible: true,
@@ -2023,19 +1968,18 @@ const selectedManagerRelationChanged = computed(() =>
 const personSettingsTab = ref('account');
 const personSettingsError = ref('');
 const accountFormDirty = ref(false);
-const personPermissionsDirty = computed(() => isSystemAdmin.value && (
-  personSettingsDialog.value.sysRole !== personSettingsDialog.value.originalSysRole
-  || JSON.stringify(maintainedHrCapabilities(personSettingsDialog.value.sysRole, personSettingsDialog.value.hrCapabilities))
-    !== JSON.stringify([...personSettingsDialog.value.originalHrCapabilities].sort())
-));
+const moduleFormDirty = ref(false);
+const moduleSaving = ref(false);
+const personPermissionsDirty = computed(() => isSystemAdmin.value && personSettingsDialog.value.sysRole !== personSettingsDialog.value.originalSysRole);
 const personSettingsDirtyLabels = computed(() => [
-  ...(personPermissionsDirty.value ? ['系统权限'] : []),
+  ...(personPermissionsDirty.value ? ['系统管理员身份'] : []),
+  ...(moduleFormDirty.value ? ['模块权限'] : []),
   ...(selectedManagerRelationChanged.value ? ['绩效关系'] : []),
   ...(accountFormDirty.value ? ['账号操作'] : []),
 ]);
 
 async function preparePersonSettingsLeave(): Promise<boolean> {
-  if (accountSaving.value || personSettingsDialog.value.saving) return false;
+  if (accountSaving.value || moduleSaving.value || personSettingsDialog.value.saving) return false;
   if (!personSettingsDialog.value.visible || !personSettingsDirtyLabels.value.length) return true;
   try {
     await ElMessageBox.confirm(`尚有未保存内容：${personSettingsDirtyLabels.value.join('、')}。离开将放弃这些修改。`, '有未保存的修改', {
@@ -2050,27 +1994,24 @@ async function closePersonSettings(done?: () => void) {
   done?.();
 }
 function beforePersonSettingsUnload(event: BeforeUnloadEvent) {
-  if (!personSettingsDialog.value.visible || (!personSettingsDirtyLabels.value.length && !accountSaving.value && !personSettingsDialog.value.saving)) return;
+  if (!personSettingsDialog.value.visible || (!personSettingsDirtyLabels.value.length && !accountSaving.value && !moduleSaving.value && !personSettingsDialog.value.saving)) return;
   event.preventDefault(); event.returnValue = '';
 }
 onMounted(() => window.addEventListener('beforeunload', beforePersonSettingsUnload));
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforePersonSettingsUnload));
 
 async function confirmPersonSettings() {
-  if (auth.user?.loginMode !== 'formal' || !isSystemAdmin.value || personSettingsDialog.value.saving || accountSaving.value) return;
+  if (auth.user?.loginMode !== 'formal' || !isSystemAdmin.value || personSettingsDialog.value.saving || accountSaving.value || moduleSaving.value) return;
   if (!personSettingsDialog.value.userId || !personPermissionsDirty.value) return;
   personSettingsDialog.value.saving = true;
   personSettingsError.value = '';
   try {
-    const nextHrCapabilities = maintainedHrCapabilities(personSettingsDialog.value.sysRole, personSettingsDialog.value.hrCapabilities);
-    await usersApi.updateSettings(personSettingsDialog.value.userId, { sysRole: personSettingsDialog.value.sysRole, hrCapabilities: nextHrCapabilities });
+    await usersApi.updateSettings(personSettingsDialog.value.userId, { sysRole: personSettingsDialog.value.sysRole });
     personSettingsDialog.value.originalSysRole = personSettingsDialog.value.sysRole;
-    personSettingsDialog.value.hrCapabilities = [...nextHrCapabilities];
-    personSettingsDialog.value.originalHrCapabilities = [...nextHrCapabilities];
-    ElMessage.success('系统权限已保存');
+    ElMessage.success('系统管理员身份已保存');
     await Promise.allSettled([loadUsers(), loadOrgMembers()]);
   } catch {
-    personSettingsError.value = '系统权限未保存，请核对错误提示后重试。本次输入已保留。';
+    personSettingsError.value = '系统管理员身份未保存，请核对错误提示后重试。本次输入已保留。';
   } finally { personSettingsDialog.value.saving = false; }
 }
 async function savePersonPerformance() {
@@ -2202,7 +2143,7 @@ watch(() => [route.query.employeeId, props.mode, canViewArchive.value] as const,
   void openEmployeeArchive({ id });
 }, { immediate: true });
 
-watch(() => [route.query.talentId, route.query.talentApplicationId, props.mode, canEditArchive.value], () => { void applyTalentCreatePrefill(); }, { immediate: true });
+watch(() => [route.query.talentId, route.query.talentApplicationId, props.mode, canManageLifecycle.value], () => { void applyTalentCreatePrefill(); }, { immediate: true });
 
 watch(() => [route.query.tab, props.mode], () => {
   if (props.mode === 'processing') {
@@ -2281,11 +2222,11 @@ onBeforeUnmount(() => {
               >归档</el-button>
               <el-button v-if="canEditArchive && userArchiveView" :disabled="selectedArchiveCount === 0" @click="restoreSelection()">取消归档</el-button>
             </template>
-            <template v-else-if="canEditArchive">
+            <template v-else-if="canManageLifecycle">
               <el-button type="primary" @click="openEmployeeCreate">办理入职</el-button>
               <el-button @click="chooseLifecycleEmployee('resignation')">办理离职</el-button>
             </template>
-            <el-button v-if="activeView !== 'processing' && canReviewArchive" @click="router.push({ path: '/entry-exit', query: { tab: 'reviews', category: activeView === 'org' ? 'department' : 'employee' } })">待我审核</el-button>
+            <el-button v-if="activeView !== 'processing' && (canReviewArchive || canReviewDepartmentChanges)" @click="router.push({ path: '/entry-exit', query: { tab: 'reviews', category: activeView === 'org' || !canReviewArchive ? 'department' : 'employee' } })">待我审核</el-button>
             <el-button :icon="Search" @click="refreshCurrentView">刷新</el-button>
             <el-button v-if="activeView === 'users' && canManageEmployeeAccounts" @click="accountSourcesVisible = true">测试来源</el-button>
           </div>
@@ -2365,7 +2306,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="dept-summary__side">
               <span class="dept-path">{{ selectedDept.fullPath || '未维护完整路径' }}</span>
-              <div v-if="(isSystemAdmin || canEditOrganization) && !selectedOrgIsUnassigned" class="dept-summary__actions">
+              <div v-if="canEditOrganization && !selectedOrgIsUnassigned" class="dept-summary__actions">
                 <el-button v-if="canEditOrganization" type="primary" size="small" @click="openDepartmentEdit(selectedDept)">编辑</el-button>
                 <el-button v-if="canEditOrganization" plain type="danger" size="small" @click="removeDepartment(selectedDept)">停用</el-button>
               </div>
@@ -2500,7 +2441,7 @@ onBeforeUnmount(() => {
             <el-button type="primary" @click="onUserQueryChange">查询</el-button>
             <el-button @click="resetUserFilters">重置</el-button>
             <el-button
-              v-if="activeView === 'users' && !isApplicationsCategory && canViewArchive"
+              v-if="activeView === 'users' && !isApplicationsCategory && canExportRoster"
               :disabled="userLoading || !!userLoadError || !appliedUserQuery"
               @click="openRosterExport"
             >导出花名册</el-button>
@@ -2628,14 +2569,14 @@ onBeforeUnmount(() => {
                 <template #default="{ row }">
                   <el-button v-if="canViewArchive" link type="primary" size="small" @click="openEmployeeArchive(row as ManagedUser)">查看档案</el-button>
                   <el-button
-                    v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
+                    v-if="canManageLifecycle && !userArchiveView && ['active', 'probation'].includes((row as ManagedUser).status)"
                     link
                     type="primary"
                     size="small"
                     @click="openResignation(row as ManagedUser)"
                   >办理离职</el-button>
-                  <el-button v-if="canEditArchive && ((row as ManagedUser).status === 'resigned' || (row as ManagedUser).archivedAt)" link type="primary" size="small" @click="openEmployeeReentry(row as ManagedUser)">办理再入职</el-button>
-                  <el-button v-else-if="(canEditArchive || (canViewArchive && (row as ManagedUser).cancelledOnboardingId)) && (row as ManagedUser).status === 'pending_entry'" link type="primary" size="small" @click="openPendingOnboarding(row as ManagedUser)">{{ (row as ManagedUser).cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
+                  <el-button v-if="canManageLifecycle && ((row as ManagedUser).status === 'resigned' || (row as ManagedUser).archivedAt)" link type="primary" size="small" @click="openEmployeeReentry(row as ManagedUser)">办理再入职</el-button>
+                  <el-button v-else-if="(canManageLifecycle || (canViewArchive && (row as ManagedUser).cancelledOnboardingId)) && (row as ManagedUser).status === 'pending_entry'" link type="primary" size="small" @click="openPendingOnboarding(row as ManagedUser)">{{ (row as ManagedUser).cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
                   <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(row as ManagedUser)" link type="primary" size="small" @click="archiveEmployee(row as ManagedUser)">归档</el-button>
                   <span v-else-if="canEditArchive && archiveBlockedByApplication(row as ManagedUser)" class="muted-text">完成办理后可归档</span>
                   <el-button v-if="canEditArchive && userArchiveView" link type="primary" size="small" @click="restoreSelection(row.id)">取消归档</el-button>
@@ -2661,9 +2602,9 @@ onBeforeUnmount(() => {
               <div v-if="canManageEmployeeAccounts" class="mobile-result-field"><span class="mobile-result-field__label">账号状态</span><span class="mobile-result-field__value">{{ item.accountAccessState ? accountAccessLabels[item.accountAccessState] : '独立账号' }}</span></div>
               <template #actions>
                 <el-button v-if="canViewArchive" link type="primary" @click="openEmployeeArchive(item)">查看档案</el-button>
-                <el-button v-if="canEditArchive && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openResignation(item)">办理离职</el-button>
-                <el-button v-if="canEditArchive && (item.status === 'resigned' || item.archivedAt)" link type="primary" @click="openEmployeeReentry(item)">办理再入职</el-button>
-                <el-button v-else-if="(canEditArchive || (canViewArchive && item.cancelledOnboardingId)) && item.status === 'pending_entry'" link type="primary" @click="openPendingOnboarding(item)">{{ item.cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
+                <el-button v-if="canManageLifecycle && !userArchiveView && ['active', 'probation'].includes(item.status)" link type="primary" @click="openResignation(item)">办理离职</el-button>
+                <el-button v-if="canManageLifecycle && (item.status === 'resigned' || item.archivedAt)" link type="primary" @click="openEmployeeReentry(item)">办理再入职</el-button>
+                <el-button v-else-if="(canManageLifecycle || (canViewArchive && item.cancelledOnboardingId)) && item.status === 'pending_entry'" link type="primary" @click="openPendingOnboarding(item)">{{ item.cancelledOnboardingId ? '查看取消记录' : '查看入职流程' }}</el-button>
                 <el-button v-if="canEditArchive && isResignedCategory && canArchiveEmployee(item)" link type="primary" @click="archiveEmployee(item)">归档</el-button>
                 <span v-else-if="canEditArchive && archiveBlockedByApplication(item)" class="muted-text">完成办理后可归档</span>
                 <el-button v-if="canEditArchive && userArchiveView" link type="primary" @click="restoreSelection(item.id)">取消归档</el-button>
@@ -2720,8 +2661,8 @@ onBeforeUnmount(() => {
               </el-table-column>
               <el-table-column label="操作" width="150" fixed="right">
                 <template #default="{ row }">
-                  <el-button v-if="canEditArchive" link type="primary" @click="continueDraft(row as EmployeeDataReview)">继续编辑</el-button>
-                  <el-button v-if="canEditArchive" link type="danger" :loading="draftDeletingId === row.id" @click="deleteDraft(row as EmployeeDataReview)">删除</el-button>
+                  <el-button v-if="canEditApplication(row as EmployeeDataReview)" link type="primary" @click="continueDraft(row as EmployeeDataReview)">继续编辑</el-button>
+                  <el-button v-if="canEditApplication(row as EmployeeDataReview)" link type="danger" :loading="draftDeletingId === row.id" @click="deleteDraft(row as EmployeeDataReview)">删除</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -2738,7 +2679,7 @@ onBeforeUnmount(() => {
               <div v-if="draftMissingLabel(item)" class="mobile-result-field"><span class="mobile-result-field__label">待补充</span><span class="mobile-result-field__value">{{ draftMissingLabel(item).replace('待补充：', '') }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">最后更新</span><span class="mobile-result-field__value">{{ formatDateTime(item.updatedAt) }}</span></div>
               <div class="mobile-result-field"><span class="mobile-result-field__label">创建人</span><span class="mobile-result-field__value">{{ item.createdBy?.name || '未知' }}</span></div>
-              <template v-if="canEditArchive" #actions>
+              <template v-if="canEditApplication(item)" #actions>
                 <el-button link type="primary" @click="continueDraft(item)">继续编辑</el-button>
                 <el-button link type="danger" :loading="draftDeletingId === item.id" @click="deleteDraft(item)">删除</el-button>
               </template>
@@ -2951,7 +2892,7 @@ onBeforeUnmount(() => {
                 <h3>任职历史</h3>
                 <span>支持历史补录和未来生效；重叠只提醒，不覆盖记录</span>
               </div>
-              <el-button v-if="canEditArchive && !archiveReadOnly" :disabled="Boolean(resignationDepartmentEmployeeId)" @click="openEmploymentRecord(employeeArchiveDrawer.data)">新增任职记录</el-button>
+              <el-button v-if="canManageLifecycle && !archiveReadOnly" :disabled="Boolean(resignationDepartmentEmployeeId)" @click="openEmploymentRecord(employeeArchiveDrawer.data)">新增任职记录</el-button>
               <span v-if="resignationDepartmentEmployeeId" class="muted-text">请先返回离职办理，再新增其他任职记录。</span>
             </div>
             <el-tag v-if="employeeArchiveDrawer.data.employmentWarnings?.length" type="warning" effect="plain" size="small">{{ employeeArchiveDrawer.data.employmentWarnings.join('；') }}</el-tag>
@@ -2995,7 +2936,7 @@ onBeforeUnmount(() => {
           <section v-if="!archiveEditing && archiveSection === 'contracts'" class="employee-archive__section">
             <div class="section-head contract-section-heading">
               <div><h3>合同记录</h3><p>按合同日期展示，历史记录保留；修改后保存即可生效。</p></div>
-              <div v-if="canEditArchive && !archiveReadOnly && !archivePendingRequest" class="contract-business-actions">
+              <div v-if="canManageContracts && !archiveReadOnly && !archivePendingRequest" class="contract-business-actions">
                 <el-button type="primary" :disabled="archiveEntryLoading" @click="startContractAction('create')">录入合同</el-button>
                 <el-button :disabled="archiveEntryLoading" @click="startContractAction('historical')">补录合同</el-button>
                 <el-button v-if="activeArchiveDraft" :disabled="archiveEntryLoading" @click="startContractAction('edit')">继续草稿</el-button>
@@ -3023,7 +2964,7 @@ onBeforeUnmount(() => {
                   <p v-if="archiveContractOverlaps.has(contract.id)" class="contract-advisory">与其他合同的期限有重叠，请核对；不影响维护。</p>
                   <div class="contract-row-actions">
                     <el-button link :aria-expanded="expandedContractDetails.includes(contract.id)" @click="expandedContractDetails = expandedContractDetails.includes(contract.id) ? expandedContractDetails.filter(id => id !== contract.id) : [...expandedContractDetails, contract.id]">{{ expandedContractDetails.includes(contract.id) ? '收起详情' : '查看详情' }}</el-button>
-                    <template v-if="canEditArchive && !archiveReadOnly && !archivePendingRequest && contract.isActive !== false">
+                    <template v-if="canManageContracts && !archiveReadOnly && !archivePendingRequest && contract.isActive !== false">
                       <el-button v-if="['contract', 'renewal', 'transfer'].includes(contract.contractType)" link type="primary" :disabled="archiveEntryLoading" @click="startContractAction('renew', contract.id)">续签</el-button>
                       <el-button v-if="['contract', 'renewal', 'transfer'].includes(contract.contractType)" link type="primary" :disabled="archiveEntryLoading" @click="startContractAction('transfer', contract.id)">转签</el-button>
                       <el-button link type="primary" :disabled="archiveEntryLoading" @click="startContractAction('materials', contract.id)">补充材料</el-button>
@@ -3101,7 +3042,7 @@ onBeforeUnmount(() => {
             <el-button v-if="applicationDetail.reopenBlock.requestId" link type="primary" @click="openApplication(applicationDetail.reopenBlock.requestId)">处理待办</el-button>
             <small v-if="applicationDetail.reopenBlock.requestId">核对后可继续编辑，或撤回不再使用的修改，再返回本次入职。</small>
           </div>
-          <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canReviewArchive" :can-edit="canEditArchive" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
+          <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canManageLifecycle" :can-edit="canManageLifecycle" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
         </template>
       </EmployeeApplicationDetail>
       <template #footer>
@@ -3111,7 +3052,7 @@ onBeforeUnmount(() => {
           <el-button :loading="applicationSaving" @click="reviewApplicationFromDetail('reject')">退回</el-button>
           <el-button type="primary" :loading="applicationSaving" @click="reviewApplicationFromDetail('approve')">通过</el-button>
         </template>
-        <el-button v-if="canEditArchive && applicationDetail?.canCancel" :loading="applicationSaving" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button><el-button v-if="canEditArchive && applicationDetail?.canResume && !(canReviseArrivalDate(applicationDetail) && (applicationDetail.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(applicationDetail)))" type="primary" @click="resumeApplication(applicationDetail)">{{ (applicationDetail.recordStatus === 'draft' && applicationDetail.profileReviewStatus !== 'rejected' && applicationDetail.performanceReviewStatus !== 'rejected') || applicationDetail.sourceType === 'manual_archive_change' ? '继续编辑' : '修改后重新提交' }}</el-button>
+        <el-button v-if="applicationDetail?.canCancel && canEditApplication(applicationDetail)" :loading="applicationSaving" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button><el-button v-if="applicationDetail?.canResume && canEditApplication(applicationDetail) && !(canReviseArrivalDate(applicationDetail) && (applicationDetail.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(applicationDetail)))" type="primary" @click="resumeApplication(applicationDetail)">{{ (applicationDetail.recordStatus === 'draft' && applicationDetail.profileReviewStatus !== 'rejected' && applicationDetail.performanceReviewStatus !== 'rejected') || applicationDetail.sourceType === 'manual_archive_change' ? '继续编辑' : '修改后重新提交' }}</el-button>
       </template>
     </BusinessDetailDrawer>
 
@@ -3145,7 +3086,7 @@ onBeforeUnmount(() => {
     />
 
     <EmployeeCreateDrawer
-      v-if="canEditArchive"
+      v-if="canManageLifecycle"
       ref="employeeCreateRef"
       v-model="employeeCreateDrawerVisible"
       :departments="departments"
@@ -3167,7 +3108,7 @@ onBeforeUnmount(() => {
     />
 
     <EmployeeReentryDrawer
-      v-if="canEditArchive"
+      v-if="canManageLifecycle"
       ref="employeeReentryRef"
       v-model="employeeReentryDrawerVisible"
       :employee="employeeReentryEmployee"
@@ -3178,7 +3119,7 @@ onBeforeUnmount(() => {
     />
 
     <EmploymentRecordDrawer
-      v-if="canEditArchive"
+      v-if="canManageLifecycle"
       ref="employmentRecordRef"
       v-model="employmentRecordDrawerVisible"
       :archive="employmentRecordDrawerArchive"
@@ -3229,7 +3170,7 @@ onBeforeUnmount(() => {
     </div>
 
     <EmployeeAccountSourcesDrawer v-if="canManageEmployeeAccounts" v-model="accountSourcesVisible" />
-    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" class="person-settings-dialog" width="min(720px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" :before-close="closePersonSettings" :close-on-press-escape="!accountSaving && !personSettingsDialog.saving" :show-close="!accountSaving && !personSettingsDialog.saving" destroy-on-close>
+    <el-dialog v-model="personSettingsDialog.visible" title="人员设置" class="person-settings-dialog" width="min(720px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" :before-close="closePersonSettings" :close-on-press-escape="!accountSaving && !moduleSaving && !personSettingsDialog.saving" :show-close="!accountSaving && !moduleSaving && !personSettingsDialog.saving" destroy-on-close>
       <div class="person-settings__summary">
         <span class="avatar">{{ personSettingsDialog.userName.slice(0, 1) }}</span>
         <div class="person-settings__summary-content">
@@ -3238,54 +3179,13 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <el-alert v-if="auth.user?.loginMode === 'test'" type="warning" :closable="false" title="测试登录仅用于业务测试，不能修改人员身份、系统权限或账号设置。" />
-      <el-tabs v-model="personSettingsTab" class="person-settings__tabs" :before-leave="() => !accountSaving && !personSettingsDialog.saving">
+      <el-tabs v-model="personSettingsTab" class="person-settings__tabs" :before-leave="() => !accountSaving && !moduleSaving && !personSettingsDialog.saving">
         <el-tab-pane v-if="canManageEmployeeAccounts" label="员工账号" name="account">
           <EmployeeAccountPanel v-if="personSettingsDialog.accountAccessState && personSettingsDialog.originalSysRole !== 'system_admin'" :user-id="personSettingsDialog.userId" :user-name="personSettingsDialog.userName" @changed="loadUsers" @busy="accountSaving = $event" @dirty="accountFormDirty = $event" />
           <p v-else class="dialog-tip">独立应急账号通过专用流程维护，不在员工账号流程中开通、暂停或重置。</p>
         </el-tab-pane>
-        <el-tab-pane v-if="isSystemAdmin && auth.user?.loginMode === 'formal'" label="系统权限" name="permissions">
-          <el-form label-position="top" class="person-settings__form" :disabled="personSettingsDialog.saving || accountSaving">
-            <el-form-item label="系统角色">
-              <el-select v-model="personSettingsDialog.sysRole" aria-label="系统权限"><el-option v-for="opt in sysRoleOptions" :key="opt.value" :label="opt.label" :value="opt.value" /></el-select>
-              <p class="person-settings__hint">岗位不决定系统权限；下方按业务配置额外能力。</p>
-              <p v-if="personSettingsDialog.canViewAll" class="person-settings__hint">数据查看范围：全量只读，不增加业务办理或审批权限。</p>
-            </el-form-item>
-        <el-form-item v-if="isSystemAdmin && auth.user?.loginMode === 'formal' && ['hr', 'hr_user'].includes(personSettingsDialog.sysRole)" label="员工账号管理授权">
-          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('employee_account_manage')" data-testid="employee-account-manage-capability" @change="setEmployeeAccountManagement">管理员工账号</el-checkbox>
-          <small class="dialog-tip">仅开通、暂停和重置员工本人密码，不授予 HR、系统管理员或业务审批权限。</small>
-        </el-form-item>
-        <el-form-item v-if="isSystemAdmin && personSettingsDialog.sysRole === 'hr_user'" label="职责角色">
-          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('cycle_plan_edit') && personSettingsDialog.hrCapabilities.includes('performance_publish')"
-            data-testid="performance-specialist-role" @change="setPerformanceSpecialist">
-            绩效专员
-          </el-checkbox>
-          <p class="dialog-tip person-settings__role-tip">管理本人负责的周期和结果公示；审批通过后方可公示。</p>
-        </el-form-item>
-        <el-form-item v-if="isSystemAdmin && personSettingsDialog.sysRole === 'hr_user'" label="普通 HR 可操作能力">
-          <div v-for="group in personCapabilityGroups" :key="group.label" class="person-settings__capability-group"><h4>{{ group.label }}</h4><el-checkbox-group v-model="personSettingsDialog.hrCapabilities" class="hr-capability-options">
-            <el-checkbox v-for="item in group.options" :key="item.value" :value="item.value">
-              {{ item.label }}
-            </el-checkbox>
-          </el-checkbox-group></div>
-          <small class="dialog-tip">编辑与审核可分别赋给不同人员，也允许同一人同时拥有两项能力。</small>
-        </el-form-item>
-        <el-form-item v-if="isSystemAdmin && ['hr', 'system_admin'].includes(personSettingsDialog.sysRole)" label="独立授权">
-          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('cycle_terminate')"
-            data-testid="cycle-terminate-capability" @change="setCycleTermination">终止考核周期</el-checkbox>
-          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('cycle_delete')"
-            data-testid="cycle-delete-capability" @change="setCycleDeletion">删除已终止考核周期</el-checkbox>
-        </el-form-item>
-        <el-form-item v-if="isSystemAdmin && personSettingsDialog.sysRole !== 'hr_user'" label="招聘职责">
-          <el-checkbox v-if="personSettingsDialog.sysRole !== 'hr'" :model-value="personSettingsDialog.hrCapabilities.includes('recruitment_view')"
-            data-testid="recruitment-view-capability" @change="setRecruitmentViewing">招聘查看</el-checkbox>
-          <el-checkbox v-if="personSettingsDialog.sysRole !== 'hr'" :model-value="personSettingsDialog.hrCapabilities.includes('recruitment_edit')"
-            data-testid="recruitment-edit-capability" @change="setRecruitmentEditing">招聘经办</el-checkbox>
-          <el-checkbox :model-value="personSettingsDialog.hrCapabilities.includes('recruitment_demand_review')"
-            data-testid="recruitment-demand-review-capability" @change="setRecruitmentDemandReview">招聘需求审核</el-checkbox>
-          <el-checkbox v-if="personSettingsDialog.sysRole !== 'hr'" :model-value="personSettingsDialog.hrCapabilities.includes('talent_hiring_confirm')"
-            data-testid="talent-hiring-confirm-capability" @change="setTalentHiringConfirmation">人才录用确认</el-checkbox>
-        </el-form-item>
-          </el-form>
+        <el-tab-pane v-if="isSystemAdmin && auth.user?.loginMode === 'formal'" label="模块权限" name="permissions">
+          <ModulePermissionsPanel v-if="personSettingsDialog.visible" :key="personSettingsDialog.userId" :user-id="personSettingsDialog.userId" @dirty="moduleFormDirty = $event" @busy="moduleSaving = $event" @changed="loadUsers" />
         </el-tab-pane>
         <el-tab-pane v-if="!accountManagementOnly && auth.user?.loginMode === 'formal'" label="绩效关系" name="performance">
           <el-form label-position="top" class="person-settings__form" :disabled="personSettingsDialog.saving || accountSaving">
@@ -3350,13 +3250,20 @@ onBeforeUnmount(() => {
           <p class="person-settings__hint">保存后更新当前关系；已启动考核任务仍使用原来的评价关系。</p>
         </el-tab-pane>
       </el-tabs>
+      <details v-if="isSystemAdmin && auth.user?.loginMode === 'formal'" class="person-settings__advanced">
+        <summary>高级设置：系统管理员身份</summary>
+        <p class="person-settings__hint">仅管理系统管理员身份，业务操作仍按模块授权。当前身份：{{ roleLabels[personSettingsDialog.originalSysRole] }}。</p>
+        <p v-if="['hr', 'hr_user'].includes(personSettingsDialog.originalSysRole)" class="person-settings__hint">原 HR 身份将按迁移对照转为标准员工，既有有效能力转为显式模块授权。</p>
+        <el-checkbox :model-value="personSettingsDialog.sysRole === 'system_admin'" :disabled="accountSaving || moduleSaving || personSettingsDialog.saving" @change="personSettingsDialog.sysRole = $event === true ? 'system_admin' : 'employee'">系统管理员</el-checkbox>
+        <el-button size="small" :disabled="accountSaving || moduleSaving || !personPermissionsDirty" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">保存系统管理员身份</el-button>
+      </details>
       <p v-if="personSettingsError" class="person-settings__error" role="alert">{{ personSettingsError }}</p>
       <template #footer>
         <div class="person-settings__footer">
           <span class="person-settings__draft" aria-live="polite">{{ personSettingsDirtyLabels.length ? `未保存：${personSettingsDirtyLabels.join('、')}` : '当前无未保存修改' }}</span>
           <div class="person-settings__footer-actions">
-            <el-button :disabled="accountSaving || personSettingsDialog.saving" @click="closePersonSettings()">关闭</el-button>
-            <el-button v-if="personSettingsTab === 'permissions' && isSystemAdmin && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving || !personPermissionsDirty" :loading="personSettingsDialog.saving" @click="confirmPersonSettings">保存权限</el-button>
+            <el-button :disabled="accountSaving || moduleSaving || personSettingsDialog.saving" @click="closePersonSettings()">关闭</el-button>
+
             <el-button v-if="personSettingsTab === 'performance' && !accountManagementOnly && auth.user?.loginMode === 'formal'" type="primary" :disabled="accountSaving || !selectedManagerRelationChanged" :loading="personSettingsDialog.saving" @click="savePersonPerformance">保存绩效关系</el-button>
           </div>
         </div>
@@ -4434,6 +4341,9 @@ onBeforeUnmount(() => {
 }
 
 .person-settings__form { margin-top: 12px; }
+.person-settings__advanced { margin-top: 12px; border-top: 1px solid var(--el-border-color-light); padding-top: 12px; }
+.person-settings__advanced summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
+.person-settings__advanced .el-button { margin: 8px 0 0 12px; }
 :global(.person-settings-dialog) { display: flex; flex-direction: column; max-height: 90dvh; }
 :global(.person-settings-dialog .el-dialog__body) { min-height: 0; overflow-y: auto; }
 .person-settings__tabs { margin-top: 12px; }

@@ -2,11 +2,12 @@ import { SysRole } from '@prisma/client';
 import { StorageController } from './storage.controller';
 
 describe('StorageController contract material access', () => {
+  const session = { authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled' };
   const response = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
 
   function resumeSetup(actor: Record<string, unknown>) {
     const storage = { pipeDownload: jest.fn(), uploadFile: jest.fn().mockResolvedValue({ name: 'synthetic.pdf' }) };
-    const prisma = { user: { findUnique: jest.fn().mockResolvedValue({ id: 'actor', status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false, ...actor }) } };
+    const prisma = { user: { findUnique: jest.fn().mockResolvedValue({ ...session, id: 'actor', status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false, ...actor }) } };
     const controller = new (StorageController as any)(storage, {}, prisma) as StorageController;
     return { controller, storage, prisma };
   }
@@ -17,13 +18,13 @@ describe('StorageController contract material access', () => {
     const controller = new StorageController(storage as any, taskAccess as any,
       { talentResumeFile: { findFirst: jest.fn().mockResolvedValue(null) } } as any);
     await expect(controller.download('recruitment-intake%2F2037%2Fpending.pdf', response() as any,
-      { id: 'actor', sysRole, hrCapabilities: ['recruitment_edit', 'recruitment_view'] } as any)).rejects.toThrow('简历收件');
+      { ...session, id: 'actor', sysRole, hrCapabilities: ['recruitment_edit', 'recruitment_view'] } as any)).rejects.toThrow('简历收件');
     expect(storage.pipeDownload).not.toHaveBeenCalled();
     expect(taskAccess.assertDownload).not.toHaveBeenCalled();
   });
 
   it('allows an intake attachment only after atomic publication to a live candidate and current read authorization', async () => {
-    const actor = { id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_view'], isAssessorOnly: false } as any;
+    const actor = { ...session, id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_view'], isAssessorOnly: false } as any;
     const { controller, storage, prisma } = resumeSetup(actor);
     Object.assign(prisma, { talentResumeFile: { findFirst: jest.fn().mockResolvedValue({ id: 'published-file' }) } });
     await expect(controller.download('recruitment-intake/2037/published.pdf', response() as any, actor)).resolves.toBeUndefined();
@@ -37,7 +38,7 @@ describe('StorageController contract material access', () => {
   });
 
   it('allows recruitment-only resume upload without giving contract-material access', async () => {
-    const actor = { id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_edit'] } as any;
+    const actor = { ...session, id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_edit'] } as any;
     const { controller, storage } = resumeSetup(actor);
     await expect(controller.upload({ originalname: 'synthetic.pdf' } as any, 'talent-resume', actor)).resolves.toEqual({ name: 'synthetic.pdf' });
     await expect(controller.upload({ originalname: 'synthetic.pdf' } as any, 'employee-contract-attachment', actor)).rejects.toThrow();
@@ -45,7 +46,7 @@ describe('StorageController contract material access', () => {
   });
 
   it('lets explicitly granted employees download resumes, not contracts or upload resumes', async () => {
-    const actor = { id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_view'], isAssessorOnly: false } as any;
+    const actor = { ...session, id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_view'], isAssessorOnly: false } as any;
     const { controller, storage } = resumeSetup(actor);
     await expect(controller.download('talent-resume/fixture.pdf', response() as any, actor)).resolves.toBeUndefined();
     expect(storage.pipeDownload).toHaveBeenCalledTimes(1);
@@ -55,7 +56,7 @@ describe('StorageController contract material access', () => {
   });
 
   it.each(['hr', 'system_admin', 'hr_user'])('blocks mixed assessor-only %s resume downloads and uploads', async sysRole => {
-    const actor = { id: 'actor', sysRole, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'recruitment_view'], isAssessorOnly: true } as any;
+    const actor = { ...session, id: 'actor', sysRole, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'recruitment_view'], isAssessorOnly: true } as any;
     const { controller, storage } = resumeSetup(actor);
     await expect(controller.download('talent-resume/fixture.pdf', response() as any, actor)).rejects.toThrow();
     await expect(controller.upload({ originalname: 'synthetic.pdf' } as any, 'talent-resume', actor)).rejects.toThrow();
@@ -63,8 +64,8 @@ describe('StorageController contract material access', () => {
     expect(storage.uploadFile).not.toHaveBeenCalled();
   });
 
-  it('allows active HR resume uploads without status in AuthUser, using trusted current qualification', async () => {
-    const actor = { id: 'actor', sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_edit'], isAssessorOnly: false } as any;
+  it('allows explicit employee resume uploads without status in AuthUser, using trusted current qualification', async () => {
+    const actor = { ...session, id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_edit'], isAssessorOnly: false } as any;
     const { controller, storage, prisma } = resumeSetup(actor);
     await expect(controller.upload({ originalname: 'synthetic.pdf' } as any, 'talent-resume', actor)).resolves.toEqual({ name: 'synthetic.pdf' });
     expect(prisma.user.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'actor' } }));
@@ -76,7 +77,7 @@ describe('StorageController contract material access', () => {
     { isAssessorOnly: true }, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] },
     { sysRole: 'employee', hrCapabilities: ['recruitment_view'] },
   ])('rejects current DB ineligibility despite a previously valid request: %j', async change => {
-    const actor = { id: 'actor', sysRole: SysRole.hr, isAssessorOnly: false } as any;
+    const actor = { ...session, id: 'actor', sysRole: SysRole.employee, hrCapabilities: ['recruitment_edit'], isAssessorOnly: false } as any;
     const { controller, storage } = resumeSetup({ ...actor, ...change });
     await expect(controller.upload({ originalname: 'synthetic.pdf' } as any, 'talent-resume', actor)).rejects.toThrow();
     expect(storage.uploadFile).not.toHaveBeenCalled();

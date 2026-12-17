@@ -1,3 +1,4 @@
+import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { CurrentUser } from '@/common/decorators/current-user.decorator';
@@ -10,6 +11,7 @@ import { InterviewQueryDto } from './dto/interview-query.dto';
 
 @Controller('interviews')
 @Roles(SysRole.hr_user, SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
 export class InterviewsController {
   constructor(private readonly interviewsService: InterviewsService) {}
 

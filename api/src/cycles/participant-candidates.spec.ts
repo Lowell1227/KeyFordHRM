@@ -21,7 +21,7 @@ describe('cycle participant candidates', () => {
   // Imported roster identities are UUID v5, unlike generated UUID v4 records.
   const id = '11111111-1111-5111-8111-111111111111';
   beforeEach(async () => {
-    role = SysRole.hr_user;
+    role = SysRole.employee;
     capabilities = ['cycle_plan_edit', 'performance_calibration'];
     findMany = jest.fn().mockResolvedValue([{
       id, name: '候选员工', employeeNo: 'EMP001', deptId: 'dept-1', dept: { name: '人事组' }, position: '专员',
@@ -118,16 +118,18 @@ describe('cycle participant candidates', () => {
     expect(findMany).not.toHaveBeenCalled();
   });
 
-  it.each([SysRole.hr, SysRole.system_admin])('keeps the existing %s cycle-create role authorized', async (allowedRole) => {
+  it.each([SysRole.employee, SysRole.hr, SysRole.system_admin])('allows explicitly authorized %s to plan cycle participants', async (allowedRole) => {
     role = allowedRole;
-    capabilities = [];
+    capabilities = ['cycle_plan_edit'];
     expect((await request(app.getHttpServer()).get('/cycles/participant-candidates')).status).toBe(200);
   });
 
   it.each([
     [SysRole.hr_user, ['performance_calibration']],
     [SysRole.hr_user, ['employee_archive_edit']],
-    [SysRole.employee, ['cycle_plan_edit']],
+    [SysRole.employee, []],
+    [SysRole.hr, []],
+    [SysRole.system_admin, []],
   ])('rejects %s without actual cycle planning permission (%s)', async (deniedRole, caps) => {
     role = deniedRole as SysRole;
     capabilities = caps as string[];

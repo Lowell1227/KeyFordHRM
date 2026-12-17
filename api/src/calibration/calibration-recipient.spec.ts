@@ -21,7 +21,9 @@ describe('calibration notification recipient', () => {
     db.user.findFirst.mockResolvedValueOnce({ id: 'head' });
     expect(await resolveCalibrationRecipient(db as any, task, 'owner')).toBe('head');
     expect(db.user.findFirst.mock.calls[0][0].where).toMatchObject({ id: 'head', status: 'active', deletedAt: null });
-    expect(db.user.findFirst.mock.calls[0][0].where.OR).toContainEqual({ sysRole: 'hr_user', hrCapabilities: { has: 'performance_calibration' } });
+    expect(db.user.findFirst.mock.calls[0][0].where.hrCapabilities).toEqual({ has: 'performance_calibration' });
+    expect(db.user.findFirst.mock.calls[0][0].where).not.toHaveProperty('sysRole');
+    expect(db.user.findFirst.mock.calls[0][0].where).toMatchObject({ archivedAt: null, isAssessorOnly: false });
   });
 
   it('skips an ineligible head and tries the frozen manager, then another eligible HR', async () => {

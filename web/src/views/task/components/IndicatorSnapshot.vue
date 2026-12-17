@@ -22,6 +22,7 @@ import { departmentsApi } from '@/api/departments.api';
 import { objectivesApi } from '@/api/objectives.api';
 import { usersApi } from '@/api/users.api';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import type {
   AssessmentTemplate,
   Attachment,
@@ -583,7 +584,7 @@ async function loadGoalSettingOptions() {
   if (goalSettingOptionsLoading.value || goalSettingOptionsLoaded.value) return;
   goalSettingOptionsLoading.value = true;
   try {
-    const shouldLoadAllUsers = ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '');
+    const shouldLoadAllUsers = hasModuleCapability(auth.user, 'performance_global_manage');
     const shouldLoadReports = Boolean(auth.user?.businessCapabilities?.canManageTeam && auth.user?.id);
     const [objectiveResult, departmentResult, parentIndicatorResult, userResult] = await Promise.allSettled([
       objectivesApi.findAll({

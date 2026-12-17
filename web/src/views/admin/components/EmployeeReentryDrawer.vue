@@ -141,7 +141,7 @@ async function load() {
   try {
     const availablePositions = await positionsApi.findAll({ includeInactive: true });
     const request = await employeeArchivesApi.getCurrentReentry(employeeId);
-    const archive = await employeeArchivesApi.getArchive(employeeId);
+    const archive = await employeeArchivesApi.getLifecycleProfile(employeeId);
     if (session !== generation) return;
     positions.value = availablePositions;
     currentRequest.value = request;

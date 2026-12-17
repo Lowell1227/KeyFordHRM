@@ -1,3 +1,4 @@
+import { assertScheduledModuleCapability, ModuleSession } from '@/auth/current-module-capability';
 import {
   BadRequestException,
   ConflictException,
@@ -47,7 +48,7 @@ export class RecruitmentMailAutomationService {
   ) {}
   private async actor(
     db: Prisma.TransactionClient | PrismaService,
-    user: Pick<AuthUser, "id">,
+    user: ModuleSession,
     admin = false,
   ) {
     await assertRecruitmentEditor(db, user as AuthUser);
@@ -62,6 +63,11 @@ export class RecruitmentMailAutomationService {
     )
       throw new ForbiddenException("仅当前系统管理员可维护自动收信与清理规则");
     return actor as AuthUser;
+  }
+  private async backgroundActor(id: string): Promise<AuthUser> {
+    const actor = await assertScheduledModuleCapability(this.db, id, 'recruitment_edit');
+    if (actor.sysRole !== 'system_admin') throw new ForbiddenException('自动收信授权已失效');
+    return { ...actor, loginMode: 'formal', authMethod: actor.accountType === 'service' ? 'service' : 'password' };
   }
   private selection(id: string) {
     if (!/^recruitment-mail(?::[0-9a-f-]{36})?$/.test(id))
@@ -179,7 +185,7 @@ export class RecruitmentMailAutomationService {
           current.stateId !== policy.stateId
         )
           reason = "邮箱范围已变化，请管理员重新核对规则";
-        await this.actor(this.db, { id: policy.authorizedById }, true);
+        await this.backgroundActor(policy.authorizedById);
       } catch {
         reason = "邮箱配置或自动任务授权已失效，请管理员核对";
       }
@@ -327,7 +333,7 @@ export class RecruitmentMailAutomationService {
     };
   }
   private async valid(policy: RecruitmentMailboxAutomation) {
-    const user = await this.actor(this.db, { id: policy.authorizedById }, true),
+    const user = await this.backgroundActor(policy.authorizedById),
       selected = this.selection(policy.mailboxId);
     if (
       selected.sourceKey !== policy.scopeKey ||

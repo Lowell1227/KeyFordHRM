@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { IndicatorVisibilityScope, Prisma, SysRole } from '@prisma/client';
 import { ERROR_CODE } from '@/common/constants/error-codes';
@@ -78,7 +79,7 @@ export class IndicatorVisibilityService {
       });
     }
 
-    const employeeScope = await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const employeeScope = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
     if (userIds.length > 0) {
       const visibleUsers = await this.prisma.user.findMany({
         where: {
@@ -260,7 +261,7 @@ export class IndicatorVisibilityService {
   }
 
   private canSelectAnyDepartment(viewer: AuthUser): boolean {
-    return viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin || viewer.canViewAll;
+    return hasHrCapability(viewer, 'performance_global_manage') || viewer.canViewAll;
   }
 
   private throwSelectionForbidden(): never {

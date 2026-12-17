@@ -1,10 +1,11 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 const referenceId = '00000000-0000-4000-8000-000000000001';
 const positionId = '00000000-0000-4000-8000-000000000002';
 import { BadRequestException } from '@nestjs/common';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { approvedEmploymentSourceWhere } from './employment-timeline';
 
-const operator = { id: 'hr', sysRole: 'hr' } as any;
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr', sysRole: 'hr' } as any;
 const controlled = [
   ['employee', 'jobGrade', 'job_grade'],
   ['employee', 'jobFamily', 'job_family'],
@@ -24,7 +25,7 @@ function fixture(base: { employee?: Record<string, unknown>; profile?: Record<st
       effectiveTo: null as Date | null, ...(base.employee ?? {}) }] };
   const options: { id?: string; kind: string; name: string; isActive: boolean }[] = [];
   const prisma = {
-    $transaction: jest.fn(async callback => callback(prisma)),
+    $transaction: jest.fn(async callback => callback(withModuleActors(prisma, [operator]))),
     user: { findUnique: jest.fn().mockResolvedValue(current), update: jest.fn(async ({ data }) => Object.assign(current, data)), findMany: jest.fn().mockResolvedValue([]) },
     employeeProfile: { upsert: jest.fn(async ({ create, update }) => Object.assign(current.employeeProfile, update ?? create)) },
     personnelReferenceData: { findMany: jest.fn(async ({ where }) => options.filter(option => where.id.in.includes(option.id))) },
@@ -147,7 +148,7 @@ describe('personnel directory validation at formal submission boundaries', () =>
         profile: { professionalTitle: 'Changed' } }, operator)).rejects.toMatchObject({
         response: { data: { fieldErrors: { 'employee.jobGrade': expect.any(String) } } },
       });
-      const query = prisma.user.findUnique.mock.calls[0][0] as any;
+      const query = prisma.user.findUnique.mock.calls.map(([query]) => query as any).find(query => query.include?.employmentHistory);
       expect(query.include.employmentHistory.where).toEqual({ OR: [approvedEmploymentSourceWhere,
         { sourceRequest: { intakeType: { not: null }, requiresArrivalConfirmation: true,
           onboardingStatus: 'pending_entry', profileReviewStatus: 'approved', archivedAt: null,

@@ -1,3 +1,5 @@
+import { assertCycleOperator } from './cycle-operator-scope';
+import { assertCurrentModuleCapability, assertScheduledModuleCapability } from '@/auth/current-module-capability';
 import { Injectable, BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { resolveLifecycleEmployment } from '@/performance-lifecycle/lifecycle-employment';
 import {
@@ -295,6 +297,12 @@ export class LaunchService {
 
     const scheduledAt = new Date();
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${cycleId}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, operator, 'cycle_plan_edit');
+      operator = { ...operator, ...currentActor };
+      const currentCycle = await tx.assessmentCycle.findUnique({ where: { id: cycleId }, select: { hrOwnerId: true } });
+      if (!currentCycle) throw new NotFoundException('考核周期不存在');
+      assertCycleOperator(operator, currentCycle);
       const update = await tx.assessmentCycle.updateMany({
         where: {
           id: cycleId,
@@ -349,6 +357,10 @@ export class LaunchService {
       throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '只有待发起或发起受阻的周期可以取消预约' });
     }
     await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${cycleId}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, operator, 'cycle_plan_edit');
+      operator = { ...operator, ...currentActor };
+      assertCycleOperator(operator, cycle);
       const result = await tx.assessmentCycle.updateMany({
         where: {
           id: cycleId,
@@ -394,10 +406,16 @@ export class LaunchService {
    */
   async launch(cycleId: string, operator: AuthUser, options: LaunchOptions = {}): Promise<LaunchResult> {
     const launch = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${cycleId}::uuid FOR UPDATE`;
+      const currentActor = options.source === 'scheduled'
+        ? await assertScheduledModuleCapability(tx, operator.id, 'cycle_plan_edit')
+        : await assertCurrentModuleCapability(tx, operator, 'cycle_plan_edit');
+      operator = { ...operator, ...currentActor };
       const cycle = await tx.assessmentCycle.findUnique({ where: { id: cycleId } });
       if (!cycle) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
       }
+      assertCycleOperator(operator, cycle);
       if (cycle.terminatedAt) throw new ConflictException('本周期已终止，不能重新发起');
       if (!(['draft', 'scheduled', 'launch_blocked'] as const).includes(
         cycle.status as 'draft' | 'scheduled' | 'launch_blocked',
@@ -1466,7 +1484,7 @@ export class LaunchService {
     return tx.user.findFirst({
       where: {
         id: hrOwnerId,
-        sysRole: 'hr',
+        hrCapabilities: { has: 'cycle_plan_edit' }, isAssessorOnly: false, archivedAt: null,
         deletedAt: null,
         status: { in: CURRENT_WORKER_STATUSES },
       },

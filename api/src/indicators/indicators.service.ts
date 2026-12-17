@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { Injectable, NotFoundException, ConflictException, BadRequestException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { IndicatorType, Prisma } from '@prisma/client';
@@ -73,13 +74,16 @@ export class IndicatorsService {
       creator: { connect: { id: user.id } },
     };
 
-    return this.prisma.indicator.create({
+    return this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      return tx.indicator.create({
       data,
       include: { creator: { select: { name: true } } },
     });
+    });
   }
 
-  async update(id: string, dto: UpdateIndicatorDto) {
+  async update(id: string, dto: UpdateIndicatorDto, user: AuthUser) {
     const indicator = await this.prisma.indicator.findUnique({ where: { id } });
     if (!indicator) {
       throw new NotFoundException({
@@ -116,10 +120,13 @@ export class IndicatorsService {
       ...(dto.isActive !== undefined && { isActive: dto.isActive }),
     };
 
-    return this.prisma.indicator.update({
+    return this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      return tx.indicator.update({
       where: { id },
       data,
       include: { creator: { select: { name: true } } },
+    });
     });
   }
 
@@ -203,9 +210,11 @@ export class IndicatorsService {
     );
 
     if (toCreate.length > 0) {
-      await this.prisma.$transaction(
+      await this.prisma.$transaction(async tx => {
+        await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+        return Promise.all(
         toCreate.map((vr) =>
-          this.prisma.indicator.create({
+          tx.indicator.create({
             data: {
               name: vr.data.name,
               code: vr.data.code,
@@ -225,6 +234,7 @@ export class IndicatorsService {
           }),
         ),
       );
+      });
     }
 
     return {

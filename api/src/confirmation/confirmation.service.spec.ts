@@ -19,6 +19,7 @@ describe('employee confirmation draft', () => {
     deptId: null,
     isAssessorOnly: false,
     canViewAll: false,
+    authVersion: 0, loginMode: 'formal' as const, status: 'active', accountType: 'employee', accountAccessState: 'enabled',
   };
   const prisma = {
     $queryRaw: jest.fn(),
@@ -44,8 +45,9 @@ describe('employee confirmation draft', () => {
     });
     dataScope.getConfirmationEmployeeFilter.mockReset().mockResolvedValue({});
     prisma.user.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
-      where.id === employeeId ? { ...employee, deptId: 'dept-1' }
-        : { id: where.id, status: UserStatus.active, deletedAt: null });
+      where.id === employeeId ? { ...employee, deptId: 'dept-1', authVersion: 0, accountType: 'employee', accountAccessState: 'enabled', sysRole: SysRole.employee, isAssessorOnly: false }
+        : { id: where.id, name: 'Synthetic actor', sysRole: SysRole.employee, status: UserStatus.active, deletedAt: null, archivedAt: null, isAssessorOnly: false,
+          authVersion: 0, accountType: 'employee', accountAccessState: 'enabled', hrCapabilities: ['44444444-4444-4444-8444-444444444444', 'current-hr'].includes(where.id) ? ['confirmation_manage'] : [] });
     prisma.user.findMany.mockResolvedValue([]);
     prisma.user.count.mockResolvedValue(1);
     const employment = { id: 'synthetic-employment', userId: employeeId, employeeNo: employee.employeeNo,
@@ -342,7 +344,7 @@ describe('employee confirmation draft', () => {
   });
 
   it('lets HR administrators manage records but requires explicit confirmation permission to approve', async () => {
-    const hrAdmin = { ...viewer, id: '44444444-4444-4444-8444-444444444444', sysRole: SysRole.hr };
+    const hrAdmin = { ...viewer, id: '44444444-4444-4444-8444-444444444444', sysRole: SysRole.employee, hrCapabilities: ['performance_lifecycle_view'] };
     prisma.confirmationApplication.findUnique.mockResolvedValue({
       id: '33333333-3333-4333-8333-333333333333', workflowVersion: 2, submissionVersion: 1,
       status: ConfirmationStatus.manager_approved, employeeId, managerId, hrId: null,
@@ -351,7 +353,7 @@ describe('employee confirmation draft', () => {
     });
 
     await expect(service.findOne('33333333-3333-4333-8333-333333333333', hrAdmin))
-      .resolves.toMatchObject({ employeeId, canApprove: false, canViewInternalMeeting: true });
+      .resolves.toMatchObject({ employeeId, canApprove: false, canViewInternalMeeting: false });
     await expect(service.approve('33333333-3333-4333-8333-333333333333', {
       submissionVersion: 1, voteResult: 'pass', voteComment: '评议通过', proposedRegularDate: new Date('2026-10-01T00:00:00.000Z'),
     } as never, hrAdmin)).rejects.toThrow('仅有转正办理权限的 HR');
@@ -377,13 +379,13 @@ describe('employee confirmation draft', () => {
       employee: { id: employeeId, name: employee.name },
       voteParticipants: [],
     });
-    const unrelated = { ...viewer, id: '66666666-6666-4666-8666-666666666666', sysRole: SysRole.hr };
+    const unrelated = { ...viewer, id: '66666666-6666-4666-8666-666666666666', sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] };
     await expect(service.findOne('33333333-3333-4333-8333-333333333333', unrelated)).resolves.toMatchObject({ employeeId });
     prisma.user.count.mockResolvedValueOnce(0);
     await expect(service.findOne('33333333-3333-4333-8333-333333333333', {
       ...unrelated, sysRole: SysRole.hr_user, hrCapabilities: ['confirmation_manage'],
     })).rejects.toThrow('无权查看');
-    await expect(service.findOne('33333333-3333-4333-8333-333333333333', { ...unrelated, sysRole: SysRole.system_admin }))
+    await expect(service.findOne('33333333-3333-4333-8333-333333333333', { ...unrelated, sysRole: SysRole.employee, hrCapabilities: ['performance_lifecycle_view'] }))
       .resolves.toMatchObject({ employeeId, canApprove: false, canReject: false, canReturn: false,
         canViewInternalMeeting: false, salary: null, voteComment: null, voteParticipants: [] });
   });
@@ -402,8 +404,8 @@ describe('employee confirmation draft', () => {
     await expect(service.findOne('33333333-3333-4333-8333-333333333333',
       { ...viewer, id: oldAssigneeId })).rejects.toThrow('无权查看');
     const scopedHr = await service.findOne('33333333-3333-4333-8333-333333333333',
-      { ...viewer, id: '66666666-6666-4666-8666-666666666666', sysRole: SysRole.hr });
-    expect(scopedHr).toMatchObject({ hrId: null, hr: null, canApprove: false, canViewInternalMeeting: true });
+      { ...viewer, id: '66666666-6666-4666-8666-666666666666', sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] });
+    expect(scopedHr).toMatchObject({ hrId: null, hr: null, canApprove: true, canViewInternalMeeting: true });
   });
 
   it('does not expose an unsubmitted employee draft to its future manager or company approver', async () => {
@@ -457,11 +459,11 @@ describe('employee confirmation draft', () => {
     }));
   });
 
-  it('keeps HR administrator draft visibility global while excluding logically deleted records', async () => {
+  it('keeps explicit lifecycle-reader draft visibility global while excluding logically deleted records', async () => {
     prisma.confirmationApplication.findMany.mockResolvedValue([]);
     const hrId = '44444444-4444-4444-8444-444444444444';
     await service.findAll({ page: 1, pageSize: 10, skip: 0, take: 10, keyword: '张' } as never,
-      { ...viewer, id: hrId, sysRole: SysRole.hr });
+      { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['performance_lifecycle_view'] });
     expect(prisma.confirmationApplication.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { AND: [{}, { lifecycleStatus: { not: 'deleted' } },
         { employee: { name: { contains: '张', mode: 'insensitive' } } }] },
@@ -498,7 +500,7 @@ describe('employee confirmation draft', () => {
     prisma.user.findMany.mockResolvedValue([{ id: employeeId, name: employee.name,
       employeeNo: 'E001', dept: { name: '业务部' }, plannedRegularDate: null }]);
     prisma.confirmationApplication.findMany.mockResolvedValue([]);
-    const result = await service.warnings({ ...viewer, id: '44444444-4444-4444-8444-444444444444', sysRole: SysRole.hr });
+    const result = await service.warnings({ ...viewer, id: '44444444-4444-4444-8444-444444444444', sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] });
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ OR: expect.arrayContaining([{ plannedRegularDate: null }]) }),
     }));
@@ -556,7 +558,7 @@ describe('employee confirmation draft', () => {
     });
     await expect(service.meetingAttachmentKey(applicationId, attachmentId, viewer)).rejects.toThrow('无权下载内部评议附件');
     await expect(service.meetingAttachmentKey(applicationId, attachmentId, { ...viewer, sysRole: SysRole.system_admin })).rejects.toThrow('无权下载内部评议附件');
-    await expect(service.meetingAttachmentKey(applicationId, attachmentId, { ...viewer, id: hrId, sysRole: SysRole.hr })).resolves.toBe('confirmation-internal/2026/09/14/file.pdf');
+    await expect(service.meetingAttachmentKey(applicationId, attachmentId, { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] })).resolves.toBe('confirmation-internal/2026/09/14/file.pdf');
     await expect(service.meetingAttachmentKey(applicationId, attachmentId, { ...viewer, id: companyApproverId })).resolves.toBe('confirmation-internal/2026/09/14/file.pdf');
   });
 
@@ -616,7 +618,7 @@ describe('employee confirmation draft', () => {
       });
 
       for (const authorizedViewer of [
-        { ...viewer, id: hrId, sysRole: SysRole.hr },
+        { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] },
         { ...viewer, id: companyApproverId },
       ]) {
         await expect(service.meetingAttachmentKey(applicationId, attachmentId, authorizedViewer))
@@ -667,6 +669,8 @@ describe('employee confirmation draft', () => {
   });
 
   it('keeps manager evaluation and HR approval as two separate actions for the same person', async () => {
+    const previousLookup = prisma.user.findUnique.getMockImplementation();
+    prisma.user.findUnique.mockImplementation(async query => query.where.id === managerId ? { ...viewer, id: managerId, name: 'Synthetic dual-role actor', status: 'active', hrCapabilities: ['confirmation_manage'], archivedAt: null, deletedAt: null } : previousLookup!(query));
     const dualRoleHandler = { ...viewer, id: managerId, name: '方园', sysRole: SysRole.hr_user,
       hrCapabilities: ['confirmation_manage'] };
     prisma.confirmationApplication.findUnique.mockResolvedValueOnce({
@@ -690,7 +694,6 @@ describe('employee confirmation draft', () => {
     expect(managerUpdate?.data).not.toHaveProperty('hrId');
     expect(prisma.user.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
       where: expect.objectContaining({
-        sysRole: SysRole.hr_user,
         hrCapabilities: { has: 'confirmation_manage' },
       }),
     }));
@@ -732,7 +735,7 @@ describe('employee confirmation draft', () => {
 
     const employeeDetail = await service.findOne('33333333-3333-4333-8333-333333333333', viewer);
     const managerDetail = await service.findOne('33333333-3333-4333-8333-333333333333', { ...viewer, id: managerId });
-    const hrDetail = await service.findOne('33333333-3333-4333-8333-333333333333', { ...viewer, id: hrId, sysRole: SysRole.hr });
+    const hrDetail = await service.findOne('33333333-3333-4333-8333-333333333333', { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] });
     expect(employeeDetail).toMatchObject({ voteResult: null, voteComment: null, meetingAttachments: [] });
     expect(managerDetail).toMatchObject({ voteResult: null, voteComment: null, meetingAttachments: [] });
     expect(employeeDetail.steps.find((step) => step.role === 'hr')?.comment).toBeNull();
@@ -766,7 +769,7 @@ describe('employee confirmation draft', () => {
     expect(employeeDetail.history[0].snapshot).toEqual({ summary: '原工作小结' });
     expect(employeeDetail.history[2].note).toBe('按最新组织审批链更正为李宏');
     expect(JSON.stringify(employeeDetail.history)).not.toContain('内部材料');
-    const hrDetail = await service.findOne('33333333-3333-4333-8333-333333333333', { ...viewer, id: hrId, sysRole: SysRole.hr });
+    const hrDetail = await service.findOne('33333333-3333-4333-8333-333333333333', { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] });
     expect(hrDetail.history).toHaveLength(4);
     expect(hrDetail.history[0].snapshot).toMatchObject({ summary: '原工作小结', managerComment: '主管旧评价', voteComment: '内部评议依据' });
   });
@@ -782,7 +785,7 @@ describe('employee confirmation draft', () => {
     await expect(service.backfillMeetingDate('33333333-3333-4333-8333-333333333333', { meetingDate: date }, viewer))
       .rejects.toThrow('仅记录评议结论的 HR');
 
-    await service.backfillMeetingDate('33333333-3333-4333-8333-333333333333', { meetingDate: date, submissionVersion: 1 }, { ...viewer, id: hrId, sysRole: SysRole.hr });
+    await service.backfillMeetingDate('33333333-3333-4333-8333-333333333333', { meetingDate: date, submissionVersion: 1 }, { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] });
     expect(prisma.confirmationApplication.updateMany).toHaveBeenCalledWith({
       where: {
         id: '33333333-3333-4333-8333-333333333333', hrId,
@@ -808,7 +811,7 @@ describe('employee confirmation draft', () => {
     await expect(service.backfillMeetingDate('33333333-3333-4333-8333-333333333333', {
       submissionVersion: 1,
       meetingDate: new Date('2026-09-14T00:00:00.000Z'),
-    }, { ...viewer, id: hrId, sysRole: SysRole.hr })).rejects.toThrow('申请状态已变化');
+    }, { ...viewer, id: hrId, sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] })).rejects.toThrow('申请状态已变化');
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 

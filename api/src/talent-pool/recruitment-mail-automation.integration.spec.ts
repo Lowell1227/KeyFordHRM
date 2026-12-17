@@ -81,6 +81,7 @@ describe("mailbox automation and guarded retention on PostgreSQL", () => {
           name: "Synthetic automation " + role,
           sysRole: role,
           status: "active",
+          accountAccessState: "enabled",
           hrCapabilities: ["recruitment_edit"],
         },
       });
@@ -89,6 +90,7 @@ describe("mailbox automation and guarded retention on PostgreSQL", () => {
         canViewAll: false,
         isAssessorOnly: false,
         deptId: null,
+        loginMode: 'formal',
       } as AuthUser;
       if (role === "system_admin") admin = actor;
       else hr = actor;

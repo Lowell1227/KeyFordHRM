@@ -18,8 +18,7 @@ export class DataScopeService {
 
   /** 转正办理职责覆盖所有公司；不扩大其他员工档案权限。 */
   async getConfirmationEmployeeFilter(viewer: AuthUser): Promise<Prisma.UserWhereInput> {
-    if (viewer.sysRole === SysRole.hr) return {};
-    if (viewer.sysRole === SysRole.hr_user && hasHrCapability(viewer, 'confirmation_manage')) return {};
+    if (hasHrCapability(viewer, 'confirmation_manage')) return {};
     return { id: { in: [] } };
   }
 
@@ -104,25 +103,31 @@ export class DataScopeService {
    * @param viewer - 当前登录用户（AuthUser）
    * @returns Prisma.UserWhereInput 对象，可直接传入 Prisma 查询的 where 参数
    */
-  async getVisibleEmployeeFilter(viewer: AuthUser): Promise<Prisma.UserWhereInput> {
+  async getVisibleEmployeeFilter(viewer: AuthUser, domain: 'personnel' | 'performance' | 'directory' = 'personnel'): Promise<Prisma.UserWhereInput> {
     /** 系统管理员或拥有全局查看权限的用户 → 可见全部在职员工。 */
-    if (viewer.sysRole === SysRole.system_admin || viewer.canViewAll === true) {
+    if (!viewer.isAssessorOnly && viewer.canViewAll === true) {
       return {};
     }
 
     /** HR 角色 → 可见全部在职员工。 */
-    if (viewer.sysRole === SysRole.hr) {
-      return {};
-    }
-    if (
-      hasHrCapability(viewer, 'employee_archive_edit')
+    if (domain === 'directory' && !viewer.isAssessorOnly && [
+      'employee_archive_view', 'employee_archive_edit', 'employee_archive_review', 'employee_archive_export',
+      'employee_directory_export', 'employee_contract_manage', 'employee_lifecycle_manage', 'employee_account_manage',
+      'organization_edit', 'recruitment_edit', 'cycle_plan_edit', 'cycle_plan_review',
+    ].some(cap => hasHrCapability(viewer, cap as import('@/auth/hr-capabilities').HrCapability))) return {};
+    if (domain === 'personnel' && (
+      hasHrCapability(viewer, 'employee_archive_view')
+      || hasHrCapability(viewer, 'employee_archive_export')
+      || hasHrCapability(viewer, 'employee_contract_manage')
+      || hasHrCapability(viewer, 'employee_archive_edit')
       || hasHrCapability(viewer, 'employee_archive_review')
       || hasHrCapability(viewer, 'organization_edit')
-    ) {
+    )) {
       return {};
     }
 
     if (viewer.isAssessorOnly) return { id: viewer.id };
+    if (domain === 'performance' && (hasHrCapability(viewer, 'performance_lifecycle_view') || hasHrCapability(viewer, 'performance_global_manage'))) return {};
 
     const departments = await this.prisma.department.findMany({
       where: { isActive: true },

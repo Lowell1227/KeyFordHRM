@@ -5,11 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 function load(file) {
-  const filename = path.resolve(__dirname, '../src/router', file), loaded = new Module(filename, module);
-  loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, filename);
-  return loaded.exports;
+  return require('./module-permissions-loader.cjs').loadSource('router/' + file);
 }
 const { buildNavigation, canAccessRoute } = load('navigation.ts');
 const { routes } = load('routes.ts');
@@ -20,13 +16,13 @@ const matrix = [
   ['manager', user('manager', [], { canManageTeam: true, canViewReports: true }), false, false],
   ['company approver', user('vp', [], { canViewPerformanceApproval: true }), false, false],
   ['personnel HR organization', user('hr_user', ['organization_edit']), false, false],
-  ['archive-edit / recruitment HR', user('hr_user', ['employee_archive_edit']), true, false],
-  ['archive-review HR', user('hr_user', ['employee_archive_review']), true, false],
+  ['archive-edit HR', user('hr_user', ['employee_archive_edit']), false, false],
+  ['archive-review HR', user('hr_user', ['employee_archive_review']), false, false],
   ['interviewer', user('employee'), false, false],
   ['hiring confirmer', user('employee', ['talent_hiring_confirm']), false, true],
   ['performance specialist', user('hr_user', ['cycle_plan_edit', 'performance_publish']), false, false],
-  ['HR admin', user('hr'), true, true],
-  ['system admin', user('system_admin'), true, false],
+  ['HR admin', user('hr'), false, false],
+  ['system admin', user('system_admin'), false, false],
   ['assessor-only', user('hr', ['talent_hiring_confirm'], {}, { isAssessorOnly: true }), false, false],
 ];
 for (const [label, actor, talent, hiring] of matrix) test(`IA role matrix: ${label}`, () => {
@@ -42,7 +38,7 @@ for (const [label, actor, talent, hiring] of matrix) test(`IA role matrix: ${lab
   assert.equal(recruitment?.status, undefined);
   if (recruitment) {
     assert.notEqual(recruitment.defaultPath, '/recruitment');
-    assert.notEqual(recruitment.defaultPath, '/recruitment/planning');
+    if (talent || hiring) assert.notEqual(recruitment.defaultPath, '/recruitment/planning');
     assert.ok(canAccessRoute(routes.find(item => item.path === recruitment.defaultPath), actor));
   }
   assert.equal(navigation.some(item => item.key === 'compensation'), actor.sysRole === 'system_admin');
@@ -52,7 +48,7 @@ for (const [label, actor, talent, hiring] of matrix) test(`IA role matrix: ${lab
 });
 
 test('personnel and performance ownership, defaults and probation placement', () => {
-  const nav = buildNavigation(routes, user('hr', [], { canViewReports: true }));
+  const nav = buildNavigation(routes, user('hr', ['employee_archive_view', 'organization_edit', 'personnel_reference_edit', 'employee_lifecycle_manage', 'cycle_plan_edit', 'performance_calibration', 'performance_publish', 'confirmation_manage', 'recruitment_edit', 'talent_hiring_confirm'], { canViewReports: true }));
   const performance = nav.find(item => item.key === 'performance');
   assert.deepEqual(performance.groups.map(group => group.label), ['绩效任务', '绩效运营', '试用期与转正', '绩效分析', '绩效设置']);
   assert.equal(route('ConfirmationManage').meta.navigation.module, 'performance');
@@ -65,7 +61,7 @@ test('personnel and performance ownership, defaults and probation placement', ()
   const recruitment = nav.find(item => item.key === 'recruitment');
   assert.equal(recruitment.defaultPath, '/recruitment/demands');
   assert.deepEqual(recruitment.groups.flatMap(group => group.items.map(item => item.label)),
-    ['招聘需求', '简历收件', '人才库', '应聘与面试', '录用确认']);
+    ['招聘需求', '简历接收', '人才库', '应聘与面试', '录用确认']);
   assert.equal(buildNavigation(routes, user('employee', ['talent_hiring_confirm'])).find(item => item.key === 'recruitment').defaultPath, '/talent-hiring');
   assert.equal(routes.filter(item => item.path === '/entry-exit' && item.meta.navigation).length, 1);
   assert.equal(route('PersonnelLifecycle').meta.navigation.module, 'people');

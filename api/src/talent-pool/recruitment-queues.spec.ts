@@ -3,8 +3,8 @@ import { TalentRecruitmentService } from './talent-recruitment.service';
 import { TalentInterviewsService } from './talent-interviews.service';
 import { plainToInstance } from 'class-transformer';
 import { TalentInterviewQueueQueryDto } from './dto/talent-interview.dto';
-const hr:any={id:'hr',sysRole:'hr',status:'active',hrCapabilities:[],isAssessorOnly:false};
-const employee:any={...hr,id:'employee',sysRole:'employee'};
+const hr:any={id:'recruitment-editor',sysRole:'employee',status:'active',hrCapabilities:['recruitment_edit'],authVersion:0,loginMode:'formal',accountType:'employee',accountAccessState:'enabled',isAssessorOnly:false};
+const employee:any={...hr,id:'employee',sysRole:'employee',hrCapabilities:[]};
 function setup(){
  const row:any={id:'i',candidateId:'c',candidateNameSnapshot:'Fictional candidate',status:'scheduled',startsAt:new Date('2030-01-01'),endsAt:new Date('2030-01-02'),version:1,
   candidate:{deletedAt:null},participants:[{userId:employee.id,userNameSnapshot:'Fictional employee'}],application:{positionName:'Role',recruitmentBatch:null},feedback:[]};

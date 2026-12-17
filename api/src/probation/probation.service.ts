@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import {
   Prisma,
@@ -428,7 +429,7 @@ export class ProbationService {
   // ---------------------------------------------------------------------------
 
   private assertHr(viewer: AuthUser): void {
-    if (viewer.sysRole !== SysRole.hr && viewer.sysRole !== SysRole.system_admin) {
+    if (!hasHrCapability(viewer, 'confirmation_manage')) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅 HR 可操作' });
     }
   }
@@ -453,8 +454,7 @@ export class ProbationService {
       review.employeeId === viewer.id ||
       review.managerId === viewer.id ||
       review.hrId === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin ||
+      hasHrCapability(viewer, 'confirmation_manage') ||
       viewer.canViewAll
     ) {
       return;

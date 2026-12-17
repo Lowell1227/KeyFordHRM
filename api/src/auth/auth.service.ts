@@ -201,7 +201,24 @@ export class AuthService {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '账号不是受控测试身份' });
     }
 
-    return this.issueToken(user, false, { loginMode: 'test', authMethod: 'preview', authenticatedAt: Date.now() });
+    // Only the known fictional preview service administrator may exercise formal management flows.
+    let loginMode: LoginMode = 'test';
+    if (this.config.get<string>('HRM_PREVIEW') === 'true'
+      && this.config.get<string>('NODE_ENV') === 'development'
+      && user.employeeNo === 'ADMIN' && user.sysRole === 'system_admin'
+      && user.accountType === AccountType.service && !user.isAssessorOnly && !user.archivedAt) {
+      const marker = await this.prisma.systemConfig.findUnique({ where: { key: 'local_preview_fixture_v1' } });
+      const fixture = marker?.value;
+      if (fixture && typeof fixture === 'object' && !Array.isArray(fixture) && fixture.fictional === true) {
+        const binding = await this.prisma.externalIdentityBinding.findFirst({ where: {
+          userId: user.id, provider: ExternalIdentityProvider.dingtalk,
+          status: ExternalIdentityStatus.enabled, endedAt: null,
+        } });
+        if (binding) throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '该工号已绑定真实钉钉身份' });
+        loginMode = 'formal';
+      }
+    }
+    return this.issueToken(user, false, { loginMode, authMethod: 'preview', authenticatedAt: Date.now() });
   }
 
   /** 获取当前登录用户详情（含部门、直属上级）。 */

@@ -27,6 +27,7 @@ import { formatRecruitmentTime } from '@/views/recruitment/recruitment-time';
 import { formatTalentSalary } from '@/utils/talent-salary';
 import { formatTalentBirth, formatReportedTalentAge } from '@/utils/talent-demographics';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import BusinessDetailDrawer from '@/components/common/business-list/BusinessDetailDrawer.vue';
 import TalentFileList from './TalentFileList.vue';
 import TalentReceiptHistory from './TalentReceiptHistory.vue';
@@ -40,8 +41,7 @@ import { formatInterviewTime } from '../interview-time';
 
 const { canEdit, canDelete, canShare, canOnboard } = useTalentPermissions();
 const auth = useAuthStore();
-const canViewEmployeeArchive = computed(() => !auth.user?.isAssessorOnly && (['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
-  || (auth.user?.sysRole === 'hr_user' && auth.user.hrCapabilities?.some(cap => cap === 'employee_archive_edit' || cap === 'employee_archive_review'))));
+const canViewEmployeeArchive = computed(() => hasModuleCapability(auth.user, 'employee_archive_view'));
 
 /**
  * 候选人详情抽屉（需求 §5.3）。

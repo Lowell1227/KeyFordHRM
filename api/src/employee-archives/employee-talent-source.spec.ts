@@ -1,10 +1,11 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
 import { ConflictException } from '@nestjs/common';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { HttpExceptionFilter } from '@/common/filters/http-exception.filter';
 import { resolveTalentSource } from './employee-talent-source';
 
-const editor = { id: 'editor', name: 'Editor', sysRole: SysRole.hr, deptId: null, canViewAll: true, isAssessorOnly: false };
+const editor = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'editor', name: 'Editor', sysRole: SysRole.hr, deptId: null, canViewAll: true, isAssessorOnly: false };
 const candidateId = '11111111-1111-4111-8111-111111111111';
 const applicationId = '22222222-2222-4222-8222-222222222222';
 
@@ -30,7 +31,7 @@ function setup() {
     },
     auditLog: { create: jest.fn() },
   };
-  const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(tx) } as any);
+  const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(withModuleActors(tx, [editor])) } as any);
   return { service, tx, candidate, setDuplicate: (value: any) => { duplicate = value; } };
 }
 
@@ -116,7 +117,7 @@ describe('talent source archive concurrency', () => {
       },
       talentApplicationEvent: { create: jest.fn() }, auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(tx) } as any);
+    const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(withModuleActors(tx, [editor])) } as any);
     return { service, tx, application };
   }
 
@@ -173,7 +174,7 @@ describe('resubmitted new-hire arrival gate', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(tx) } as any, undefined, {} as any);
+    const service = new EmployeeArchivesService({ $transaction: async (run: any) => run(withModuleActors(tx, [editor])) } as any, undefined, {} as any);
     const result = await service.createEmployee({
       draftId: draft.id, expectedVersion: 2, name: 'Synthetic', deptId: 'department', positionId: 'position',
       company: CompanyCode.fuede, employeeStatus, employmentType: EmploymentType.full_time,

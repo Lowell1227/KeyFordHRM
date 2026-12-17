@@ -1,3 +1,4 @@
+import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
 import { Controller, Get, Post, Put, Body, Query, Param, UseInterceptors, UploadedFile, StreamableFile, ParseUUIDPipe, HttpCode } from '@nestjs/common';
 import { UploadFileInterceptor } from '@/common/upload-file.interceptor';
 import { Roles } from '@/common/decorators/roles.decorator';
@@ -22,6 +23,7 @@ export class IndicatorsController {
 
   @Post()
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   @HttpCode(200)
   async create(@Body() dto: CreateIndicatorDto, @CurrentUser() user: AuthUser) {
     return this.indicatorsService.create(dto, user);
@@ -29,15 +31,18 @@ export class IndicatorsController {
 
   @Put(':id')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   async update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateIndicatorDto,
+    @CurrentUser() user: AuthUser,
   ) {
-    return this.indicatorsService.update(id, dto);
+    return this.indicatorsService.update(id, dto, user);
   }
 
   @Post('import')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   @UseInterceptors(UploadFileInterceptor())
   @HttpCode(200)
   async import(
@@ -49,6 +54,7 @@ export class IndicatorsController {
 
   @Get('import/template')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   async getTemplate() {
     const workbook = await this.indicatorsService.getTemplate();
     const buffer = await workbook.xlsx.writeBuffer();
@@ -60,6 +66,7 @@ export class IndicatorsController {
 
   @Get('export')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('cycle_plan_edit')
   async export(@Query() query: IndicatorQueryDto) {
     const workbook = await this.indicatorsService.export(query);
     const buffer = await workbook.xlsx.writeBuffer();

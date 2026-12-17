@@ -5,6 +5,7 @@ import type { DingTalkLoginMode } from '@/api/auth.api';
 import { useNotificationStore } from '@/stores/notification.store';
 import type { CurrentUser } from '@/types/api.types';
 import { payrollApi } from '@/api/payroll.api';
+import { hasAnyModuleCapability } from '@/utils/module-permissions';
 
 const TOKEN_KEY = 'token';
 const EXPIRES_AT_KEY = 'expiresAt';
@@ -51,11 +52,11 @@ export const useAuthStore = defineStore('auth', {
       if (!s.token || !s.expiresAt) return false;
       return Date.now() >= s.expiresAt;
     },
-    isHR: (s) => ['hr_user', 'hr', 'system_admin'].includes(s.user?.sysRole ?? ''),
+    isHR: (s) => hasAnyModuleCapability(s.user, ['cycle_plan_edit', 'cycle_plan_review', 'performance_calibration', 'performance_publish', 'performance_global_manage']),
     isVP: (s) => Boolean(s.user?.businessCapabilities?.canViewPerformanceApproval),
     canAccessPerformanceApproval: (s) => Boolean(s.user?.businessCapabilities?.canViewPerformanceApproval),
     isManager: (s) => Boolean(s.user?.businessCapabilities?.canManageTeam),
-    canAccessAdmin: (s) => ['hr_user', 'hr', 'system_admin'].includes(s.user?.sysRole ?? ''),
+    canAccessAdmin: (s) => (!s.user?.isAssessorOnly && s.user?.sysRole === 'system_admin') || hasAnyModuleCapability(s.user, ['employee_archive_view', 'employee_directory_export', 'employee_lifecycle_manage', 'organization_edit', 'organization_review', 'personnel_reference_edit', 'employee_account_manage', 'cycle_plan_edit']),
   },
   actions: {
     async refreshPayrollAccess() {

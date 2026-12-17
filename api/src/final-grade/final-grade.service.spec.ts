@@ -35,7 +35,7 @@ describe('FinalGradeService department review access', () => {
     { managerId: 'manager-1', deptHeadId: null, deptHead: null, expected: { combined: false, skippedSelf: false, reviewerName: null } },
     { managerId: null, deptHeadId: null, deptHead: null, expected: { combined: false, skippedSelf: false, reviewerName: null } },
   ])('describes department review from frozen relationships: $managerId / $deptHeadId', async ({ expected, ...relations }) => {
-    const detail = await makeService(relations).getFinalGrade(task.id, { ...viewer('admin-1'), sysRole: 'system_admin' });
+    const detail = await makeService(relations).getFinalGrade(task.id, { ...viewer('admin-1'), sysRole: 'employee', hrCapabilities: ['performance_lifecycle_view'] });
     expect(detail).toMatchObject({ departmentReview: expected });
   });
   it('keeps employees and unrelated department leaders out of unpublished grade basis', async () => {
@@ -44,11 +44,15 @@ describe('FinalGradeService department review access', () => {
   it('does not allow the department reviewer to change the manager final grade', async () => {
     await expect(makeService().submitFinalGrade(task.id, { grade: 'C' }, viewer('head-1'))).rejects.toThrow(ForbiddenException);
   });
-  it('does not offer or allow final-grade submission to an unrelated system administrator', async () => {
-    const admin = { ...viewer('admin-1'), sysRole: 'system_admin' } as AuthUser;
+  it('does not offer or allow final-grade submission to an unrelated explicitly authorized reader', async () => {
+    const admin = { ...viewer('admin-1'), sysRole: 'employee', hrCapabilities: ['performance_lifecycle_view'] } as AuthUser;
     expect((await makeService().getFinalGrade(task.id, admin)).canSubmit).toBe(false);
     await expect(makeService().submitFinalGrade(task.id, { grade: 'C' }, admin)).rejects.toThrow(ForbiddenException);
   });
+  it('does not let system administrator identity alone read unrelated grade basis', async () => {
+    await expect(makeService().getFinalGrade(task.id, { ...viewer('unrelated-admin'), sysRole: 'system_admin' })).rejects.toThrow(ForbiddenException);
+  });
+
   it('does not reveal an unpublished result to its employee who is also the frozen department head', async () => {
     await expect(makeService({ deptHeadId: task.employeeId }).getFinalGrade(task.id, viewer(task.employeeId))).rejects.toThrow(ForbiddenException);
   });

@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { SysRole, UserStatus, CompanyCode, EmploymentType } from '@prisma/client';
 import { BadRequestException } from '@nestjs/common';
 import { EmployeeArchivesService } from './employee-archives.service';
@@ -5,7 +6,7 @@ import { EmployeeArchivesService } from './employee-archives.service';
 const educationId = '60000000-0000-4000-8000-000000000002';
 
 describe('员工档案免审个人信息字段直改', () => {
-  const operator = {
+  const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],
     id: '20000000-0000-4000-8000-000000000001',
     name: 'HR',
     sysRole: SysRole.hr,
@@ -103,7 +104,7 @@ describe('员工档案免审个人信息字段直改', () => {
       },
     };
     const prisma = {
-      $transaction: jest.fn((run: (client: unknown) => unknown) => run(tx)),
+      $transaction: jest.fn((run: (client: unknown) => unknown) => run(withModuleActors(tx, [operator]))),
     };
     // This suite covers personal-field normalization and proposal persistence, not the apply service.
     const reviews = { applyArchiveChange: jest.fn(async () => {
@@ -373,7 +374,7 @@ describe('员工档案免审个人信息字段直改', () => {
       employeeProfile: { upsert: jest.fn().mockResolvedValue({}) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
-    const prisma = { $transaction: jest.fn((run: (client: unknown) => unknown) => run(tx)) };
+    const prisma = { $transaction: jest.fn((run: (client: unknown) => unknown) => run(withModuleActors(tx, [operator]))) };
     const service = new EmployeeArchivesService(prisma as any);
     const baseVersion = (service as any).archiveVersion(user);
 

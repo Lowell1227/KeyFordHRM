@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ImprovementPlanStatus, Prisma, SysRole } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -54,12 +56,11 @@ export class ImprovementWorkflowService {
   ) {}
 
   private hasHrReviewRole(viewer: Pick<AuthUser, 'sysRole' | 'hrCapabilities'>): boolean {
-    return viewer.sysRole === SysRole.hr || (viewer.sysRole === SysRole.hr_user && Boolean(
-      viewer.hrCapabilities?.includes('cycle_plan_edit') && viewer.hrCapabilities.includes('performance_publish')));
+    return hasHrCapability(viewer, 'cycle_plan_edit') && hasHrCapability(viewer, 'performance_publish');
   }
 
   private isGlobalViewer(viewer: AuthUser): boolean {
-    return this.hasHrReviewRole(viewer) || viewer.sysRole === SysRole.system_admin || viewer.canViewAll || canManageLifecycle(viewer, 'view');
+    return this.hasHrReviewRole(viewer) || viewer.canViewAll || canManageLifecycle(viewer, 'view');
   }
 
   private async org(employeeId: string, creatorId?: string | null, db: Prisma.TransactionClient = this.prisma): Promise<OrgContext> {
@@ -94,8 +95,7 @@ export class ImprovementWorkflowService {
     const managerChain = await this.dataScope.getManagerChainIds(employeeId);
     const actors = await db.user.findMany({ where: { OR: [
       { id: { in: [employee.directManagerId, headId, approverId, creatorId].filter((id): id is string => Boolean(id)) } },
-      { sysRole: SysRole.hr, isAssessorOnly: false },
-      { sysRole: SysRole.hr_user, isAssessorOnly: false, hrCapabilities: { hasEvery: ['cycle_plan_edit', 'performance_publish'] } },
+      { isAssessorOnly: false, hrCapabilities: { hasEvery: ['cycle_plan_edit', 'performance_publish'] } },
     ] }, select: { id: true, status: true, deletedAt: true, archivedAt: true, sysRole: true, hrCapabilities: true, isAssessorOnly: true } });
     const active = actors.filter((actor) => actor.status === 'active' && !actor.deletedAt && !actor.archivedAt);
     return { employee, headId, approverId, managerChain, ancestorIds, relations,
@@ -356,7 +356,7 @@ export class ImprovementWorkflowService {
       { status, goals, autoDepartmentConfirm: bypass }, expectedRevision, org);
     await this.notifyNext({ ...plan, status }, org, viewer.id, '改进计划目标待确认');
     if (plan.status === 'draft') {
-      const specialists = await this.prisma.user.findMany({ where: { sysRole: 'hr_user',
+      const specialists = await this.prisma.user.findMany({ where: { isAssessorOnly: false,
         hrCapabilities: { hasEvery: ['cycle_plan_edit', 'performance_publish'] }, deletedAt: null }, select: { id: true } });
       await Promise.allSettled(specialists.map((specialist) => this.notify(specialist.id, viewer.id, id, '绩效改进计划已发起')));
     }
@@ -484,6 +484,7 @@ export class ImprovementWorkflowService {
     this.assertRevision(expectedRevision, plan.revision);
     await this.prisma.$transaction(async (tx) => {
       const current = await lockLifecycleRow(tx, 'improvement_plan', plan.id);
+      viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
       if (!current) throw new NotFoundException('改进计划不存在');
       assertLifecycleActive(current);
       const org = await this.org(plan.employeeId, plan.creatorId, tx);

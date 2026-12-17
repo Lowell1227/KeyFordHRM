@@ -9,14 +9,14 @@ import { RESUME_LIMITS } from './talent-resume-client';
 
 describe('TalentResumeController', () => {
   const guard = new RolesGuard(new Reflector());
-  it.each(['getStatus', 'parse'])('protects %s with archive maintenance permission', (method) => {
+  it.each(['getStatus', 'parse'])('protects %s with explicit recruitment editing permission', (method) => {
     const ctx = (user: any) => ({ getHandler: () => TalentResumeController.prototype[method], getClass: () => TalentResumeController,
       switchToHttp: () => ({ getRequest: () => ({ user }) }),
     }) as never;
     for (const user of [undefined, { sysRole: 'employee', canViewAll: true }, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] }]) {
       expect(() => guard.canActivate(ctx(user))).toThrow(ForbiddenException);
     }
-    for (const user of [{ sysRole: 'hr' }, { sysRole: 'system_admin' }, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] }]) {
+    for (const user of [{ sysRole: 'employee', hrCapabilities: ['recruitment_edit'] }, { sysRole: 'system_admin', hrCapabilities: ['recruitment_edit'] }]) {
       expect(guard.canActivate(ctx(user))).toBe(true);
     }
   });
@@ -27,7 +27,7 @@ describe('TalentResumeController', () => {
     };
     const module = await Test.createTestingModule({ controllers: [TalentResumeController], providers: [{ provide: TalentResumeService, useValue: service }] }).compile();
     const app = module.createNestApplication();
-    let actor: any = { id: 'hr', sysRole: 'hr' };
+    let actor: any = { id: 'recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] };
     app.use((req: any, _res: any, next: any) => { req.user = actor; next(); });
     await app.init();
     try {
@@ -37,7 +37,7 @@ describe('TalentResumeController', () => {
       expect(response.body.source.fileName).toBe('虚构简历.pdf');
       expect(service.parse.mock.calls[0][0].buffer).toBeInstanceOf(Buffer);
       expect(service.parse.mock.calls[0][0].path).toBeUndefined();
-      expect(service.parse.mock.calls[0][1]).toEqual({ id: 'hr', sysRole: 'hr' });
+      expect(service.parse.mock.calls[0][1]).toEqual({ id: 'recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] });
       await request(app.getHttpServer()).post('/talent-resume/parse').attach('file', Buffer.alloc(RESUME_LIMITS.fileBytes + 1), 'large.pdf').expect(413);
       await request(app.getHttpServer()).post('/talent-resume/parse').field('unexpected', 'field').attach('file', Buffer.from('synthetic'), 'resume.pdf').expect(400);
       await request(app.getHttpServer()).post('/talent-resume/parse').attach('other', Buffer.from('synthetic'), 'resume.pdf').expect(400);

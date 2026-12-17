@@ -4,6 +4,7 @@ import { isAxiosError } from 'axios';
 import { ElMessage } from 'element-plus';
 import { employeeArchivesApi, type EmployeeArchiveIssue, type EmployeeArchiveIssueExemption } from '@/api/employee-archives.api';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 
 const props = defineProps<{ employeeId?: string; requestId?: string; count: number; settings?: boolean; refreshKey?: number }>();
 const emit = defineEmits<{
@@ -12,10 +13,8 @@ const emit = defineEmits<{
   loaded: [value: { employeeId?: string; items: EmployeeArchiveIssue[]; exemptions: EmployeeArchiveIssueExemption[] }];
 }>();
 const auth = useAuthStore();
-const canView = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
-  || (auth.user?.sysRole === 'hr_user' && auth.user.hrCapabilities?.some(cap => ['employee_archive_edit', 'employee_archive_review'].includes(cap))));
-const canWrite = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? '')
-  || (auth.user?.sysRole === 'hr_user' && auth.user.hrCapabilities?.includes('employee_archive_edit')));
+const canView = computed(() => hasModuleCapability(auth.user, 'employee_archive_view'));
+const canWrite = computed(() => hasModuleCapability(auth.user, 'employee_archive_edit'));
 const count = ref(props.count);
 const open = ref(false);
 const loading = ref(false);

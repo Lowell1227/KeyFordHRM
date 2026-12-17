@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { hasApprovedGoalBaseline, usesFiveStepGoalWorkflow } from '@/tasks/goal-workflow';
 import {
   ConflictException,
@@ -780,7 +781,8 @@ export class PeriodReviewsService {
       if (!period) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '月度自评不存在' });
       }
-      assertCycleOperator(viewer, period.task.cycle);
+      const currentActor = await assertCurrentModuleCapability(tx, viewer, 'cycle_plan_edit');
+      assertCycleOperator({ ...viewer, ...currentActor }, period.task.cycle);
       if (period.periodType !== 'month') {
         throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '仅月度自评支持重新开放' });
       }
@@ -959,8 +961,7 @@ export class PeriodReviewsService {
   private assertCanRead(period: PeriodWithContext, viewer: AuthUser): void {
     const allowed = period.task.employeeId === viewer.id
       || period.managerId === viewer.id
-      || viewer.sysRole === SysRole.hr
-      || viewer.sysRole === SysRole.system_admin
+      || hasHrCapability(viewer, 'performance_lifecycle_view')
       || viewer.canViewAll;
     if (!allowed) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '无权查看该期复盘' });

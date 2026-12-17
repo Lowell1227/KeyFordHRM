@@ -5,6 +5,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import { ArrowLeft, QuestionFilled } from '@element-plus/icons-vue';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { confirmationApi } from '@/api/confirmation.api';
 import { tasksApi } from '@/api/tasks.api';
 import ChartCard from '@/components/common/ChartCard.vue';
@@ -301,7 +302,7 @@ function salaryVisible(): boolean {
     app.value.managerId === user.value.id ||
     app.value.hrId === user.value.id ||
     app.value.companyApproverId === user.value.id ||
-    ['hr', 'system_admin'].includes(user.value.sysRole)
+    hasModuleCapability(user.value, 'confirmation_manage')
   );
 }
 

@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { usesFiveStepGoalWorkflow, nextGoalStep, goalNode, getGoalReviewActorId } from './goal-workflow';
 import { ApproveIndicatorsDto } from './dto/approve-indicators.dto';
 import { canEmployeeViewResult, isResultPublished, ResultPublicationFact } from './result-publication';
@@ -253,7 +255,7 @@ export class TasksService {
 
   /** GET /tasks — 角色过滤 + 分页。 */
   async findAll(dto: TaskQueryDto, viewer: AuthUser): Promise<Paginated<TaskListItem>> {
-    const scopeFilter = canManageLifecycle(viewer, 'view') ? {} : await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const scopeFilter = canManageLifecycle(viewer, 'view') ? {} : await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
 
     const where: Prisma.AssessmentTaskWhereInput = lifecycleWhere(dto.lifecycleStatus, viewer);
     const employeeConditions: Prisma.UserWhereInput[] = [];
@@ -561,8 +563,7 @@ export class TasksService {
     ];
     const canMaintainAlignment = viewer.id === task.employeeId
       || viewer.id === task.managerId
-      || viewer.sysRole === SysRole.hr
-      || viewer.sysRole === SysRole.system_admin;
+      || hasHrCapability(viewer, 'performance_global_manage');
     const [visibleObjectives, alignmentCandidates] = await Promise.all([
       this.objectivesService.findVisibleByIds(alignedObjectiveIds, viewer),
       canMaintainAlignment
@@ -624,7 +625,13 @@ export class TasksService {
       });
     }
 
-    await this.notificationsService.sendTaskReminder(id, target.nodeType, viewer.id);
+    if (hasHrCapability(viewer, 'performance_global_manage')) {
+      await this.prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT id FROM assessment_tasks WHERE id=${id}::uuid FOR UPDATE`;
+        await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
+        await this.notificationsService.sendTaskReminder(id, target.nodeType, viewer.id);
+      });
+    } else await this.notificationsService.sendTaskReminder(id, target.nodeType, viewer.id);
     return { sent: true, nodeType: target.nodeType };
   }
 
@@ -1010,7 +1017,7 @@ export class TasksService {
     const task = await this.getTaskOrThrow(id);
     if (await this.isNewGoalWorkflow(task.cycleId)) return this.performGoalAction(task, viewer, 'reject', expectedUpdatedAt ?? task.updatedAt.toISOString(), comment, batchId);
     const isEmployee = task.employeeId === viewer.id;
-    const isReviewer = task.managerId === viewer.id || viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin;
+    const isReviewer = task.managerId === viewer.id || hasHrCapability(viewer, 'performance_global_manage');
     if (!isEmployee && !isReviewer) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '无权退回该任务指标' });
     }
@@ -1034,6 +1041,7 @@ export class TasksService {
         task.updatedAt.toISOString(),
         task.status,
       );
+      if (hasHrCapability(viewer, 'performance_global_manage')) await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
       return this.flowService.transitionTx(tx, {
         task,
         action: 'reject',
@@ -1264,7 +1272,7 @@ export class TasksService {
     assertTaskVersion(task.updatedAt, dto.expectedUpdatedAt);
     const isEmployee = task.employeeId === viewer.id;
     const isManager = task.managerId === viewer.id;
-    const isAdmin = viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin;
+    const isAdmin = hasHrCapability(viewer, 'performance_global_manage');
     const action = dto.action ?? 'submit';
     const isDraftStatus = task.status === 'indicator_drafting' || task.status === 'indicator_setting';
     const isReviewStatus = task.status === 'indicator_reviewing' || task.status === 'indicator_setting';
@@ -1314,6 +1322,7 @@ export class TasksService {
     let approvedForEmployeeConfirm = false;
     await this.prisma.$transaction(async (tx) => {
       const claimedUpdatedAt = await claimTaskVersion(tx, task.id, dto.expectedUpdatedAt);
+      if (hasHrCapability(viewer, 'performance_global_manage')) await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
       await this.replaceIndicatorInstances(tx, task.id, validItems);
 
       if (action === 'save') {
@@ -1443,6 +1452,7 @@ export class TasksService {
 
     const claimedUpdatedAt = await this.prisma.$transaction(async (tx) => {
       const claimedUpdatedAt = await claimTaskVersion(tx, task.id, expectedUpdatedAt, task.status);
+      if (hasHrCapability(viewer, 'performance_global_manage')) await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
       for (const item of dto.indicators) {
         await tx.indicatorInstance.update({
           where: { id: item.id, taskId: id, retiredAt: null },
@@ -2151,8 +2161,7 @@ export class TasksService {
     const allowed =
       task.employeeId === viewer.id ||
       task.managerId === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin;
+      hasHrCapability(viewer, 'performance_global_manage');
     if (!allowed) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '无权限更新实际完成值' });
     }
@@ -2620,7 +2629,7 @@ export class TasksService {
     handlerId: string,
   ): boolean {
     if (handlerId === viewer.id) return false;
-    if (viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin) return true;
+    if (hasHrCapability(viewer, 'performance_global_manage')) return true;
     if (viewer.id === task.employeeId) return true;
     if (viewer.id === task.managerId) return nodeType === 'employee';
     return viewer.id === task.deptHeadId;

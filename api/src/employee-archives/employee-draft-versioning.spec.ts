@@ -1,9 +1,10 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { BadRequestException, ConflictException } from '@nestjs/common';
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 
-const operator = { id: 'hr', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
 const updatedAt = new Date('2026-11-01T00:00:00Z');
 const createInput = { name: 'Synthetic', company: CompanyCode.fuede, deptId: 'department',
   entryDate: new Date('2026-01-01'), effectiveFrom: new Date('2026-01-01'),
@@ -36,7 +37,7 @@ function fixture(sourceType = 'manual_archive_change') {
   };
   const db = { ...tx, $transaction: jest.fn(async (run) => {
     const snapshot = { ...draft };
-    try { return await run(tx); } catch (error) { Object.assign(draft, snapshot); throw error; }
+    try { return await run(withModuleActors(tx, [operator])); } catch (error) { Object.assign(draft, snapshot); throw error; }
   }) };
   const numbers = { reserveNext: jest.fn(async () => '002') };
   return { user, draft, tx, db, service: new EmployeeArchivesService(db as any, undefined, numbers as any) };

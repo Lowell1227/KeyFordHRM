@@ -7,7 +7,8 @@ import { FlowService } from './flow.service';
 import { canEmployeeViewResult, isResultPublished } from './result-publication';
 
 const employee = { id: 'employee', sysRole: 'employee' } as any;
-const hr = { id: 'hr', sysRole: 'hr' } as any;
+const hr = { id: 'hr', sysRole: 'employee', hrCapabilities: ['performance_publish'],
+  authVersion: 1, loginMode: 'formal', accountAccessState: 'enabled', status: 'active' } as any;
 const approvedAt = new Date('2026-09-01');
 
 function fixture() {
@@ -19,12 +20,14 @@ function fixture() {
       const sql = Array.isArray(query) ? query.join('') : (query as { sql: string }).sql;
       if (/FROM "?assessment_tasks"?/.test(sql)) return [{ id: task.id, lifecycleStatus: task.lifecycleStatus }];
       if (/FROM "?assessment_(periods|cycles)"?/.test(sql)) return [];
+      if (/FROM users/.test(sql)) return [];
       throw new Error('Unexpected prepublication confirmation lock query');
     }),
     assessmentTask: { findUnique: jest.fn(async () => task), update: jest.fn(async ({ data }) => Object.assign(task, data)), groupBy: jest.fn().mockResolvedValue([]), findMany: jest.fn(async () => [task]), count: jest.fn().mockResolvedValue(0) },
     assessmentCycle: { findUnique: jest.fn().mockResolvedValue({ id: 'cycle', name: '测试周期', hrOwnerId: 'hr' }), update: jest.fn() },
     gradeResult: { updateMany: jest.fn(async ({ data }) => { Object.assign(task.gradeResult, data); return { count: 1 }; }), update: jest.fn(async ({ data }) => Object.assign(task.gradeResult, data)) },
     appeal: { count: jest.fn().mockResolvedValue(0), findMany: jest.fn().mockResolvedValue([]), update: jest.fn().mockResolvedValue({ task: null }) },
+    user: { findUnique: jest.fn().mockResolvedValue(hr) },
     flowRecord: { create: jest.fn(), findFirst: jest.fn().mockResolvedValue(null) },
     performanceArchive: { findUnique: jest.fn() }, auditLog: { create: jest.fn() }, notificationLog: { create: jest.fn() }, systemConfig: { findUnique: jest.fn().mockResolvedValue(null) },
   };

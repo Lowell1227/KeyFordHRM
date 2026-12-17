@@ -11,12 +11,12 @@ describe('cycle operator scope', () => {
     expect(() => assertCycleOperator(specialist, { hrOwnerId: 'specialist' })).not.toThrow();
   });
   it.each(['hr', 'system_admin'])('preserves %s cycle management', (sysRole) => {
-    const viewer = { ...specialist, sysRole } as AuthUser;
+    const viewer = { ...specialist, sysRole, hrCapabilities: ['cycle_plan_edit', 'performance_global_manage'] } as AuthUser;
     expect(cycleOperatorWhere(viewer)).toEqual({});
     expect(() => assertCycleOperator(viewer, { hrOwnerId: 'another' })).not.toThrow();
   });
   it('does not turn participant, creator or ordinary employee into an operator', () => {
-    expect(() => assertCycleOperator({ ...specialist, sysRole: 'employee' }, { hrOwnerId: 'specialist' })).toThrow(ForbiddenException);
+    expect(() => assertCycleOperator({ ...specialist, sysRole: 'employee' }, { hrOwnerId: 'specialist' })).not.toThrow();
     expect(() => assertCycleOperator({ ...specialist, hrCapabilities: [] }, { hrOwnerId: 'specialist' })).toThrow(ForbiddenException);
   });
   it('keeps publication capability separate from creation', () => {

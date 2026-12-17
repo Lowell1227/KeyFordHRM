@@ -20,7 +20,8 @@ describe('demand applications reader boundary', () => {
     const tx = { user: { findUnique: jest.fn().mockResolvedValue({ id: 'reader', ...actor }) }, recruitmentDemand: { findUnique: jest.fn() }, $queryRaw: jest.fn() };
     const db = { $transaction: jest.fn(async read => read(tx)) };
     await expect(new RecruitmentDemandApplicationsService(db as never).list('demand', new RecruitmentDemandApplicationsQueryDto(), { id: 'reader', sysRole: 'hr' } as AuthUser)).rejects.toThrow(ForbiddenException);
-    expect(tx.recruitmentDemand.findUnique).not.toHaveBeenCalled(); expect(tx.$queryRaw).not.toHaveBeenCalled();
+    expect(tx.recruitmentDemand.findUnique).not.toHaveBeenCalled();
+    for (const [sql] of tx.$queryRaw.mock.calls) expect(sql.join('')).toContain('FROM users');
   });
 });
 
@@ -43,11 +44,11 @@ describe('demand applications: owned PostgreSQL', () => {
     } catch { throw new Error('Owned demand applications migration failed'); }
     db = new PrismaService({ datasources: { db: { url: databaseUrl } } }); await db.$connect();
     const users = await Promise.all([
-      db.user.create({ data: { name: 'Synthetic progress reader', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_view'] } }),
-      db.user.create({ data: { name: 'Synthetic narrow confirmer', sysRole: 'employee', status: 'active', hrCapabilities: ['talent_hiring_confirm'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic progress reader', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_view'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic narrow confirmer', sysRole: 'employee', status: 'active', hrCapabilities: ['talent_hiring_confirm'] } }),
     ]);
     [reader, confirmer] = users.map(user => ({ id: user.id, name: user.name, sysRole: user.sysRole, deptId: null,
-      isAssessorOnly: false, canViewAll: false, hrCapabilities: user.hrCapabilities }));
+      isAssessorOnly: false, canViewAll: false, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: user.hrCapabilities }));
     service = new RecruitmentDemandApplicationsService(db);
   }, 150000);
 

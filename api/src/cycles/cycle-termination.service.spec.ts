@@ -4,7 +4,8 @@ import { CycleTerminationService } from './cycle-termination.service';
 describe('CycleTerminationService', () => {
   let db: any, service: CycleTerminationService, cycle: any, rows: any[], actor: any;
   const date = new Date('2038-01-01');
-  const viewer: any = { id: 'operator', sysRole: 'hr_user', hrCapabilities: ['cycle_terminate'], isAssessorOnly: false };
+  const viewer: any = { id: 'operator', sysRole: 'employee', hrCapabilities: ['cycle_terminate'], isAssessorOnly: false,
+    authVersion: 1, loginMode: 'formal', accountAccessState: 'enabled' };
   const task = (id: string, extra = {}) => ({ id, cycleId: 'cycle', status: 'self_eval', lifecycleStatus: 'active',
     lifecycleVersion: 0, updatedAt: date, employee: { name: `Fictional ${id}`, employeeNo: null }, gradeResult: null, ...extra });
   beforeEach(() => {

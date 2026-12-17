@@ -32,10 +32,10 @@ describe('recruitment channels and lifecycle: owned PostgreSQL', () => {
     } catch { throw new Error('Owned recruitment analytics migration failed'); }
     db = new PrismaService({ datasources: { db: { url: databaseUrl } } }); await db.$connect();
     const users = await Promise.all([
-      db.user.create({ data: { name: 'Synthetic analytics reader', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_view'] } }),
-      db.user.create({ data: { name: 'Synthetic lifecycle editor', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic analytics reader', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_view'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic lifecycle editor', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] } }),
     ]);
-    [reader, editor] = users.map(row => ({ id: row.id, name: row.name, sysRole: row.sysRole, deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: row.hrCapabilities }));
+    [reader, editor] = users.map(row => ({ id: row.id, name: row.name, sysRole: row.sysRole, deptId: null, isAssessorOnly: false, canViewAll: false, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: row.hrCapabilities }));
     deptId = (await db.department.create({ data: { name: 'Synthetic analytics department' } })).id;
     positionId = (await db.position.create({ data: { name: 'Synthetic analysis position', code: 'SYN-ANALYTICS' } })).id;
     const demands = new RecruitmentDemandsService(db, { status: () => ({ configured: true, missing: [], readOnly: true,
@@ -127,7 +127,7 @@ describe('recruitment channels and lifecycle: owned PostgreSQL', () => {
     expect(JSON.stringify(result)).not.toContain('analytics-'); expect(JSON.stringify(result)).not.toContain('Synthetic analysis candidate');
   });
   it.each(['talent_hiring_confirm', 'recruitment_demand_review', ''])('refuses narrow reader %j, ignoring claims in the stale token', async capability => {
-    const narrow = await db.user.create({ data: { name: 'Synthetic narrow actor', status: 'active', sysRole: 'employee', hrCapabilities: capability ? [capability] : [] } });
+    const narrow = await db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic narrow actor', status: 'active', sysRole: 'employee', hrCapabilities: capability ? [capability] : [] } });
     const stale = { ...reader, id: narrow.id, sysRole: 'hr' } as AuthUser;
     await expect(service.channels(query(), stale)).rejects.toThrow(ForbiddenException);
     await expect(service.applications(query(), stale)).rejects.toThrow(ForbiddenException);
@@ -172,7 +172,7 @@ describe('recruitment channels and lifecycle: owned PostgreSQL', () => {
   });
   it('rechecks revocation committed by a lock holder before a queued change may write', async () => {
     const row = await demand();
-    const target = await db.user.create({ data: { name: 'Synthetic revocable lifecycle editor', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] } });
+    const target = await db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic revocable lifecycle editor', status: 'active', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] } });
     let release!: () => void, acquired!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const locked = new Promise<void>(resolve => { acquired = resolve; });

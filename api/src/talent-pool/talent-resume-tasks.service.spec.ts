@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import type { AuthUser } from '@/common/types/auth.types';
 import { TalentResumeTasksService } from './talent-resume-tasks.service';
 
-const hr = { id: '11111111-1111-4111-8111-111111111111', sysRole: 'hr' } as AuthUser;
+const hr = { id: '11111111-1111-4111-8111-111111111111', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63606060000000040001f61738550000000049454e44ae426082', 'hex');
 const file = { buffer: png, size: png.length, originalname: 'synthetic-resume.png', mimetype: 'image/png' } as Express.Multer.File;
 const fields = { fields: { name: 'Synthetic Candidate' }, reviewItems: [], source: { fileName: file.originalname } };
@@ -29,7 +29,7 @@ function setup() {
     updateMany: jest.fn(async ({ where, data }: any) => { let count = 0; for (const row of rows.values()) if (matches(row, where)) { Object.assign(row, data); count++; } return { count }; }),
     deleteMany: jest.fn(async ({ where }: any) => { let count = 0; for (const [id, row] of rows) if (matches(row, where)) { rows.delete(id); count++; } return { count }; }),
   };
-  const db = { user: { findUnique: jest.fn(async ({ where }) => ({ ...hr, id: where.id, status: 'active' })) },
+  const db = { user: { findUnique: jest.fn(async ({ where }) => ({ ...hr, id: where.id, status: 'active', accountType: 'employee', accountAccessState: 'enabled' })) },
     talentResumeTask: table, $executeRaw: jest.fn(), $transaction: async (work: any) => work(db) };
   const parser = { getStatus: jest.fn(async () => ({ enabled: true, configured: true })), parse: jest.fn(async () => fields) };
   const config = new ConfigService({ AI_PROVIDER_ENCRYPTION_KEY: Buffer.alloc(32, 27).toString('base64') });
@@ -42,7 +42,7 @@ describe('Resume tasks: encrypted temporary state and explicit recovery', () => 
 
   it('rejects unauthorized actors before reading task data', async () => {
     const { service, table } = setup();
-    await expect(service.current('new', { ...hr, sysRole: 'employee' })).rejects.toThrow('权限');
+    await expect(service.current('new', { ...hr, sysRole: 'employee', hrCapabilities: [] })).rejects.toThrow('权限');
     expect(table.findFirst).not.toHaveBeenCalled();
   });
 

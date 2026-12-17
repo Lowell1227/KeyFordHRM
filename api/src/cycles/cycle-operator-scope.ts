@@ -5,7 +5,7 @@ import { AuthUser } from '@/common/types/auth.types';
 import { ERROR_CODE } from '@/common/constants/error-codes';
 
 export function isGlobalCycleOperator(viewer: AuthUser): boolean {
-  return viewer.sysRole === 'hr' || viewer.sysRole === 'system_admin';
+  return hasHrCapability(viewer, 'performance_global_manage');
 }
 
 export function cycleOperatorWhere(viewer: AuthUser): Prisma.AssessmentCycleWhereInput {
@@ -17,7 +17,7 @@ export function assertCycleOperator(
   cycle: { hrOwnerId?: string | null; createdBy?: string | null },
   capability: HrCapability = 'cycle_plan_edit',
 ): void {
-  if (isGlobalCycleOperator(viewer)) return;
+  if (hasHrCapability(viewer, capability) && isGlobalCycleOperator(viewer)) return;
   if (hasHrCapability(viewer, capability) && cycle.hrOwnerId === viewer.id) return;
   throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅可管理分配给本人的考核周期' });
 }

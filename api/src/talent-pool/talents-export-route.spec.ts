@@ -24,9 +24,9 @@ describe('talent export HTTP authorization and query contract', () => {
       { provide: TalentFollowUpsService, useValue: {} }, { provide: TalentSharesService, useValue: {} },
       { provide: JwtService, useValue: { verifyAsync: async value => ({ sub: value }) } },
       { provide: AuthService, useValue: { validateSession: async ({ sub }) => ({ id: sub, name: 'Synthetic',
-        sysRole: sub.startsWith('mixed-') ? sub.slice(6) : sub === 'recruitment-reader' ? 'employee' : ['hr', 'system_admin', 'employee'].includes(sub) ? sub : 'hr_user',
-        isAssessorOnly: sub.startsWith('mixed-'),
-        hrCapabilities: sub.startsWith('mixed-') ? ['employee_archive_edit', 'recruitment_view'] : sub === 'recruitment-reader' ? ['recruitment_view'] : sub === 'reviewer' ? ['employee_archive_review'] : sub === 'editor' ? ['employee_archive_edit'] : [],
+        sysRole: sub.startsWith('mixed-') ? sub.slice(6) : ['recruitment-reader', 'exporter', 'operator'].includes(sub) ? 'employee' : ['hr', 'system_admin', 'employee'].includes(sub) ? sub : 'hr_user',
+        isAssessorOnly: sub.startsWith('mixed-'), authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled',
+        hrCapabilities: sub.startsWith('mixed-') ? ['employee_archive_edit', 'recruitment_view'] : sub === 'exporter' ? ['recruitment_export'] : sub === 'operator' ? ['recruitment_edit'] : sub === 'recruitment-reader' ? ['recruitment_view'] : sub === 'reviewer' ? ['employee_archive_review'] : sub === 'editor' ? ['employee_archive_edit'] : [],
       }) } },
       { provide: APP_GUARD, useClass: JwtAuthGuard }, { provide: APP_GUARD, useClass: RolesGuard },
     ] }).compile();
@@ -37,12 +37,12 @@ describe('talent export HTTP authorization and query contract', () => {
   });
   afterAll(async () => { await app?.close(); });
 
-  it('keeps existing export roles and blocks mixed assessors on both routes', async () => {
+  it('uses explicit export authority independently of roles and blocks mixed assessors on both routes', async () => {
     for (const path of ['/talents/export', '/talents/application-positions']) {
       await request(app.getHttpServer()).get(path).expect(401);
-      for (const token of ['employee', 'unqualified']) await request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' }).expect(403);
+      for (const token of ['employee', 'unqualified', 'hr', 'system_admin', 'reviewer', 'editor']) await request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' }).expect(403);
       for (const token of ['mixed-hr', 'mixed-system_admin', 'mixed-hr_user', 'mixed-employee']) await request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' }).expect(403);
-      for (const token of ['hr', 'system_admin', 'reviewer', 'editor']) await request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' }).expect(200);
+      for (const token of ['exporter']) await request(app.getHttpServer()).get(path).auth(token, { type: 'bearer' }).expect(200);
     }
     expect(talents.detail).not.toHaveBeenCalled();
   });
@@ -56,10 +56,10 @@ describe('talent export HTTP authorization and query contract', () => {
 
   it('streams an unwrapped workbook and validates same-application query fields', async () => {
     const response = await request(app.getHttpServer()).get('/talents/export?applicationPosition=财务&applicationStage=rejected&salaryMinYuan=5501')
-      .auth('reviewer', { type: 'bearer' }).expect(200);
+      .auth('exporter', { type: 'bearer' }).expect(200);
     expect(response.headers['content-type']).toContain('application/vnd.openxmlformats');
     expect(response.headers['cache-control']).toBe('no-store, private');
-    expect(talents.exportApplications).toHaveBeenLastCalledWith(expect.objectContaining({ applicationPosition: '财务', applicationStage: 'rejected', salaryMinYuan: 5501 }), expect.objectContaining({ id: 'reviewer' }));
-    await request(app.getHttpServer()).get('/talents/export?applicationStage=not-a-stage').auth('hr', { type: 'bearer' }).expect(400);
+    expect(talents.exportApplications).toHaveBeenLastCalledWith(expect.objectContaining({ applicationPosition: '财务', applicationStage: 'rejected', salaryMinYuan: 5501 }), expect.objectContaining({ id: 'exporter' }));
+    await request(app.getHttpServer()).get('/talents/export?applicationStage=not-a-stage').auth('exporter', { type: 'bearer' }).expect(400);
   });
 });

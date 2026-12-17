@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import type { ContractSubject } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -22,6 +23,7 @@ export class ContractSubjectsService {
       return await this.prisma.$transaction(async (tx) => {
         const before = id ? await tx.contractSubject.findUnique({ where: { id } }) : null;
         if (id && !before) throw new NotFoundException('合同主体不存在');
+        await assertCurrentModuleCapability(tx, operator, 'personnel_reference_edit');
         const data = { ...(name !== undefined ? { name } : {}), ...(input.isActive !== undefined ? { isActive: input.isActive } : {}) };
         const result = id ? await tx.contractSubject.update({ where: { id }, data }) : await tx.contractSubject.create({ data: { ...data, name: name! } });
         await tx.auditLog.create({ data: { userId: operator.id, action: id ? 'update_contract_subject' : 'create_contract_subject', entityType: 'contract_subject', entityId: result.id,

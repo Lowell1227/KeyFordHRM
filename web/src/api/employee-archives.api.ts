@@ -464,6 +464,9 @@ export const employeeArchivesApi = {
   getDiagnostics(): Promise<{ blocking: false; total: number; items: Array<{ code: string; label: string; userIds: string[]; detail: string }> }> {
     return http.get('/employee-archives/diagnostics') as unknown as Promise<any>;
   },
+  getLifecycleProfile(userId: string): Promise<EmployeeArchive> {
+    return http.get(`/employee-archives/${encodeURIComponent(userId)}/lifecycle-profile`) as unknown as Promise<EmployeeArchive>;
+  },
   getArchive(userId: string): Promise<EmployeeArchive> {
     return http.get(`/employee-archives/${userId}`) as unknown as Promise<EmployeeArchive>;
   },

@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AssessmentTask, Prisma, TaskStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -341,7 +342,7 @@ export class ApprovalService {
   }
 
   private canViewAll(viewer: AuthUser): boolean {
-    return viewer.sysRole === 'system_admin' || viewer.canViewAll;
+    return hasHrCapability(viewer, 'performance_lifecycle_view') || viewer.canViewAll;
   }
 
   private assertApprover(task: AssessmentTask, viewer: AuthUser): void {

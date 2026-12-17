@@ -7,11 +7,13 @@ import { AuthModule } from '../auth/auth.module';
 import { EmployeeAccountAccessService } from './employee-account-access.service';
 import { EmployeeAccountAccessController } from './employee-account-access.controller';
 import { EmployeeAccountSourcesController } from './employee-account-sources.controller';
+import { ModulePermissionsController } from './module-permissions.controller';
+import { ModulePermissionsService } from './module-permissions.service';
 
 @Module({
   imports: [PrismaModule, AuthModule],
-  controllers: [UsersController, EmployeeAccountAccessController, EmployeeAccountSourcesController],
-  providers: [UsersService, RosterSensitiveExportService, EmployeeAccountAccessService],
+  controllers: [UsersController, EmployeeAccountAccessController, EmployeeAccountSourcesController, ModulePermissionsController],
+  providers: [UsersService, RosterSensitiveExportService, EmployeeAccountAccessService, ModulePermissionsService],
   exports: [UsersService],
 })
 export class UsersModule {}

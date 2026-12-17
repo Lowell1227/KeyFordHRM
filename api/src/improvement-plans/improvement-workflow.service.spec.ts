@@ -2,8 +2,12 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { ImprovementWorkflowService } from './improvement-workflow.service';
 
 const viewer = (id: string, role = 'employee') => ({
-  id, name: id, sysRole: role, deptId: 'dept', isAssessorOnly: false, canViewAll: false, hrCapabilities: [],
+  id, name: id, sysRole: role, authVersion: 0, loginMode: 'formal', deptId: 'dept', isAssessorOnly: false, canViewAll: false, hrCapabilities: [],
 }) as any;
+
+const workflowActor = (id: string) => ({ id, name: id, status: 'active', deletedAt: null, archivedAt: null,
+  sysRole: 'employee', isAssessorOnly: false, authVersion: 0, accountType: 'employee', accountAccessState: 'enabled',
+  hrCapabilities: id === 'hr' ? ['cycle_plan_edit', 'performance_publish'] : [] });
 
 const employee = { id: 'emp', name: '员工', employeeNo: 'E01', deptId: 'dept', directManagerId: 'manager', status: 'active', deletedAt: null, archivedAt: null,
   dept: { id: 'dept', name: '业务部' } };
@@ -32,9 +36,9 @@ describe('ImprovementWorkflowService', () => {
         if (sql.includes('FROM users') || sql.includes('FROM improvement_plans')) return [{ id }];
         throw new Error(`Unexpected improvement lock query: ${sql}`);
       }),
-      user: { findUnique: jest.fn().mockResolvedValue(employee), findMany: jest.fn().mockResolvedValue(
+      user: { findUnique: jest.fn(async ({where}) => where.id === employee.id ? { ...employee, ...workflowActor(employee.id) } : workflowActor(where.id)), findMany: jest.fn().mockResolvedValue(
         ['manager', 'director', 'head', 'upper-head', 'vp', 'new-manager', 'hr'].map((id) => ({
-          id, status: 'active', deletedAt: null, archivedAt: null, sysRole: id === 'hr' ? 'hr' : 'employee', hrCapabilities: [],
+          ...workflowActor(id),
         }))) },
       department: { findMany: jest.fn().mockResolvedValue(departments) },
       assessmentCycle: { findUnique: jest.fn() },
@@ -109,7 +113,7 @@ describe('ImprovementWorkflowService', () => {
   });
 
   it('routes manager evaluation to the current manager after an employee transfer', async () => {
-    prisma.user.findUnique.mockResolvedValue({ ...employee, directManagerId: 'new-manager' });
+    prisma.user.findUnique.mockImplementation(async ({where}) => where.id === employee.id ? { ...employee, ...workflowActor(employee.id), directManagerId: 'new-manager' } : workflowActor(where.id));
     scope.getManagerChainIds.mockResolvedValue(['new-manager', 'director']);
     prisma.improvementPlan.findUnique.mockResolvedValue(plan({ status: 'manager_review' }));
     await expect(service.evaluate('plan', { items: [{ goalId: 'g1', score: 82, comment: '进步' }],
@@ -139,7 +143,7 @@ describe('ImprovementWorkflowService', () => {
   });
 
   it('uses the parent department leader when the employee leads their own department', async () => {
-    prisma.user.findUnique.mockResolvedValue({ ...employee, id: 'head' });
+    prisma.user.findUnique.mockImplementation(async ({where}) => where.id === 'head' ? { ...employee, ...workflowActor('head') } : workflowActor(where.id));
     prisma.department.findMany.mockResolvedValue([
       { ...departments[0], parentId: 'parent' },
       { id: 'parent', name: '事业部', parentId: null, leaderId: 'upper-head', approverId: 'vp',

@@ -7,6 +7,7 @@ import { cyclesApi } from '@/api/cycles.api';
 import { departmentsApi } from '@/api/departments.api';
 import { usersApi } from '@/api/users.api';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { useExport } from '@/composables/useExport';
 import GradeDistChart from '@/components/charts/GradeDistChart.vue';
 import ProgressPieChart from '@/components/charts/ProgressPieChart.vue';
@@ -84,7 +85,7 @@ let userSearchTimer: number | undefined;
 let reportsReady = false;
 let reportCycleSyncing = false;
 
-const isAdminLike = computed(() => ['hr', 'system_admin'].includes(auth.user?.sysRole ?? ''));
+const isAdminLike = computed(() => hasModuleCapability(auth.user, 'performance_lifecycle_view'));
 const canViewAdminTabs = computed(() => isAdminLike.value);
 
 const selectedCycle = computed(() =>

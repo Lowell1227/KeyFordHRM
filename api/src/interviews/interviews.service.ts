@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma, SysRole } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -73,6 +75,7 @@ export class InterviewsService {
   async create(dto: CreateInterviewDto, viewer: AuthUser) {
     this.assertHr(viewer);
     const id = await this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, viewer, 'cycle_plan_edit');
       const interviewerId = dto.interviewerId ?? viewer.id;
       const ids = [...new Set([dto.employeeId, interviewerId])];
       const people = await tx.user.count({ where: { id: { in: ids }, deletedAt: null } });
@@ -94,6 +97,8 @@ export class InterviewsService {
   async update(id: string, dto: UpdateInterviewDto, viewer: AuthUser) {
     this.assertHr(viewer);
     await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM performance_interviews WHERE id = ${id}::uuid FOR UPDATE`;
+      await assertCurrentModuleCapability(tx, viewer, 'cycle_plan_edit');
       const before = await tx.performanceInterview.findUnique({ where: { id } });
       if (!before) throw new NotFoundException('面谈记录不存在');
       const after = await tx.performanceInterview.update({ where: { id }, data: { ...this.content(dto), updatedAt: new Date() } });
@@ -105,8 +110,8 @@ export class InterviewsService {
   }
 
   private assertHr(viewer: AuthUser) {
-    if (viewer.sysRole !== SysRole.hr_user && viewer.sysRole !== SysRole.hr && viewer.sysRole !== SysRole.system_admin) {
-      throw new ForbiddenException('绩效面谈台账仅供 HR 人员维护');
+    if (!hasHrCapability(viewer, 'cycle_plan_edit')) {
+      throw new ForbiddenException('当前账号未获绩效面谈台账维护权限');
     }
   }
 

@@ -1,9 +1,10 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ConflictException } from '@nestjs/common';
 import { Prisma, SysRole } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 
 const reviewer = { id: 'reviewer-a', name: 'Fictional reviewer', sysRole: SysRole.hr,
-  deptId: null, isAssessorOnly: false, canViewAll: true };
+  deptId: null, isAssessorOnly: false, hrCapabilities: ['employee_archive_edit', 'employee_archive_review'], authVersion: 0, loginMode: 'formal' as const, canViewAll: true };
 
 function fixture() {
   const rows = new Map(['r1', 'r2'].map((id, index) => [id, {
@@ -31,6 +32,7 @@ function fixture() {
     },
     auditLog: { create: jest.fn() },
   };
+  withModuleActors(tx, [reviewer]);
   const service = new EmployeeDataReviewsService({ $transaction: async callback => callback(tx) } as any);
   const approve = (versions: Record<string, number> | undefined, ids = ['r1']) => service.approveBatch({
     requestIds: ids, scopes: ['performance'], requestVersions: versions,

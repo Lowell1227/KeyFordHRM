@@ -11,11 +11,11 @@ export function assertPersonnelReferenceDataAccess(
   if (!Object.values(PersonnelReferenceDataKind).includes(kind as PersonnelReferenceDataKind)) {
     throw new BadRequestException('基础资料类型无效');
   }
-  const canEdit = user && hasHrCapability(user, 'employee_archive_edit');
+  const canEdit = user && hasHrCapability(user, 'personnel_reference_edit');
   const canRead =
     canEdit ||
     (user &&
-      (hasHrCapability(user, 'employee_archive_review') ||
+      (hasHrCapability(user, 'employee_archive_view') || hasHrCapability(user, 'employee_archive_edit') || hasHrCapability(user, 'employee_archive_review') || hasHrCapability(user, 'employee_contract_manage') || hasHrCapability(user, 'employee_lifecycle_manage') ||
         (kind === PersonnelReferenceDataKind.education &&
           hasHrCapability(user, 'recruitment_edit')) ||
         (kind === PersonnelReferenceDataKind.job_family &&

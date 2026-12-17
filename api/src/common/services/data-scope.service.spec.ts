@@ -53,7 +53,7 @@ describe('DataScopeService', () => {
     const ordinaryHr = () => makeUser({ sysRole: SysRole.hr_user, hrCapabilities: ['confirmation_manage'] });
 
     it('keeps HR administrator scope without querying company records', async () => {
-      expect(await service.getConfirmationEmployeeFilter(makeUser({ sysRole: SysRole.hr }))).toEqual({});
+      expect(await service.getConfirmationEmployeeFilter(makeUser({ sysRole: SysRole.employee, hrCapabilities: ['confirmation_manage'] }))).toEqual({});
       expect(prisma.employmentRecord.findMany).not.toHaveBeenCalled();
     });
 
@@ -93,7 +93,7 @@ describe('DataScopeService', () => {
 
     it.each([
       { sysRole: SysRole.hr_user }, { sysRole: SysRole.system_admin },
-      { sysRole: SysRole.employee, canViewAll: true, hrCapabilities: ['confirmation_manage'] },
+      { sysRole: SysRole.employee, canViewAll: true, hrCapabilities: [] },
     ])('does not add company authority without the existing confirmation capability boundary: %j', async role => {
       expect(await service.getConfirmationEmployeeFilter(makeUser(role))).toEqual({ id: { in: [] } });
       expect(prisma.employmentRecord.findMany).not.toHaveBeenCalled();
@@ -128,9 +128,14 @@ describe('DataScopeService', () => {
   });
 
   describe('getVisibleEmployeeFilter', () => {
+    it('does not turn archive-only access into global performance scope', async () => {
+      const viewer = makeUser({ hrCapabilities: ['employee_archive_view'] });
+      expect(await service.getVisibleEmployeeFilter(viewer)).toEqual({});
+      expect(await service.getVisibleEmployeeFilter(viewer, 'performance')).toEqual({ OR: [{ id: viewer.id }, { directManagerId: viewer.id }] });
+    });
     it('system_admin 返回全量过滤条件', async () => {
       const filter = await service.getVisibleEmployeeFilter(makeUser({ sysRole: SysRole.system_admin }));
-      expect(filter).toEqual({});
+      expect(filter).toEqual({ OR: [{ id: 'user-1' }, { directManagerId: 'user-1' }] });
     });
 
     it('canViewAll=true 返回全量过滤条件', async () => {
@@ -140,7 +145,7 @@ describe('DataScopeService', () => {
 
     it('hr 返回全量过滤条件', async () => {
       const filter = await service.getVisibleEmployeeFilter(makeUser({ sysRole: SysRole.hr }));
-      expect(filter).toEqual({});
+      expect(filter).toEqual({ OR: [{ id: 'user-1' }, { directManagerId: 'user-1' }] });
     });
 
     it('遗留 vp 值不授予权限，只按实际审批关系返回部门范围', async () => {

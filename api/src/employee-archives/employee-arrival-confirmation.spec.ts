@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { EmployeeEffectiveDateService } from './employee-effective-date.service';
@@ -6,9 +7,10 @@ import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { AuthService } from '@/auth/auth.service';
 import { approvedEmploymentSourceWhere } from './employment-timeline';
 
-const reviewer = { id: 'reviewer', name: 'Reviewer', sysRole: SysRole.hr_user,
-  hrCapabilities: ['employee_archive_review'], deptId: null, canViewAll: false, isAssessorOnly: false };
-const editor = { ...reviewer, hrCapabilities: ['employee_archive_edit'] };
+const reviewer = { authVersion: 0, loginMode: 'formal' as const,  id: 'reviewer', name: 'Reviewer', sysRole: SysRole.hr_user,
+  hrCapabilities: ['employee_archive_review', 'employee_lifecycle_manage'], deptId: null, canViewAll: false, isAssessorOnly: false };
+const editor = { ...reviewer, id: 'editor', hrCapabilities: ['employee_archive_edit', 'employee_lifecycle_manage'] };
+const archiveOnly = { ...editor, hrCapabilities: ['employee_archive_edit'] };
 
 function setup(overrides: Record<string, unknown> = {}) {
   const employment = { id: 'e1', sourceRequestId: 'r1', userId: 'u1', employeeNo: '358',
@@ -48,7 +50,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     externalIdentityBinding: { findMany: jest.fn(async () => []), updateMany: jest.fn() },
     auditLog: { create: jest.fn() },
   };
-  const db: any = { ...tx, $transaction: jest.fn(async run => run(tx)) };
+  const db: any = { ...tx, $transaction: jest.fn(async run => run(withModuleActors(tx, [reviewer, editor]))) };
   const effective = new EmployeeEffectiveDateService(db);
   const numbers: any = { releaseReservation: jest.fn() };
   const service = new EmployeeOnboardingService(db, numbers, {} as any, effective);
@@ -83,10 +85,10 @@ describe('explicit arrival confirmation', () => {
 
     await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2026-11-10'),
       effectiveTo: effectiveTo ? new Date(effectiveTo) : undefined,
-      employeeStatus: 'active', employmentType: 'full_time' } as any, editor.id);
+      employeeStatus: 'active', employmentType: 'full_time' } as any, editor);
     request.profileReviewStatus = 'approved';
 
-    await expect(service.applyApprovedReentry(tx, 'r1', reviewer.id)).resolves.toBe('pending_entry');
+    await expect(service.applyApprovedReentry(withModuleActors(tx, [reviewer, editor]), 'r1', reviewer)).resolves.toBe('pending_entry');
     expect(request).toMatchObject({ requiresArrivalConfirmation: true, userId: 'u1', employeeNo: '358',
       requestVersion: 3, arrivalConfirmedAt: null });
     expect(request.revisionHistory[0]).toMatchObject({ version: 2,
@@ -94,7 +96,7 @@ describe('explicit arrival confirmation', () => {
     await effective.refreshUserProjection('u1');
     expect(user.status).toBe('pending_entry');
     expect(tx.employeeNumberAssignment.update).not.toHaveBeenCalled();
-    await expect(service.confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 3 }, editor))
+    await expect(service.confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 3 }, archiveOnly))
       .rejects.toBeInstanceOf(ForbiddenException);
     await service.confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 3 }, reviewer);
     expect(user).toMatchObject({ id: 'u1', status: 'active' });
@@ -111,8 +113,8 @@ describe('explicit arrival confirmation', () => {
     tx.employmentRecord.findUnique.mockResolvedValue(null);
     tx.employmentRecord.create = jest.fn();
     await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2025-01-01'),
-      effectiveTo: new Date('2025-12-31'), employeeStatus: 'active', employmentType: 'full_time' } as any, editor.id);
-    await expect(service.applyApprovedReentry(tx, 'r1', reviewer.id)).resolves.toBe('historical');
+      effectiveTo: new Date('2025-12-31'), employeeStatus: 'active', employmentType: 'full_time' } as any, editor);
+    await expect(service.applyApprovedReentry(withModuleActors(tx, [reviewer, editor]), 'r1', reviewer)).resolves.toBe('historical');
     expect(request.requiresArrivalConfirmation).toBe(false);
     expect(user.status).toBe('resigned');
     expect(tx.user.update).not.toHaveBeenCalled();
@@ -125,7 +127,7 @@ describe('explicit arrival confirmation', () => {
     const { service, request } = setup({ intakeType: 'reentry', requiresArrivalConfirmation,
       performanceReviewStatus: 'rejected' });
     const employee = structuredClone(request.proposedValue.employee);
-    await service.reviseReentry('r1', { performanceOnly: true, performanceManagerId: 'manager' } as any, editor.id);
+    await service.reviseReentry('r1', { performanceOnly: true, performanceManagerId: 'manager' } as any, editor);
     expect(request.requiresArrivalConfirmation).toBe(requiresArrivalConfirmation);
     expect(request.proposedValue.employee).toEqual(employee);
     expect(request.profileReviewStatus).toBe('approved');
@@ -142,7 +144,7 @@ describe('explicit arrival confirmation', () => {
     const { service, tx, request, user } = setup({ intakeType: 'reentry', onboardingStatus: 'submitted',
       proposedValue: { employee: { effectiveDate: '2026-11-10', employeeStatus: 'active', employmentType: 'full_time' } } });
     tx.employmentRecord.update = jest.fn();
-    const result = await service.applyApprovedReentry(tx, 'r1', reviewer.id);
+    const result = await service.applyApprovedReentry(withModuleActors(tx, [reviewer, editor]), 'r1', reviewer);
     expect(result).toBe('pending_entry');
     expect(request.onboardingStatus).toBe('pending_entry');
     expect(user.status).toBe('pending_entry');
@@ -152,7 +154,7 @@ describe('explicit arrival confirmation', () => {
     const { service, tx, user } = setup({ intakeType: 'reentry', onboardingStatus: 'submitted',
       proposedValue: { employee: { effectiveDate: '2026-11-01', effectiveTo: '2026-11-10', employeeStatus: 'active', employmentType: 'full_time' } } });
     tx.employmentRecord.update = jest.fn();
-    await expect(service.applyApprovedReentry(tx, 'r1', reviewer.id)).resolves.toBe('pending_entry');
+    await expect(service.applyApprovedReentry(withModuleActors(tx, [reviewer, editor]), 'r1', reviewer)).resolves.toBe('pending_entry');
     expect(user.status).toBe('pending_entry');
   });
 
@@ -276,7 +278,7 @@ describe('explicit arrival confirmation', () => {
 
   it('requires review capability even when called outside the controller', async () => {
     const { service, tx } = setup();
-    await expect((service as any).confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 2 }, editor)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect((service as any).confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 2 }, archiveOnly)).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.user.update).not.toHaveBeenCalled();
   });
 
@@ -304,7 +306,7 @@ describe('explicit arrival confirmation', () => {
 
   it('allows overdue unconfirmed cancellation and prevents later confirmation', async () => {
     const { service, tx, numbers } = setup({ talentCandidateId: 't1' });
-    await service.cancelReentry('r1', { reason: 'No show' }, editor.id);
+    await service.cancelReentry('r1', { reason: 'No show' }, editor);
     expect(tx.employmentRecord.deleteMany).toHaveBeenCalledWith({ where: { sourceRequestId: 'r1' } });
     expect(numbers.releaseReservation).toHaveBeenCalledTimes(1);
     expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(tx.employmentRecord.deleteMany.mock.invocationCallOrder[0]);
@@ -314,7 +316,7 @@ describe('explicit arrival confirmation', () => {
   it('does not cancel after confirmation wins', async () => {
     const { service, numbers } = setup();
     await (service as any).confirmArrival('r1', { arrivalDate: '2026-11-10', requestVersion: 2 }, reviewer);
-    await expect(service.cancelReentry('r1', { reason: 'No show' }, editor.id)).rejects.toBeInstanceOf(ConflictException);
+    await expect(service.cancelReentry('r1', { reason: 'No show' }, editor)).rejects.toBeInstanceOf(ConflictException);
     expect(numbers.releaseReservation).not.toHaveBeenCalled();
   });
 

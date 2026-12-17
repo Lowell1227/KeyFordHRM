@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { SysRole } from '@prisma/client';
 import { ForbiddenException } from '@nestjs/common';
 import { DepartmentsService } from './departments.service';
@@ -10,6 +11,7 @@ describe('固定审核：历史宽松配置不能自动批准部门变更', () =
     deptId: null,
     isAssessorOnly: false,
     canViewAll: true,
+    hrCapabilities: ['organization_edit'], authVersion: 0, loginMode: 'formal' as const,
   };
 
   const buildService = (mode: 'relaxed' | 'standard' | undefined) => {
@@ -21,6 +23,7 @@ describe('固定审核：历史宽松配置不能自动批准部门变更', () =
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
+    withModuleActors(tx, [operator]);
     const prisma = {
       $transaction: jest.fn((run: (client: unknown) => unknown) => run(tx)),
       department: { findMany: jest.fn().mockResolvedValue([]) },

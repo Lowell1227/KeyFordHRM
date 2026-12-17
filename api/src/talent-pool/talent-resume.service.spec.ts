@@ -5,7 +5,7 @@ import { TalentResumeService } from './talent-resume.service';
 import { RESUME_LIMITS, ResumeClientError } from './talent-resume-client';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const hr = { id: 'synthetic-hr', sysRole: 'hr' } as AuthUser;
+const hr = { id: 'synthetic-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63606060000000040001f61738550000000049454e44ae426082', 'hex');
 const file = (buffer: Buffer = png, originalname = '虚构简历.png', mimetype = 'image/png') => ({ buffer, size: buffer.length, originalname, mimetype }) as Express.Multer.File;
 async function docx(extra: Record<string, string | Buffer> = {}) {
@@ -106,7 +106,7 @@ describe('TalentResumeService (no persistence / external calls)', () => {
 
   it('preserves explicit archive-edit authorization for hr_user and existing system admins', async () => {
     enabled = true;
-    for (const actor of [{ id: 'editor', sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] }, { id: 'admin', sysRole: 'system_admin' }]) {
+    for (const actor of [{ id: 'editor', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] }, { id: 'admin', sysRole: 'system_admin', hrCapabilities: ['recruitment_edit'] }]) {
       await expect(service.parse(file(), actor as AuthUser)).resolves.toHaveProperty('fields');
     }
   });

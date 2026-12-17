@@ -9,6 +9,7 @@ import BusinessDetailDrawer from '@/components/common/business-list/BusinessDeta
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
 import { usePagination } from '@/composables/usePagination';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { CONFIRMATION_STATUS_META } from '@/types/enums';
 import { formatDate } from '@/utils/date';
 import type { ConfirmationApplication, ConfirmationWarning } from '@/types/api.types';
@@ -29,8 +30,7 @@ const attentionOpen = ref(false);
 const attentionItems = computed(() => warnings.value.filter((item) => !item.hasApplication || !item.plannedRegularDate));
 const filters = reactive<{ keyword: string; status: ConfirmationStatus | '' }>({ keyword: '', status: '' });
 const statusOptions: ConfirmationStatus[] = ['draft', 'submitted', 'manager_approved', 'hr_approved', 'approved', 'rejected'];
-const hasManagementScope = computed(() => auth.user?.sysRole === 'hr'
-  || Boolean(auth.user?.hrCapabilities?.includes('confirmation_manage')));
+const hasManagementScope = computed(() => hasModuleCapability(auth.user, 'confirmation_manage'));
 const canReadManagementList = computed(() => hasManagementScope.value || canViewLifecycleLedger(auth.user));
 const { page, pageSize, total, pageSizeOptions, reset: resetPagination, withParams } = usePagination({ defaultPageSize: 10 });
 const detailOpen = computed(() => route.name === 'ConfirmationManageDetail');

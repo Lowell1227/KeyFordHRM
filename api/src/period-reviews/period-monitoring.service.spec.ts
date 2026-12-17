@@ -34,7 +34,7 @@ describe('PeriodMonitoringService', () => {
   it('按冻结任务统计四种月度自评状态并优先展示逾期', async () => {
     const result = await service.findCycleMonitoring('cycle-1', { page: 1, pageSize: 20 } as any, viewer, new Date('2026-09-03T00:00:00.000Z'));
 
-    expect(dataScope.getVisibleEmployeeFilter).toHaveBeenCalledWith(viewer);
+    expect(dataScope.getVisibleEmployeeFilter).toHaveBeenCalledWith(viewer, 'performance');
     expect(prisma.assessmentPeriod.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({
         task: expect.objectContaining({ cycleId: 'cycle-1', lifecycleStatus: 'active', employee: { deptId: { in: ['dept-1'] } } }),

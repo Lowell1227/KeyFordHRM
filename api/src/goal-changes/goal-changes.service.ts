@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -26,7 +28,7 @@ export class GoalChangesService {
   constructor(private readonly prisma: PrismaService, private readonly notifications: NotificationsService) {}
 
   private canView(task: Task, viewer: AuthUser): boolean {
-    return viewer.sysRole === 'system_admin' || canManageLifecycle(viewer, 'view') || canGrantChanges(viewer, task.cycle)
+    return hasHrCapability(viewer, 'performance_global_manage') || canManageLifecycle(viewer, 'view') || canGrantChanges(viewer, task.cycle)
       || [task.employeeId, task.managerId, task.deptHeadId, task.approverId].includes(viewer.id);
   }
 
@@ -117,8 +119,7 @@ export class GoalChangesService {
         canGrant: canGrantChanges(viewer, task.cycle), canStart: !viewer.isAssessorOnly && !request
           && task.goalChangeGrant?.state === 'open' && [task.employeeId, task.managerId].includes(viewer.id) });
     }
-    return { canGrant: !viewer.isAssessorOnly && (viewer.sysRole === 'hr'
-      || (viewer.sysRole === 'hr_user' && Boolean(viewer.hrCapabilities?.includes('cycle_plan_edit')))), tasks: result };
+    return { canGrant: !viewer.isAssessorOnly && (hasHrCapability(viewer, 'cycle_plan_edit') || hasHrCapability(viewer, 'performance_global_manage')), tasks: result };
   }
 
   async entry(viewer: AuthUser) {
@@ -203,9 +204,9 @@ export class GoalChangesService {
   }
 
   private scope(viewer: AuthUser): Prisma.AssessmentTaskWhereInput {
-    if (viewer.sysRole === 'system_admin' || viewer.sysRole === 'hr' || canManageLifecycle(viewer, 'view')) return {};
+    if (canManageLifecycle(viewer, 'view')) return {};
     return { OR: [{ employeeId: viewer.id }, { managerId: viewer.id }, { deptHeadId: viewer.id }, { approverId: viewer.id },
-      ...(viewer.sysRole === 'hr_user' && viewer.hrCapabilities?.includes('cycle_plan_edit')
+      ...(hasHrCapability(viewer, 'cycle_plan_edit')
         ? [{ cycle: { hrOwnerId: viewer.id } }] : [])] };
   }
 
@@ -241,6 +242,7 @@ export class GoalChangesService {
   async openGrant(input: { taskId: string; expectedRevision?: number }, viewer: AuthUser) {
     await this.prisma.$transaction(async (tx) => {
       const task = await this.lockTask(tx, input.taskId);
+      viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
       this.assertGrant(task, viewer);
       this.assertEligible(task);
       if (await tx.goalChangeRequest.count({ where: { taskId: task.id, status: ongoing, ...ACTIVE_LIFECYCLE } })) throw new ConflictException('该员工已有进行中的目标变更');
@@ -261,6 +263,7 @@ export class GoalChangesService {
   async revokeGrant(taskId: string, input: Versioned, viewer: AuthUser) {
     await this.prisma.$transaction(async (tx) => {
       const task = await this.lockTask(tx, taskId);
+      viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
       this.assertGrant(task, viewer);
       const grant = await tx.goalChangeGrant.findUnique({ where: { taskId } });
       if (!grant || grant.state !== 'open') throw new ConflictException('变更资格已关闭');
@@ -279,6 +282,7 @@ export class GoalChangesService {
   async create(input: { taskId: string }, viewer: AuthUser) {
     const id = await this.prisma.$transaction(async (tx) => {
       const task = await this.lockTask(tx, input.taskId);
+      viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
       if (viewer.isAssessorOnly || ![task.employeeId, task.managerId].includes(viewer.id)) throw new ForbiddenException('仅员工本人和冻结的绩效直属上级可发起');
       this.assertEligible(task);
       const grant = await tx.goalChangeGrant.findUnique({ where: { taskId: task.id } });
@@ -300,6 +304,7 @@ export class GoalChangesService {
     if (!identity) throw new NotFoundException('目标变更不存在');
     await this.prisma.$transaction(async (tx) => {
       const task = await this.lockTask(tx, identity.taskId);
+      viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
       const request = await tx.goalChangeRequest.findUnique({ where: { id } });
       if (!request) throw new NotFoundException('目标变更不存在');
       assertLifecycleActive(request);

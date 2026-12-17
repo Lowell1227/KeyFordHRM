@@ -11,6 +11,7 @@ describe('PeriodReviewsService', () => {
     deptId: '22222222-2222-4222-8222-222222222222',
     isAssessorOnly: false,
     canViewAll: false,
+    authVersion: 0, loginMode: 'formal',
   };
   const outsider = { ...employee, id: '99999999-9999-4999-8999-999999999999' };
   const manager: AuthUser = {
@@ -22,14 +23,15 @@ describe('PeriodReviewsService', () => {
   const hrAdmin: AuthUser = {
     ...employee,
     id: '33333333-3333-4333-8333-333333333333',
-    name: 'HR管理员',
-    sysRole: SysRole.hr,
+    name: '明确授权全局周期经办',
+    sysRole: SysRole.employee,
+    hrCapabilities: ['cycle_plan_edit', 'performance_global_manage', 'performance_lifecycle_view'],
   };
   const capableHr: AuthUser = {
     ...employee,
     id: '44444444-4444-4444-8444-444444444444',
-    name: '周期HR',
-    sysRole: SysRole.hr_user,
+    name: '本周期明确授权经办',
+    sysRole: SysRole.employee,
     hrCapabilities: ['cycle_plan_edit'],
   };
 
@@ -43,6 +45,7 @@ describe('PeriodReviewsService', () => {
     auditLog: { create: jest.fn() },
     flowRecord: { create: jest.fn() },
     gradeResult: { updateMany: jest.fn() },
+    user: { findUnique: jest.fn() },
   };
   const prisma = {
     assessmentPeriod: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
@@ -156,7 +159,13 @@ describe('PeriodReviewsService', () => {
       const sql = query.join('');
       if (sql.includes('FROM assessment_periods')) return [{ id: period.id }];
       if (sql.includes('FROM assessment_tasks')) return [{ id: period.taskId }];
+      if (sql.includes('FROM users')) return [{ id: capableHr.id }];
       throw new Error(`Unexpected review lock query: ${sql}`);
+    });
+    tx.user.findUnique.mockImplementation(async ({where}) => {
+      const actor = [employee, manager, capableHr, hrAdmin].find(user => user.id === where.id)
+        ?? (where.id === '55555555-5555-4555-8555-555555555555' ? { ...hrAdmin, id: where.id } : null);
+      return actor ? { ...actor, status: 'active', accountType: 'employee', accountAccessState: 'enabled', authVersion: 0, deletedAt: null, archivedAt: null } : null;
     });
     tx.assessmentTask.findUnique.mockResolvedValue({ ...period.task });
     tx.assessmentPeriod.findUnique.mockResolvedValue(period);
@@ -1203,7 +1212,7 @@ describe('PeriodReviewsService', () => {
       expect(notifications.create).not.toHaveBeenCalled();
     });
 
-    it.each([SysRole.hr, SysRole.system_admin])('allows %s to reopen an unassigned cycle', async (sysRole) => {
+    it.each([SysRole.employee, SysRole.hr, SysRole.system_admin])('allows explicitly authorized global operator %s to reopen an unassigned cycle', async (sysRole) => {
       tx.assessmentPeriod.findUnique.mockResolvedValue({
         ...lockedPeriod,
         task: {
@@ -1215,13 +1224,33 @@ describe('PeriodReviewsService', () => {
       await expect(service.reopenPeriodReview(period.id, {
         expectedVersion: 5,
         reason: 'Correct the monthly self-evaluation',
-      }, { ...hrAdmin, sysRole, hrCapabilities: [] })).resolves.toMatchObject({
+      }, { ...hrAdmin, sysRole, hrCapabilities: ['cycle_plan_edit', 'performance_global_manage'] })).resolves.toMatchObject({
         periodId: period.id,
         status: 'self_eval',
         draftVersion: 6,
       });
       expect(flow.reopenPeriodTx).toHaveBeenCalledWith(tx, expect.objectContaining({ actorId: hrAdmin.id }));
       expect(notifications.create).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { label: 'revoked capability', hrCapabilities: [], authVersion: 0 },
+      { label: 'rotated session version', hrCapabilities: ['cycle_plan_edit'], authVersion: 1 },
+    ])('rechecks $label after locking the monthly task', async change => {
+      tx.user.findUnique.mockResolvedValue({ ...capableHr, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null, ...change });
+      await expect(service.reopenPeriodReview(period.id, { expectedVersion: 5, reason: 'Synthetic correction' }, capableHr))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(tx.assessmentPeriod.update).not.toHaveBeenCalled();
+      expect(tx.assessmentPeriod.updateMany).not.toHaveBeenCalled();
+      expect(flow.reopenPeriodTx).not.toHaveBeenCalled();
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it.each([SysRole.hr, SysRole.system_admin])('does not let role-only %s reopen a month', async sysRole => {
+      await expect(service.reopenPeriodReview(period.id, { expectedVersion: 5, reason: 'Synthetic correction' },
+        { ...hrAdmin, sysRole, hrCapabilities: [] })).rejects.toBeInstanceOf(ForbiddenException);
+      expect(tx.assessmentPeriod.update).not.toHaveBeenCalled();
+      expect(flow.reopenPeriodTx).not.toHaveBeenCalled();
     });
 
     it('拒绝无周期管理编辑权限的HR和普通员工', async () => {

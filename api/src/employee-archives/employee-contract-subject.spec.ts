@@ -1,12 +1,13 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { SysRole } from '@prisma/client';
 
-const operator = { id: 'hr', sysRole: SysRole.hr } as any;
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr', sysRole: SysRole.hr } as any;
 describe('archive contract subject references', () => {
   const fixture = (id: string | null = null) => {
     const current = { id: 'user', employeeNo: '001', name: '测试', status: 'active', directManagerId: null, updatedAt: new Date('2026-01-01'),
       employeeProfile: null, employeeContracts: [], employmentHistory: [{ company: 'fuede', companyText: '原名', contractSubjectId: id }] };
-    const prisma = { $transaction: jest.fn(async callback => callback(prisma)), user: { findUnique: jest.fn().mockResolvedValue(current),
+    const prisma = { $transaction: jest.fn(async callback => callback(withModuleActors(prisma, [operator]))), user: { findUnique: jest.fn().mockResolvedValue(current),
       update: jest.fn(async ({ data }) => Object.assign(current, data)) }, auditLog: { create: jest.fn() },
       contractSubject: { findUnique: jest.fn().mockResolvedValue({ id: '11111111-1111-4111-8111-111111111111', name: '服务器名称', isActive: true, internalCompany: 'fansibao' }) },
       employeeDataChangeRequest: { findFirst: jest.fn().mockResolvedValue(null), create: jest.fn(async ({ data }) => ({ id: 'request-1', ...data })) } };

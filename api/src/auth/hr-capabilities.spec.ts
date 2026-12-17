@@ -6,15 +6,15 @@ describe('hasHrCapability', () => {
     expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_delete'] }, 'cycle_delete')).toBe(true);
     expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_delete'] }, 'cycle_terminate')).toBe(false);
   });
-  it.each(['employee', 'manager', 'vp'])('rejects forged %s cycle deletion grant', sysRole => {
-    expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_delete'] }, 'cycle_delete')).toBe(false);
+  it.each(['employee', 'manager', 'vp'])('accepts explicitly authorized %s cycle deletion', sysRole => {
+    expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_delete'] }, 'cycle_delete')).toBe(true);
   });
   it.each(['hr_user', 'hr', 'system_admin'])('requires an explicit %s cycle termination grant', sysRole => {
     expect(hasHrCapability({ sysRole, hrCapabilities: [] }, 'cycle_terminate')).toBe(false);
     expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_terminate'] }, 'cycle_terminate')).toBe(true);
   });
-  it.each(['employee', 'manager', 'vp'])('does not turn %s into a cycle administrator through a capability list', sysRole => {
-    expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_terminate'] }, 'cycle_terminate')).toBe(false);
+  it.each(['employee', 'manager', 'vp'])('accepts explicitly authorized %s cycle termination', sysRole => {
+    expect(hasHrCapability({ sysRole, hrCapabilities: ['cycle_terminate'] }, 'cycle_terminate')).toBe(true);
   });
   it.each(['employee', 'hr_user', 'manager', 'hr', 'system_admin'])('requires an explicit %s recruitment demand review grant without granting candidate access', sysRole => {
     expect(hasHrCapability({ sysRole, hrCapabilities: [] }, 'recruitment_demand_review' as never)).toBe(false);
@@ -44,13 +44,13 @@ describe('hasHrCapability', () => {
     expect(hasHrCapability({ sysRole, hrCapabilities: [] }, 'recruitment_view')).toBe(false);
   });
   it('reserves hiring confirmation for HR administrators or explicit grants', () => {
-    expect(hasHrCapability({ sysRole: 'hr' }, 'talent_hiring_confirm')).toBe(true);
+    expect(hasHrCapability({ sysRole: 'hr' }, 'talent_hiring_confirm')).toBe(false);
     expect(hasHrCapability({ sysRole: 'system_admin' }, 'talent_hiring_confirm')).toBe(false);
     expect(hasHrCapability({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] }, 'talent_hiring_confirm')).toBe(false);
     expect(hasHrCapability({ sysRole: 'hr_user', hrCapabilities: ['talent_hiring_confirm'] }, 'talent_hiring_confirm')).toBe(true);
   });
-  it.each(['hr', 'system_admin'])('%s 默认拥有全部 HR 能力', (sysRole) => {
-    expect(hasHrCapability({ sysRole, hrCapabilities: [] }, 'organization_edit')).toBe(true);
+  it.each(['hr', 'system_admin'])('%s 角色不再默认拥有业务能力', (sysRole) => {
+    expect(hasHrCapability({ sysRole, hrCapabilities: [] }, 'organization_edit')).toBe(false);
   });
 
   it('普通 HR 只拥有明确授予的能力', () => {
@@ -59,10 +59,10 @@ describe('hasHrCapability', () => {
     expect(hasHrCapability(subject, 'employee_archive_review')).toBe(false);
   });
 
-  it('普通员工不能通过伪造能力列表获得 HR 权限', () => {
+  it('普通员工可持有后台明确授予的周期维护能力', () => {
     expect(hasHrCapability(
       { sysRole: 'employee', hrCapabilities: ['cycle_plan_edit'] },
       'cycle_plan_edit',
-    )).toBe(false);
+    )).toBe(true);
   });
 });

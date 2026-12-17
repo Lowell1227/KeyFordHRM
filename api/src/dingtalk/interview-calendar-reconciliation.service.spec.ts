@@ -3,7 +3,7 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { InterviewCalendarReconciliationService } from './interview-calendar-reconciliation.service';
 import { InterviewCalendarDispatcher } from './interview-calendar-dispatcher';
 
-const editor = { id: 'editor', sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
+const editor = { id: 'editor', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['recruitment_edit'] } as AuthUser;
 
 function setup() {
   const interview: any = { id: 'interview', version: 3, status: 'scheduled', syncStatus: 'uncertain',
@@ -16,7 +16,7 @@ function setup() {
   const intents = [intent];
   const prisma: any = {
     $queryRaw: jest.fn().mockResolvedValue([]),
-    user: { findUnique: jest.fn().mockResolvedValue({ ...editor, status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false }) },
+    user: { findUnique: jest.fn().mockResolvedValue({ ...editor, accountType: 'employee', accountAccessState: 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false }) },
     talentInterview: { findUnique: jest.fn(async () => structuredClone(interview)),
       update: jest.fn(async ({ data }) => Object.assign(interview, data)),
       updateMany: jest.fn(async ({ where, data }) => {
@@ -99,27 +99,27 @@ describe('Interview calendar reconciliation', () => {
     { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] },
   ])('rejects users without recruitment maintenance rights before any transaction or remote read', async (permissions) => {
     const { prisma, calendar, service } = setup();
-    prisma.user.findUnique.mockResolvedValue({ ...editor, ...permissions, status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+    prisma.user.findUnique.mockResolvedValue({ ...editor, ...permissions, accountType: 'employee', accountAccessState: 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
     await expect(service.reconcile('interview', 3, { ...editor, ...permissions } as AuthUser)).rejects.toThrow(ForbiddenException);
     expect(prisma.$transaction).not.toHaveBeenCalled(); expect(calendar.locate).not.toHaveBeenCalled();
   });
   it.each(['hr_user', 'employee'])('allows the current recruitment-only %s without archive rights', async sysRole => {
     const { prisma, calendar, service } = setup();
     const actor = { ...editor, sysRole, hrCapabilities: ['recruitment_edit'] } as AuthUser;
-    prisma.user.findUnique.mockResolvedValue({ ...actor, status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+    prisma.user.findUnique.mockResolvedValue({ ...actor, accountType: 'employee', accountAccessState: 'enabled', status: 'active', deletedAt: null, archivedAt: null, isAssessorOnly: false });
     await expect(service.reconcile('interview', 3, actor)).resolves.toMatchObject({ status: 'pending' });
     expect(calendar.create).not.toHaveBeenCalled(); expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
   });
   it('rechecks a revoked current account before any remote I/O', async () => {
     const { prisma, calendar, service } = setup();
-    prisma.user.findUnique.mockResolvedValue({ ...editor, status: 'active', hrCapabilities: [], isAssessorOnly: false });
+    prisma.user.findUnique.mockResolvedValue({ ...editor, accountType: 'employee', accountAccessState: 'enabled', status: 'active', hrCapabilities: [], isAssessorOnly: false });
     await expect(service.reconcile('interview', 3, editor)).rejects.toThrow(ForbiddenException);
     expect(calendar.locate).not.toHaveBeenCalled(); expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
   it('rejects revocation during remote lookup before requeueing or auditing', async () => {
     const { prisma, calendar, service } = setup();
     calendar.locate.mockImplementation(async () => {
-      prisma.user.findUnique.mockResolvedValue({ ...editor, status: 'active', hrCapabilities: [], isAssessorOnly: false });
+      prisma.user.findUnique.mockResolvedValue({ ...editor, accountType: 'employee', accountAccessState: 'enabled', status: 'active', hrCapabilities: [], isAssessorOnly: false });
       return { kind: 'found', eventId: 'verified-event' };
     });
     await expect(service.reconcile('interview', 3, editor)).rejects.toThrow(ForbiddenException);

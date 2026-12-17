@@ -10,7 +10,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import type { AuthUser } from '@/common/types/auth.types';
 
 /**
- * 全量读取支持独立招聘查看能力，维护仍需原档案编辑资格；
+ * 全量读取支持独立招聘查看能力，维护需要明确招聘经办能力；
  * /talents/shares/:token 只要求登录（被分享人是部门负责人，不能被 HR 角色挡住）。
  * 用真实 Reflector + 真实守卫，读控制器上真实的装饰器元数据。
  */
@@ -26,7 +26,7 @@ function context(handler: unknown, cls: unknown, user: AuthUser | undefined) {
 function user(sysRole: SysRole, hrCapabilities: string[] = []): AuthUser {
   return {
     id: 'user-1', name: '测试用户', sysRole, deptId: null,
-    isAssessorOnly: false, canViewAll: false, hrCapabilities,
+    isAssessorOnly: false, canViewAll: false, hrCapabilities, authVersion: 0, loginMode: 'formal',
   };
 }
 
@@ -46,13 +46,20 @@ describe('人才库权限边界（RolesGuard + 真实路由元数据）', () => 
       controller.update, controller.bindFile, controller.unbindFile, controller.addFollowUp, controller.cancelFollowUpPlan, controller.listFollowUps]) {
       expect(guard.canActivate(context(handler, TalentsController, actor))).toBe(true);
     }
-    for (const handler of [controller.remove, controller.deleteImpact, controller.createShare, controller.revokeShare, controller.shareRecipients, controller.exportApplications, controller.convert]) {
+    for (const handler of [controller.exportApplications, controller.remove, controller.deleteImpact, controller.createShare, controller.revokeShare, controller.shareRecipients, controller.convert]) {
       expect(() => guard.canActivate(context(handler, TalentsController, actor))).toThrow(ForbiddenException);
     }
     const interviews = new TalentInterviewsController({} as never);
     for (const handler of [interviews.create, interviews.update, interviews.cancel, interviews.complete, interviews.retrySync]) {
       expect(guard.canActivate(context(handler, TalentInterviewsController, actor))).toBe(true);
     }
+  });
+  it('grants management explicitly without expanding export or hiring authority', () => {
+    const actor = user(SysRole.employee, ['recruitment_manage']);
+    for (const handler of [controller.remove, controller.deleteImpact, controller.createShare, controller.revokeShare, controller.shareRecipients]) {
+      expect(guard.canActivate(context(handler, TalentsController, actor))).toBe(true);
+    }
+    expect(() => guard.canActivate(context(controller.exportApplications, TalentsController, actor))).toThrow(ForbiddenException);
   });
   const sharesController = new TalentSharesController(services.shares as never, services.storage as never);
 
@@ -81,11 +88,10 @@ describe('人才库权限边界（RolesGuard + 真实路由元数据）', () => 
     }
   });
 
-  it('HR 与系统管理员可以访问 /talents 接口', () => {
-    for (const role of [SysRole.hr, SysRole.system_admin]) {
-      for (const [, handler] of hrOnlyHandlers) {
-        expect(guard.canActivate(context(handler, TalentsController, user(role)))).toBe(true);
-      }
+  it('HR and technical administrator roles alone do not grant recruitment access', () => {
+    for (const role of [SysRole.hr, SysRole.system_admin]) for (const [, handler] of hrOnlyHandlers) {
+      expect(() => guard.canActivate(context(handler, TalentsController, user(role)))).toThrow(ForbiddenException);
+      expect(guard.canActivate(context(handler, TalentsController, user(role, ['recruitment_manage'])))).toBe(true);
     }
   });
 
@@ -124,12 +130,9 @@ describe('人才库权限边界（RolesGuard + 真实路由元数据）', () => 
     expect(talents.assertRead).toHaveBeenLastCalledWith(actor);
   });
 
-  it('具备档案能力的 hr_user 可以访问，无能力的 hr_user 被 403', () => {
-    const capable = user(SysRole.hr_user, ['employee_archive_edit']);
-    const incapable = user(SysRole.hr_user, []);
-    for (const [, handler] of hrOnlyHandlers) {
-      expect(guard.canActivate(context(handler, TalentsController, capable))).toBe(true);
-      expect(() => guard.canActivate(context(handler, TalentsController, incapable))).toThrow(ForbiddenException);
+  it('archive editing and reviewing never grant recruitment access', () => {
+    for (const capability of ['employee_archive_edit', 'employee_archive_review']) for (const [, handler] of hrOnlyHandlers) {
+      expect(() => guard.canActivate(context(handler, TalentsController, user(SysRole.employee, [capability])))).toThrow(ForbiddenException);
     }
   });
 
@@ -144,8 +147,8 @@ describe('人才库权限边界（RolesGuard + 真实路由元数据）', () => 
     expect(() => guard.canActivate(context(controller.list, TalentsController, undefined))).toThrow(ForbiddenException);
   });
 
-  it('仅档案审核能力只读人才，不能创建、跟进、转发、删除或维护邀约', () => {
-    const reviewer = user(SysRole.hr_user, ['employee_archive_review']);
+  it('recruitment viewing does not allow creation, follow-up, forwarding, deletion or invitation editing', () => {
+    const reviewer = user(SysRole.employee, ['recruitment_view']);
     for (const handler of [controller.list, controller.detail, controller.listFollowUps]) {
       expect(guard.canActivate(context(handler, TalentsController, reviewer))).toBe(true);
     }

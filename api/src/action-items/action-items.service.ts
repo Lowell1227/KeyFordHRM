@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import {
   BadRequestException,
   ForbiddenException,
@@ -114,7 +116,8 @@ export class ActionItemsService {
       }
     }
 
-    const created = await this.prisma.actionItem.create({
+    const created = await this.withGlobalWrite(viewer, null, async tx => {
+      const result = await tx.actionItem.create({
       data: {
         objectiveId: dto.objectiveId,
         title: dto.title,
@@ -128,6 +131,8 @@ export class ActionItemsService {
         createdBy: viewer.id,
       },
       include: actionItemInclude,
+    });
+      return result;
     });
 
     return this.map(created);
@@ -166,7 +171,8 @@ export class ActionItemsService {
       progressOverride = 100;
     }
 
-    const updated = await this.prisma.actionItem.update({
+    const updated = await this.withGlobalWrite(viewer, id, async tx => {
+      const result = await tx.actionItem.update({
       where: { id },
       data: {
         title: dto.title,
@@ -180,8 +186,10 @@ export class ActionItemsService {
       },
       include: actionItemInclude,
     });
+      await this.rollupToObjective(result.objectiveId, tx);
+      return result;
+    });
 
-    await this.rollupToObjective(updated.objectiveId);
     return this.map(updated);
   }
 
@@ -197,13 +205,16 @@ export class ActionItemsService {
         ? ActionItemStatus.in_progress
         : undefined;
 
-    const updated = await this.prisma.actionItem.update({
+    const updated = await this.withGlobalWrite(viewer, id, async tx => {
+      const result = await tx.actionItem.update({
       where: { id },
       data: { progress: dto.progress, ...(autoStatus ? { status: autoStatus } : {}) },
       include: actionItemInclude,
     });
+      await this.rollupToObjective(result.objectiveId, tx);
+      return result;
+    });
 
-    await this.rollupToObjective(updated.objectiveId);
     return this.map(updated);
   }
 
@@ -217,7 +228,10 @@ export class ActionItemsService {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '请先删除子任务' });
     }
 
-    await this.prisma.actionItem.delete({ where: { id } });
+    await this.withGlobalWrite(viewer, id, async tx => {
+      await tx.actionItem.delete({ where: { id } });
+      await this.rollupToObjective(existing.objectiveId, tx);
+    });
     await this.rollupToObjective(existing.objectiveId);
   }
 
@@ -242,8 +256,8 @@ export class ActionItemsService {
   }
 
   /** 将目标下所有行动项的平均进度汇总写回 objective.progress。 */
-  private async rollupToObjective(objectiveId: string): Promise<void> {
-    const items = await this.prisma.actionItem.findMany({
+  private async rollupToObjective(objectiveId: string, client: Pick<Prisma.TransactionClient, 'actionItem' | 'objective'> = this.prisma): Promise<void> {
+    const items = await client.actionItem.findMany({
       where: { objectiveId, parentId: null },
       select: { progress: true },
     });
@@ -251,7 +265,7 @@ export class ActionItemsService {
     if (items.length === 0) return;
 
     const avg = Math.round(items.reduce((s, i) => s + i.progress, 0) / items.length);
-    await this.prisma.objective.update({
+    await client.objective.update({
       where: { id: objectiveId },
       data: { progress: avg },
     });
@@ -345,7 +359,17 @@ export class ActionItemsService {
     };
   }
 
+
+  private async withGlobalWrite<T>(viewer: AuthUser, id: string | null,
+    write: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+    if (!this.isAdminLike(viewer)) return write(this.prisma);
+    return this.prisma.$transaction(async tx => {
+      if (id) await tx.$queryRaw`SELECT id FROM action_items WHERE id=${id}::uuid FOR UPDATE`;
+      await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
+      return write(tx);
+    });
+  }
   private isAdminLike(user: AuthUser): boolean {
-    return user.sysRole === SysRole.system_admin || user.sysRole === SysRole.hr;
+    return hasHrCapability(user, 'performance_global_manage');
   }
 }

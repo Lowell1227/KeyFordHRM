@@ -73,7 +73,7 @@ export class PeriodMonitoringService {
     // Cycle duties grant progress visibility, not personnel-file or full-result access.
     const cycleDuty = (canEdit && cycle.hrOwnerId === viewer.id)
       || (hasHrCapability(viewer, 'cycle_plan_review') && cycle.reviewerId === viewer.id);
-    const employeeWhere = cycleDuty ? undefined : await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const employeeWhere = cycleDuty ? undefined : await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
     const canReopen = canEdit && (isGlobalCycleOperator(viewer) || cycle.hrOwnerId === viewer.id);
     const periods = await this.prisma.assessmentPeriod.findMany({
       where: {

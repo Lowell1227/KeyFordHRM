@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { SysRole } from '@prisma/client';
 import type { AuthUser } from '@/common/types/auth.types';
 import { canManageLifecycle } from '@/performance-lifecycle/lifecycle-policy';
@@ -14,8 +15,7 @@ export function canViewTask(task: TaskViewScope, viewer: AuthUser): boolean {
     || task.managerId === viewer.id
     || task.deptHeadId === viewer.id
     || task.approverId === viewer.id
-    || viewer.sysRole === SysRole.hr
-    || viewer.sysRole === SysRole.system_admin
+    || hasHrCapability(viewer, 'performance_global_manage')
     || canManageLifecycle(viewer, 'view')
     || Boolean(viewer.canViewAll);
 }

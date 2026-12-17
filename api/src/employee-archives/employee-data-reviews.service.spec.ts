@@ -5,11 +5,25 @@ import { shanghaiBusinessDate } from './employment-timeline';
 const operator = {
   id: 'hr-1',
   name: 'HR',
-  sysRole: SysRole.hr,
+  sysRole: SysRole.employee,
+  hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],
+  authVersion: 0, loginMode: 'formal' as const,
   deptId: null,
   isAssessorOnly: false,
   canViewAll: true,
 };
+
+// Explicit, transaction-local actor projection. Employee and manager lookups keep their original mock behavior.
+function currentOperator<T>(client: T): T {
+  const tx = client as any;
+  if (tx.__currentOperatorFixture) return client;
+  const original = tx.user?.findUnique;
+  tx.user = { ...tx.user, findUnique: jest.fn((query: any) => query.where.id === operator.id
+    ? Promise.resolve({ ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null })
+    : original?.(query)) };
+  tx.__currentOperatorFixture = true;
+  return client;
+}
 
 describe('EmployeeDataReviewsService', () => {
   it('HR管理员可以通过自己提交的员工绩效关系变更并保留审核记录', async () => {
@@ -40,7 +54,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-self-approve' }) },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['performance'] }, operator);
@@ -79,7 +93,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-self-reject' }) },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.rejectBatch([request.id], '信息需调整', operator, { [request.id]: request.requestVersion });
@@ -153,7 +167,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new EmployeeDataReviewsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))),
     } as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -204,7 +218,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
     };
     const prisma = {
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))),
     };
     const service = new EmployeeDataReviewsService(prisma as any);
 
@@ -251,7 +265,7 @@ describe('EmployeeDataReviewsService', () => {
       user: { findUnique: jest.fn(), update: userUpdate },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     await expect(service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['performance'] }, operator))
@@ -282,7 +296,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['performance'] }, operator);
@@ -333,7 +347,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -381,7 +395,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -405,7 +419,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       employeeDataChangeRequest: { findFirst: jest.fn(), create: jest.fn() },
     };
-    const service = new EmployeeDataReviewsService({ ...prisma, $transaction: jest.fn(async run => run(prisma)) } as any);
+    const service = new EmployeeDataReviewsService({ ...prisma, $transaction: jest.fn(async run => run(currentOperator(prisma))) } as any);
 
     await expect(service.proposePerformanceManager(
       'employee-1',
@@ -426,7 +440,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       employeeDataChangeRequest: { findFirst: jest.fn(), create, update },
     };
-    const service = new EmployeeDataReviewsService({ ...prisma, $transaction: jest.fn(async run => run(prisma)) } as any);
+    const service = new EmployeeDataReviewsService({ ...prisma, $transaction: jest.fn(async run => run(currentOperator(prisma))) } as any);
 
     await expect(service.proposePerformanceManager(
       'employee-1',
@@ -534,7 +548,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-new' }) },
     };
     const prisma = {
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))),
     };
     const service = new EmployeeDataReviewsService(prisma as any);
 
@@ -604,7 +618,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn() },
       $transaction: jest.fn(),
     };
-    prisma.$transaction.mockImplementation(async callback => callback(prisma));
+    prisma.$transaction.mockImplementation(async callback => callback(currentOperator(prisma)));
     const service = new EmployeeDataReviewsService(prisma as any);
     // Keep this proposal unit isolated; dedicated application tests cover the real relationship write.
     const applyRelation = jest.spyOn(service as any, 'applyPerformanceRelation').mockResolvedValue(undefined);
@@ -676,7 +690,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn() },
       $transaction: jest.fn(),
     };
-    prisma.$transaction.mockImplementation(async callback => callback(prisma));
+    prisma.$transaction.mockImplementation(async callback => callback(currentOperator(prisma)));
     const service = new EmployeeDataReviewsService(prisma as any);
     const applyRelation = jest.spyOn(service as any, 'applyPerformanceRelation').mockResolvedValue(undefined);
 
@@ -720,7 +734,7 @@ describe('EmployeeDataReviewsService', () => {
       auditLog: { create: jest.fn() },
       $transaction: jest.fn(),
     };
-    prisma.$transaction.mockImplementation(async callback => callback(prisma));
+    prisma.$transaction.mockImplementation(async callback => callback(currentOperator(prisma)));
     const service = new EmployeeDataReviewsService(prisma as any);
     const applyRelation = jest.spyOn(service as any, 'applyPerformanceRelation').mockResolvedValue(undefined);
 
@@ -760,7 +774,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['performance'] }, operator);
@@ -928,7 +942,7 @@ describe('EmployeeDataReviewsService', () => {
       employeeDataChangeRequest: {
         findMany: jest.fn(async ({ where }: any) => where.id.in.map((id: string) => requests.get(id))),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))),
     };
     const service = new EmployeeDataReviewsService(prisma as any);
 
@@ -982,7 +996,7 @@ describe('EmployeeDataReviewsService', () => {
       externalIdentityBinding: { updateMany: bindingUpdate },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1048,7 +1062,7 @@ describe('EmployeeDataReviewsService', () => {
       externalIdentityBinding: { updateMany: jest.fn() },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1134,7 +1148,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1193,7 +1207,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1271,7 +1285,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1318,7 +1332,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);
@@ -1377,7 +1391,7 @@ describe('EmployeeDataReviewsService', () => {
       },
       auditLog: { create: jest.fn() },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(currentOperator(tx))) };
     const service = new EmployeeDataReviewsService(prisma as any);
 
     const result = await service.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, operator);

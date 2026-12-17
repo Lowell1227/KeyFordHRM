@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { AccountType, Prisma } from '@prisma/client';
 import { hasHrCapability } from '@/auth/hr-capabilities';
@@ -14,7 +15,7 @@ export class EmployeeArchiveIssuesService {
   constructor(private readonly prisma: PrismaService) {}
 
   private assertAccess(operator: AuthUser, write = false) {
-    if (!(hasHrCapability(operator, 'employee_archive_edit') || (!write && hasHrCapability(operator, 'employee_archive_review')))) {
+    if (!(hasHrCapability(operator, 'employee_archive_edit') || (!write && hasHrCapability(operator, 'employee_archive_view')))) {
       throw new ForbiddenException('无权限查看或确认档案问题');
     }
   }
@@ -68,6 +69,7 @@ export class EmployeeArchiveIssuesService {
       await tx.$queryRaw`SELECT "id" FROM "employee_profiles" WHERE "user_id" = ${userId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "employee_contracts" WHERE "user_id" = ${userId}::uuid FOR UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "employee_data_change_requests" WHERE "user_id" = ${userId}::uuid FOR UPDATE`;
+      await assertCurrentModuleCapability(tx, operator, 'employee_archive_edit');
       const user = await this.userFacts(tx as unknown as Reader, userId);
       const requests = await tx.employeeDataChangeRequest.findMany({ where: { userId, profileReviewStatus: 'approved', appliedAt: { not: null }, cancelledAt: null }, select: { proposedValue: true } });
       const item = currentArchiveIssues(user!, { proposals: requests.map(r => r.proposedValue) }).find(i => i.id === issueId);
@@ -117,6 +119,7 @@ export class EmployeeArchiveIssuesService {
     return this.prisma.$transaction(async tx => {
       const locked = await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "employee_data_change_requests" WHERE "id" = ${requestId}::uuid FOR UPDATE`;
       if (!locked.length) throw new NotFoundException('档案问题记录不存在');
+      await assertCurrentModuleCapability(tx, operator, 'employee_archive_edit');
       const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
       if (!request || request.archivedAt || request.cancelledAt) throw new NotFoundException('档案问题记录不存在');
       const user = await this.userFacts(tx as unknown as Reader, request.userId);

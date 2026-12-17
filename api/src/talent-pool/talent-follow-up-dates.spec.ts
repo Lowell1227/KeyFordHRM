@@ -3,7 +3,7 @@ import { CreateFollowUpDto, parseTalentDate } from './dto/create-follow-up.dto';
 import { TalentFollowUpsService } from './talent-follow-ups.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const operator = { id: 'fictional-followup-hr' } as AuthUser;
+const operator = { id: 'fictional-followup-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], authVersion: 0, loginMode: 'formal' } as AuthUser;
 const invalidDates = [
   '2026-02-31', '2026-02-29', '1900-02-29', '2100-02-29', '2026-04-31',
   '2026-00-10', '2026-13-10', '2026-01-00', '2026-01-32', '0000-01-01',
@@ -12,7 +12,7 @@ const invalidDates = [
 
 function setup() {
   const tx = {
-    user: { findUnique: jest.fn().mockResolvedValue({ ...operator, sysRole: 'hr', status: 'active' }) },
+    user: { findUnique: jest.fn().mockResolvedValue({ ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled' }) },
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'fictional-candidate' }]), auditLog: { create: jest.fn() },
     talentFollowUp: { findFirst: jest.fn(), create: jest.fn().mockImplementation(({ data }) => Promise.resolve(data)) },
     talentCandidate: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },

@@ -22,6 +22,7 @@ import CycleScoringSettings from './components/CycleScoringSettings.vue';
 import CycleMonthlyScheduleEditor from './components/CycleMonthlyScheduleEditor.vue';
 import { buildDefaultCycleSchedule } from './cycle-default-schedule';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { usePagination } from '@/composables/usePagination';
 import { formatDate } from '@/utils/date';
 import type {
@@ -134,20 +135,10 @@ const submitting = ref(false);
 const launchingId = ref<string | null>(null);
 const deletingId = ref<string | null>(null);
 const cycles = ref<AssessmentCycle[]>([]);
-const canEditCyclePlan = computed(() => (
-  auth.user?.sysRole === 'system_admin'
-  || auth.user?.sysRole === 'hr'
-  || auth.user?.hrCapabilities?.includes('cycle_plan_edit')
-));
-const canReviewCyclePlan = computed(() => auth.user?.sysRole === 'hr');
-const canRemindCycleReview = computed(() => (
-  auth.user?.sysRole === 'hr_user'
-  && auth.user.hrCapabilities?.includes('cycle_plan_edit')
-));
-const canManageGlobalNotificationSettings = computed(() => (
-  auth.user?.sysRole === 'system_admin'
-  || auth.user?.sysRole === 'hr'
-));
+const canEditCyclePlan = computed(() => hasModuleCapability(auth.user, 'cycle_plan_edit'));
+const canReviewCyclePlan = computed(() => hasModuleCapability(auth.user, 'cycle_plan_review'));
+const canRemindCycleReview = computed(() => hasModuleCapability(auth.user, 'cycle_plan_edit'));
+const canManageGlobalNotificationSettings = computed(() => auth.user?.sysRole === 'system_admin');
 
 const initialType = CYCLE_TYPE_OPTIONS.some((item) => item.value === route.query.type)
   ? route.query.type as CycleType
@@ -427,7 +418,7 @@ function resetCreateForm() {
   createForm.endDate = undefined;
   createForm.goalSettingOpenAt = undefined;
   createForm.selfEvalOpenAt = undefined;
-  createForm.hrOwnerId = auth.user?.sysRole === 'hr' || auth.user?.sysRole === 'hr_user' ? auth.user.id : undefined;
+  createForm.hrOwnerId = canEditCyclePlan.value ? auth.user?.id : undefined;
   createForm.monthlyFollowUpRequired = false;
   createForm.participantDeptIds = [];
   createForm.participantUserIds = [];

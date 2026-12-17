@@ -7,6 +7,7 @@ const ts = require('typescript');
 
 const filename = path.resolve(__dirname, '../src/utils/personnel-reference-permissions.ts');
 const loaded = new Module(filename, module);
+loaded.require = name => name === './module-permissions' ? require('./module-permissions-loader.cjs').loadSource('utils/module-permissions.ts') : require(name);
 loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText, filename);
@@ -23,10 +24,10 @@ for (const sysRole of ['employee', 'hr_user', 'manager']) {
   });
 }
 
-test('legacy archive roles retain their reference read/write scopes', () => {
+test('archive readers retain lookup access while reference maintenance requires its own capability', () => {
   for (const [sysRole, hrCapabilities, write] of [
-    ['hr', [], true], ['system_admin', [], true],
-    ['hr_user', ['employee_archive_edit', 'recruitment_edit'], true],
+    ['employee', ['personnel_reference_edit'], true],
+    ['hr_user', ['employee_archive_edit', 'recruitment_edit'], false],
     ['hr_user', ['employee_archive_review', 'recruitment_edit'], false],
   ]) {
     const user = { sysRole, hrCapabilities };

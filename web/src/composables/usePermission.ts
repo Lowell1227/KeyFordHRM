@@ -1,5 +1,6 @@
 import { computed, unref } from 'vue';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import type { TaskDetail, CurrentUser, AssessmentCycle, PublishVisibleFields } from '@/types/api.types';
 import type { TaskStatus } from '@/types/enums';
 import type { MaybeRef } from 'vue';
@@ -36,7 +37,7 @@ function isDeptHead(task: TaskDetail, user: CurrentUser): boolean {
 
 /** 当前用户是否是HR/系统管理员（含全量只读董事长）。 */
 function isHrOrAdmin(user: CurrentUser): boolean {
-  return ['hr', 'system_admin'].includes(user.sysRole) || user.canViewAll;
+  return hasModuleCapability(user, 'performance_lifecycle_view') || hasModuleCapability(user, 'performance_global_manage') || user.canViewAll;
 }
 
 /**

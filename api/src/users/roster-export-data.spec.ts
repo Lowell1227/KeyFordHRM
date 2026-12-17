@@ -26,7 +26,7 @@ describe('roster archive export', () => {
   });
 
   it('exposes one company field and normalizes retired organization selections without changing access', async () => {
-    const viewer = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] };
+    const viewer = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_export'] };
     const fields = rosterExportFieldGroups(viewer).flatMap(group => group.fields);
     expect(fields.filter(field => field.key === 'companyText')).toHaveLength(1);
     expect(fields.map(field => field.key)).not.toContain('organization');
@@ -50,7 +50,7 @@ describe('roster archive export', () => {
   });
 
   it('returns eight ordered groups without default-selecting additional personal fields', () => {
-    const groups = rosterExportFieldGroups({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] });
+    const groups = rosterExportFieldGroups({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_export'] });
     expect(groups.map(group => group.key)).toEqual(['employment', 'personal', 'contact', 'insurance', 'bank', 'contract', 'history', 'system']);
     const defaults = groups.flatMap(group => group.fields).filter(field => field.defaultSelected).map(field => field.key);
     expect(defaults).toEqual(['name', 'employeeNo', 'companyText', 'departmentLevel1', 'departmentLevel2', 'departmentLevel3', 'position', 'entryDate', 'status']);
@@ -62,7 +62,7 @@ describe('roster archive export', () => {
   });
 
   it('defaults to nine common personnel fields without contracts, keeping organization-only access unchanged', async () => {
-    const hr = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] };
+    const hr = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_export'] };
     const organization = { sysRole: 'hr_user', hrCapabilities: ['organization_edit'] };
     const columns = parseRosterExportColumns(undefined, hr);
     expect(columns).toHaveLength(9);
@@ -74,7 +74,7 @@ describe('roster archive export', () => {
   });
 
   it('exports only the three department levels, default-selecting them within existing archive permissions', async () => {
-    const hr = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] };
+    const hr = { sysRole: 'hr_user', hrCapabilities: ['employee_archive_export'] };
     const organization = { sysRole: 'hr_user', hrCapabilities: ['organization_edit'] };
     const levels = ['departmentLevel1', 'departmentLevel2', 'departmentLevel3'];
     const fields = rosterExportFieldGroups(hr).flatMap(group => group.fields);
@@ -100,7 +100,7 @@ describe('roster archive export', () => {
   });
 
   it('offers bank account numbers only within archive permissions and never selects sensitive columns by default', () => {
-    const fields = rosterExportFieldGroups({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] }).flatMap(g => g.fields);
+    const fields = rosterExportFieldGroups({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_export'] }).flatMap(g => g.fields);
     expect(fields.find(field => String(field.key) === 'bankAccount')).toEqual({ key: 'bankAccount', label: '银行卡号', defaultSelected: false });
     expect(fields.find(field => field.key === 'idNumber')?.defaultSelected).toBe(false);
     expect(() => parseRosterExportColumns('bankAccount', { sysRole: 'hr_user', hrCapabilities: ['organization_edit'] })).toThrow('权限');

@@ -4,11 +4,14 @@ import { Refresh } from '@element-plus/icons-vue';
 import { recruitmentError, talentRecruitmentApi } from '@/api/talent-recruitment.api';
 import { FEEDBACK_OUTCOME_LABELS, type TalentFeedbackOutcome, type TalentFeedbackResponse, type TalentInterviewFeedbackView } from '@/types/talent.types';
 import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
+import { useTalentPermissions } from '../useTalentPermissions';
 import { formatDate } from '@/utils/date';
 
 const props = defineProps<{ interviewId: string; interviewVersion: number }>();
 const emit = defineEmits<{ changed: [] }>();
 const data = ref<TalentFeedbackResponse | null>(null), loading = ref(false), busy = ref(false), error = ref('');
+const { canManage } = useTalentPermissions();
+const canReturn = computed(() => canManage.value && Boolean(data.value?.canReturn));
 const loadFailed = ref(false), conflict = ref(false), dirty = ref(false);
 const form = reactive({ outcome: '' as TalentFeedbackOutcome | '', summary: '' });
 const fieldErrors = reactive({ outcome: '', summary: '' });
@@ -72,9 +75,9 @@ async function save(submit: boolean) {
   } catch (cause) { if (valid(token, id)) { error.value = recruitmentError(cause); conflict.value = (cause as { response?: { status: number } }).response?.status === 409; } }
   finally { if (valid(token, id)) busy.value = false; }
 }
-async function beginReturn(item: TalentInterviewFeedbackView) { if (busy.value || !await leave.prepareToLeave()) return; returningId.value = item.userId; returnNote.value = ''; returnError.value = ''; error.value = ''; }
+async function beginReturn(item: TalentInterviewFeedbackView) { if (!canReturn.value || busy.value || !await leave.prepareToLeave()) return; returningId.value = item.userId; returnNote.value = ''; returnError.value = ''; error.value = ''; }
 async function returnFeedback(item: TalentInterviewFeedbackView) {
-  if (!data.value?.canReturn || loading.value || loadFailed.value || conflict.value || busy.value || item.status !== 'submitted') return;
+  if (!data.value || !canReturn.value || loading.value || loadFailed.value || conflict.value || busy.value || item.status !== 'submitted') return;
   returnError.value = returnNote.value.trim() ? '' : '请填写退回原因';
   if (returnError.value) return;
   const token = session, id = props.interviewId;
@@ -103,7 +106,7 @@ async function returnFeedback(item: TalentInterviewFeedbackView) {
     <div v-else-if="data?.own" class="interview-feedback__record">
       <div>{{ data.own.status === 'submitted' ? '已提交' : '草稿（当前不可修改）' }} · {{ data.own.outcome ? FEEDBACK_OUTCOME_LABELS[data.own.outcome] : '未填写结论' }}<span v-if="data.own.submittedAt"> · {{ formatDate(data.own.submittedAt) }}</span></div>
       <p>{{ data.own.summary || '未填写意见' }}</p>
-      <el-button v-if="data.canReturn && data.own.status === 'submitted' && !returningId" size="small" @click="beginReturn(data.own)">退回反馈</el-button>
+      <el-button v-if="canReturn && data.own.status === 'submitted' && !returningId" size="small" @click="beginReturn(data.own)">退回反馈</el-button>
     </div>
     <p v-else-if="data" class="interview-feedback__muted">暂无本人反馈</p>
     <div v-if="dirty && !canEdit" class="interview-feedback__record">
@@ -114,11 +117,11 @@ async function returnFeedback(item: TalentInterviewFeedbackView) {
     <div v-for="item in otherFeedback" :key="item.userId" class="interview-feedback__record">
       <header><strong>{{ item.userName || '面试参与人' }}</strong><span>{{ item.status === 'submitted' ? '已提交' : '草稿' }} · {{ item.outcome ? FEEDBACK_OUTCOME_LABELS[item.outcome] : '未填写结论' }}</span></header>
       <p>{{ item.summary || '未填写意见' }}</p>
-      <el-button v-if="data?.canReturn && item.status === 'submitted' && !returningId" size="small" :disabled="busy" @click="beginReturn(item)">退回反馈</el-button>
+      <el-button v-if="canReturn && item.status === 'submitted' && !returningId" size="small" :disabled="busy" @click="beginReturn(item)">退回反馈</el-button>
     </div>
     <el-form v-if="returningId && data" label-position="top" :disabled="busy" class="interview-feedback__return">
       <el-form-item label="退回原因" required :error="returnError"><el-input v-model="returnNote" type="textarea" :rows="2" maxlength="2000" /></el-form-item>
-      <div class="interview-feedback__actions"><el-button @click="cancelReturn">取消退回</el-button><el-button type="primary" :loading="busy" :disabled="conflict || loadFailed || loading || !data?.canReturn || data?.items.find(item => item.userId === returningId)?.status !== 'submitted'" @click="returnFeedback(data!.items.find(item => item.userId === returningId)!)">退回修改</el-button></div>
+      <div class="interview-feedback__actions"><el-button @click="cancelReturn">取消退回</el-button><el-button type="primary" :loading="busy" :disabled="conflict || loadFailed || loading || !canReturn || data?.items.find(item => item.userId === returningId)?.status !== 'submitted'" @click="returnFeedback(data!.items.find(item => item.userId === returningId)!)">退回修改</el-button></div>
     </el-form>
     <el-collapse v-if="histories.length" class="interview-feedback__history">
       <el-collapse-item v-for="item in histories" :key="item.userId" :name="item.userId" :title="`${item.userName || '本人'} · 历史反馈（${item.history!.length}）`">

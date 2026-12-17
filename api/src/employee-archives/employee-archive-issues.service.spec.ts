@@ -1,9 +1,10 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import type { AuthUser } from '@/common/types/auth.types';
 import { EmployeeArchiveIssuesService } from './employee-archive-issues.service';
 
-const editor = { id: 'editor-1', sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_edit'] } as AuthUser;
+const editor = { id: 'editor-1', sysRole: SysRole.employee, authVersion: 0, loginMode: 'formal', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
 const reviewer = { ...editor, hrCapabilities: ['employee_archive_review'] };
 function fixture(warning = { field: 'employee.companyText', code: 'conflict', kind: 'conflict', message: 'Company requires confirmation', sourceValue: 'Source company' }) {
   const record: any = { id: 'request-1', userId: 'employee-1', requestVersion: 1, sourceSystem: 'roster_initialization',
@@ -19,14 +20,15 @@ function fixture(warning = { field: 'employee.companyText', code: 'conflict', ki
       update: jest.fn(async ({ data }) => Object.assign(record, data)) },
     auditLog: { create: jest.fn() },
   };
+  withModuleActors(tx, [editor]);
   const prisma = { ...tx, $transaction: jest.fn(async callback => callback(tx)) };
   return { service: new EmployeeArchiveIssuesService(prisma as any), prisma, tx, record, user };
 }
 
 describe('shared archive issue authorization and confirmation', () => {
-  it('rejects employees including spoofed HR capability claims before any record query', async () => {
+  it('rejects ungranted employees before any record query', async () => {
     const { service, tx, prisma } = fixture();
-    const employee = { ...editor, sysRole: SysRole.employee };
+    const employee = { ...editor, hrCapabilities: [] };
     await expect(service.listForEmployee('employee-1', employee)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.confirmCurrent('request-1', 'issue', 'a'.repeat(64), employee)).rejects.toBeInstanceOf(ForbiddenException);
     expect(tx.user.findUnique).not.toHaveBeenCalled();
@@ -69,7 +71,7 @@ describe('shared archive issue authorization and confirmation', () => {
     expect(await service.confirmCurrent(record.id, issue.id, issue.fingerprint, editor)).toMatchObject({ alreadyConfirmed: true });
     expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
     expect(tx.employeeDataChangeRequest.update).toHaveBeenCalledTimes(1);
-    expect(tx.$queryRaw).toHaveBeenCalledTimes(2);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(4);
   });
 
   it('rejects an old popup when the current formal fact changed before the first confirmation', async () => {
@@ -98,4 +100,18 @@ describe('shared archive issue authorization and confirmation', () => {
     expect(tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
     expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
+  it.each([{ hrCapabilities: [] }, { authVersion: 1 }])('rechecks current edit grant and session after business locks %j', async change => {
+    const f = fixture();
+    const issue = (await f.service.listForRequest('request-1', editor)).items[0];
+    f.tx.$queryRaw.mockImplementation(async () => {
+      f.tx.user.findUnique.mockImplementation(async ({ where }: any) => where.id === editor.id
+        ? { ...editor, ...change, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null }
+        : f.user);
+      return [{ id: 'locked' }];
+    });
+    await expect(f.service.confirmCurrent('request-1', issue.id, issue.fingerprint, editor)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(f.tx.auditLog.create).not.toHaveBeenCalled();
+    expect(f.tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+  });
+
 });

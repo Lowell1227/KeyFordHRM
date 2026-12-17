@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ConfirmationStatus, EmploymentRecord, Prisma, SysRole, UserStatus, VoteResult } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -150,6 +152,8 @@ export class ConfirmationService {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '附件存储路径无效' });
     }
     const attachment = await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      await assertCurrentModuleCapability(tx, viewer, 'confirmation_manage');
       const current = await tx.confirmationApplication.updateMany({
         where: { lifecycleStatus: 'active', id, status: app.status, submissionVersion: app.submissionVersion, employmentRecordId: app.employmentRecordId },
         data: { updatedAt: new Date() },
@@ -232,6 +236,8 @@ export class ConfirmationService {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '请选择有效的会议日期' });
     }
     await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      await assertCurrentModuleCapability(tx, viewer, 'confirmation_manage');
       const updated = await tx.confirmationApplication.updateMany({
         where: { lifecycleStatus: 'active',
           id, hrId: viewer.id,
@@ -670,6 +676,10 @@ export class ConfirmationService {
       }
       const now = new Date();
       await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      const freshActor = await assertCurrentModuleSession(tx, viewer);
+      viewer = { ...viewer, ...freshActor };
+
         const current = await lockLifecycleRow(tx, 'confirmation', id);
         if (!current) throw new NotFoundException('转正申请不存在');
         assertLifecycleActive(current);
@@ -752,6 +762,10 @@ export class ConfirmationService {
     }
 
     await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      const freshActor = await assertCurrentModuleSession(tx, viewer);
+      viewer = { ...viewer, ...freshActor };
+      if (pendingRole === 'hr') await assertCurrentModuleCapability(tx, viewer, 'confirmation_manage');
       const updated = await tx.confirmationApplication.updateMany({
         where: { lifecycleStatus: 'active',
           id,
@@ -813,6 +827,10 @@ export class ConfirmationService {
     const reason = dto.reason?.trim() || null;
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      const freshActor = await assertCurrentModuleSession(tx, viewer);
+      viewer = { ...viewer, ...freshActor };
+
       const updated = await tx.confirmationApplication.updateMany({
         where: { lifecycleStatus: 'active', id, status: ConfirmationStatus.hr_approved, companyApproverId: viewer.id,
           submissionVersion: app.submissionVersion, employmentRecordId: app.employmentRecordId },
@@ -863,6 +881,10 @@ export class ConfirmationService {
     }
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
+      await lockLifecycleRow(tx, 'confirmation', id);
+      const freshActor = await assertCurrentModuleSession(tx, viewer);
+      viewer = { ...viewer, ...freshActor };
+      if (pendingRole === 'hr') await assertCurrentModuleCapability(tx, viewer, 'confirmation_manage');
       const updated = await tx.confirmationApplication.updateMany({
         where: { lifecycleStatus: 'active',
           id,
@@ -987,11 +1009,11 @@ export class ConfirmationService {
   }
 
   private isConfirmationManager(viewer: AuthUser): boolean {
-    return viewer.sysRole === SysRole.hr || (viewer.sysRole === SysRole.hr_user && Boolean(viewer.hrCapabilities?.includes('confirmation_manage')));
+    return hasHrCapability(viewer, 'confirmation_manage');
   }
 
   private isConfirmationHrHandler(viewer: AuthUser): boolean {
-    return viewer.sysRole === SysRole.hr_user && Boolean(viewer.hrCapabilities?.includes('confirmation_manage'));
+    return hasHrCapability(viewer, 'confirmation_manage');
   }
 
   private async canViewAsHr(employeeId: string, viewer: AuthUser): Promise<boolean> {
@@ -1010,7 +1032,7 @@ export class ConfirmationService {
     const people = await this.prisma.user.findMany({ where: {
       id: { notIn: [employeeId, ...(companyApproverId ? [companyApproverId] : [])] },
       status: UserStatus.active, deletedAt: null,
-      sysRole: SysRole.hr_user,
+      isAssessorOnly: false, archivedAt: null,
       hrCapabilities: { has: 'confirmation_manage' },
     }, select: { id: true } });
     return people.map(person => person.id);
@@ -1030,8 +1052,7 @@ export class ConfirmationService {
       app.hrId === viewer.id ||
       app.companyApproverId === viewer.id ||
       app.createdBy === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin
+      hasHrCapability(viewer, 'confirmation_manage')
     ) {
       return;
     }
@@ -1225,8 +1246,7 @@ export class ConfirmationService {
       app.hrId === viewer.id ||
       app.companyApproverId === viewer.id ||
       app.createdBy === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin
+      hasHrCapability(viewer, 'confirmation_manage')
     );
   }
 
@@ -1237,7 +1257,7 @@ export class ConfirmationService {
     hrCanHandle = hrCanView,
   ): ConfirmationListItem {
     const originalLegacyViewer = [app.employeeId, app.managerId, app.hrId, app.companyApproverId, app.createdBy].includes(viewer.id)
-      || viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin;
+      || hasHrCapability(viewer, 'confirmation_manage');
     const canViewInternalMeeting = (app.workflowVersion !== 2 && originalLegacyViewer) || hrCanView || app.companyApproverId === viewer.id;
     const pendingRole = app.lifecycleStatus && app.lifecycleStatus !== 'active' ? null : this.determinePendingRole(app.status);
     return {
@@ -1273,7 +1293,7 @@ export class ConfirmationService {
     hrCanHandle = hrCanView,
   ): ConfirmationDetail {
     const originalLegacyViewer = [app.employeeId, app.managerId, app.hrId, app.companyApproverId, app.createdBy].includes(viewer.id)
-      || viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin;
+      || hasHrCapability(viewer, 'confirmation_manage');
     const canViewInternalMeeting = (app.workflowVersion !== 2 && originalLegacyViewer) || hrCanView || app.companyApproverId === viewer.id;
     const pendingRole = this.determinePendingRole(app.status);
     const steps: ApprovalStep[] = [

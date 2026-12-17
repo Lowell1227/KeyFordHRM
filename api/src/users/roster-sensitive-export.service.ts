@@ -19,7 +19,7 @@ export class RosterSensitiveExportService {
 
   async authorize(viewer: AuthUser, input: SensitiveExportCredentials): Promise<void> {
     if (viewer.loginMode !== 'formal') throw new ForbiddenException('测试登录不能导出身份证号或银行卡号，请使用正式身份');
-    if (!['system_admin', 'hr', 'hr_user'].includes(viewer.sysRole) || !canExportArchiveFields(viewer)) {
+    if (!canExportArchiveFields(viewer)) {
       throw new ForbiddenException('没有导出身份证号或银行卡号的权限');
     }
     if (typeof input?.accountPassword !== 'string' || !input.accountPassword || input.accountPassword.length > 128) {
@@ -38,15 +38,30 @@ export class RosterSensitiveExportService {
     const actor = await this.prisma.user.findUnique({ where: { id: viewer.id }, select: {
       passwordHash: true, mustChangePassword: true, status: true, deletedAt: true, archivedAt: true,
       authVersion: true, accountAccessState: true, accountType: true, personalPasswordVerifiedAt: true,
+      sysRole: true, hrCapabilities: true, isAssessorOnly: true,
     } });
-    if (!actor || actor.deletedAt || actor.archivedAt || !['active', 'probation'].includes(actor.status)) {
+    if (!actor || actor.deletedAt || actor.archivedAt || !['active', 'probation'].includes(actor.status) || !canExportArchiveFields(actor)) {
       throw new ForbiddenException('当前账号不可导出身份证号或银行卡号');
     }
     if (actor.authVersion !== viewer.authVersion || (actor.accountType !== 'service'
       && (actor.accountAccessState !== 'enabled' || !actor.personalPasswordVerifiedAt))) throw new ForbiddenException('账号状态已更新或尚未设置本人密码，请重新验证');
     if (!actor.passwordHash || actor.mustChangePassword) throw new ForbiddenException('请先设置或修改当前账号密码，再导出身份证号或银行卡号');
     if (!await verifyPersonalPassword(input.accountPassword, actor.passwordHash)) throw new ForbiddenException('账号密码不正确');
+    await this.assertCurrentPermission(viewer);
     this.attempts.delete(viewer.id);
+  }
+
+  /** Password verification and workbook encryption both await: recheck at their delivery boundary. */
+  async assertCurrentPermission(viewer: AuthUser): Promise<void> {
+    const current = await this.prisma.user.findUnique({ where: { id: viewer.id }, select: {
+      sysRole: true, hrCapabilities: true, isAssessorOnly: true, authVersion: true,
+      status: true, deletedAt: true, archivedAt: true, accountType: true, accountAccessState: true,
+    } });
+    if (!current || current.deletedAt || current.archivedAt || !['active', 'probation'].includes(current.status)
+      || current.authVersion !== viewer.authVersion || !canExportArchiveFields(current)
+      || (current.accountType !== 'service' && current.accountAccessState !== 'enabled')) {
+      throw new ForbiddenException('导出权限或账号状态已更新，请重新登录后再导出');
+    }
   }
 
   decryptIdentity(value: Buffer | Uint8Array | null | undefined, label: '身份证' | '银行卡' = '身份证'): string {

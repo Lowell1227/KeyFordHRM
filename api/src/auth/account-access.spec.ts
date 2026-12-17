@@ -13,10 +13,10 @@ describe('employee account delivery policy', () => {
     expect(accountLoginMode({ ...user, accountAccessState: 'enabled' }, 'OwnPassword123')).toBe('formal');
     expect(accountLoginMode({ ...user, accountType: 'service' }, '0000')).toBe('formal');
   });
-  it('only an explicitly assigned formal HR can manage employee accounts', () => {
+  it('only an explicitly assigned formal account manager can manage employee accounts', () => {
     expect(canManageEmployeeAccounts({ sysRole: 'hr', loginMode: 'formal', hrCapabilities: [] })).toBe(false);
     expect(canManageEmployeeAccounts({ sysRole: 'hr_user', loginMode: 'formal', hrCapabilities: ['employee_account_manage'] })).toBe(true);
-    expect(canManageEmployeeAccounts({ sysRole: 'employee', loginMode: 'formal', hrCapabilities: ['employee_account_manage'] })).toBe(false);
+    expect(canManageEmployeeAccounts({ sysRole: 'employee', loginMode: 'formal', hrCapabilities: ['employee_account_manage'] })).toBe(true);
     expect(canManageEmployeeAccounts({ sysRole: 'system_admin', loginMode: 'test' })).toBe(false);
     expect(canManageEmployeeAccounts({ sysRole: 'system_admin', loginMode: 'formal' })).toBe(true);
   });

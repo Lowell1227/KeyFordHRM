@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException } from '@nestjs/common';
 import { IndicatorType, TaskStatus } from '@prisma/client';
 import { AuthUser } from '@/common/types/auth.types';
@@ -20,8 +21,8 @@ export interface ChangeGoal {
 export type ChangeActors = { employeeId: string; managerId: string | null; deptHeadId: string | null; approverId: string | null };
 
 export function canGrantChanges(viewer: AuthUser, cycle: { hrOwnerId?: string | null }): boolean {
-  return !viewer.isAssessorOnly && (viewer.sysRole === 'hr' || (viewer.sysRole === 'hr_user'
-    && Boolean(viewer.hrCapabilities?.includes('cycle_plan_edit')) && cycle.hrOwnerId === viewer.id));
+  return !viewer.isAssessorOnly && (hasHrCapability(viewer, 'performance_global_manage')
+    || (hasHrCapability(viewer, 'cycle_plan_edit') && cycle.hrOwnerId === viewer.id));
 }
 
 export function nextChangeStage(task: ChangeActors, completed: string, version: number) {

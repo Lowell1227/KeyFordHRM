@@ -72,60 +72,60 @@ export class EmployeeArchivesController {
   ) {}
 
   @Get('diagnostics')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_view')
   inspectDiagnostics() {
     return this.diagnostics.inspect();
   }
 
   @Post('identity-lookup')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   lookupIdentity(@Body() input: EmployeeIdentityLookupDto) {
     return this.identityMatch.lookup(input);
   }
 
   @Post('onboarding-intakes')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   createOnboardingIntake(@Body() input: CreateOnboardingIntakeDto, @CurrentUser() operator: AuthUser) {
-    return this.onboarding.createOnboardingIntake(input, operator.id);
+    return this.onboarding.createOnboardingIntake(input, operator);
   }
 
   @Post(':userId/reentry')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   async createReentry(
     @Param('userId', new ParseUUIDPipe()) userId: string,
     @Body() input: CreateEmployeeReentryDto,
     @CurrentUser() operator: AuthUser,
   ) {
-    const view = await this.onboarding.createReentry(userId, input, operator.id);
+    const view = await this.onboarding.createReentry(userId, input, operator);
     return { ...view, reviewOutcome: 'pending' as const };
   }
 
   @Get(':userId/reentry/current')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   getCurrentReentry(@Param('userId', new ParseUUIDPipe()) userId: string,
     @Query('talentApplicationId', new ParseUUIDPipe({ optional: true })) talentApplicationId?: string) {
     return this.onboarding.getCurrentReentry(userId, talentApplicationId);
   }
 
   @Patch('reentry/:requestId')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   async reviseReentry(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @Body() input: ReviseEmployeeReentryDto,
     @CurrentUser() operator: AuthUser,
   ) {
-    const view = await this.onboarding.reviseReentry(requestId, input, operator.id);
+    const view = await this.onboarding.reviseReentry(requestId, input, operator);
     return { ...view, reviewOutcome: 'pending' as const };
   }
 
   @Post('reentry/:requestId/cancel')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   cancelReentry(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @Body() input: CancelEmployeeReentryDto,
     @CurrentUser() operator: AuthUser,
   ) {
-    return this.onboarding.cancelReentry(requestId, input, operator.id);
+    return this.onboarding.cancelReentry(requestId, input, operator);
   }
 
   @Get('reviews/list')
@@ -185,7 +185,7 @@ export class EmployeeArchivesController {
   }
 
   @Post()
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   createEmployee(
     @Body() dto: CreateEmployeeDto,
     @CurrentUser() operator: AuthUser,
@@ -194,7 +194,7 @@ export class EmployeeArchivesController {
   }
 
   @Post('drafts')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   saveEmployeeCreateDraft(
     @Body() dto: SaveEmployeeCreateDraftDto,
     @CurrentUser() operator: AuthUser,
@@ -203,39 +203,39 @@ export class EmployeeArchivesController {
   }
 
   @Get('drafts/list')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   listDrafts(@Query() dto: EmployeeDraftQueryDto, @CurrentUser() operator: AuthUser) {
     return this.archives.listDrafts(dto, operator);
   }
 
   @Get('applications/list')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_lifecycle_manage', 'employee_archive_view')
   listApplications(@Query() dto: EmployeeApplicationQueryDto) {
     return this.archives.listApplications(dto);
   }
 
   @Get('applications/:id')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_lifecycle_manage', 'employee_archive_view')
   getApplication(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() operator: AuthUser) {
     return this.archives.getApplication(id, operator);
   }
 
   @Post('applications/:id/cancel')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   cancelApplication(@Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: CancelEmployeeReentryDto, @CurrentUser() operator: AuthUser) {
     return this.archives.cancelApplication(id, input.reason, operator);
   }
 
   @Post('applications/:id/confirm-arrival')
-  @HrCapabilities('employee_archive_review')
+  @HrCapabilities('employee_lifecycle_manage')
   confirmArrival(@Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: ConfirmEmployeeArrivalDto, @CurrentUser() operator: AuthUser) {
     return this.onboarding.confirmArrival(id, input, operator);
   }
 
   @Patch('applications/:id/arrival-date')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   reviseArrivalDate(@Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: ReviseEmployeeArrivalDateDto, @CurrentUser() operator: AuthUser) {
     return this.onboarding.reviseArrivalDate(id, input, operator);
@@ -271,8 +271,14 @@ export class EmployeeArchivesController {
     return this.archives.restoreRecords(dto.ids, operator, 'draft');
   }
 
+  @Get(':id/lifecycle-profile')
+  @HrCapabilities('employee_lifecycle_manage')
+  lifecycleProfile(@Param('id', new ParseUUIDPipe()) id: string) {
+    return this.archives.lifecycleProfile(id);
+  }
+
   @Get(':id')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_view')
   async findOne(@Param('id', new ParseUUIDPipe()) id: string) {
     const archive = await this.archives.findOne(id);
     const history = await this.archives.history(id);
@@ -292,7 +298,7 @@ export class EmployeeArchivesController {
   }
 
   @Patch(':id/draft')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_archive_edit', 'employee_contract_manage')
   submitDraft(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SubmitEmployeeArchiveDraftDto,
@@ -302,7 +308,7 @@ export class EmployeeArchivesController {
   }
 
   @Patch(':id/draft/save')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_archive_edit', 'employee_contract_manage')
   saveArchiveDraft(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SubmitEmployeeArchiveDraftDto,
@@ -321,7 +327,7 @@ export class EmployeeArchivesController {
   }
 
   @Post(':id/employments')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('employee_lifecycle_manage')
   createEmployment(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CreateEmploymentRecordDto,
@@ -343,6 +349,7 @@ export class EmployeeArchivesController {
 
   @Patch(':id/dingtalk-binding')
   @FormalLoginRequired()
+  @HrCapabilities('employee_account_manage')
   setDingtalkState(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: SetDingtalkIdentityStateDto,

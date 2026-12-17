@@ -14,7 +14,10 @@ describe('position catalog read permissions', () => {
   it.each(['organization_edit', 'employee_archive_edit', 'employee_archive_review'])('lets HR read with %s', capability => {
     expect(guard.canActivate(context(SysRole.hr_user, [capability]))).toBe(true);
   });
-  it('rejects employee capability spoofing', () => {
-    expect(() => guard.canActivate(context(SysRole.employee, ['organization_edit']))).toThrow(ForbiddenException);
+  it.each(['organization_edit', 'organization_review', 'employee_archive_view', 'employee_lifecycle_manage'])('lets explicitly granted employees read with %s', capability => {
+    expect(guard.canActivate(context(SysRole.employee, [capability]))).toBe(true);
+  });
+  it('rejects an ungranted employee', () => {
+    expect(() => guard.canActivate(context(SysRole.employee, []))).toThrow(ForbiddenException);
   });
 });

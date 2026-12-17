@@ -33,17 +33,11 @@ export class TalentInterviewsService {
   }
 
   private assertWrite(user: AuthUser) {
-    if (user.isAssessorOnly || (!hasHrCapability(user, 'recruitment_edit') && !hasHrCapability(user, 'employee_archive_edit'))) throw new ForbiddenException('无权限维护面试邀约');
+    if (user.isAssessorOnly || !hasHrCapability(user, 'recruitment_edit')) throw new ForbiddenException('无权限维护面试邀约');
   }
 
   private async currentWriter(tx: Prisma.TransactionClient, user: AuthUser) {
-    // The request's AuthUser may predate a business-row lock wait.
-    const actor = await tx.user.findUnique({ where: { id: user.id }, select: {
-      id: true, name: true, sysRole: true, deptId: true, isAssessorOnly: true, canViewAll: true,
-      hrCapabilities: true, status: true, deletedAt: true, archivedAt: true,
-    } });
-    if (!actor || !canEditRecruitment(actor)) throw new ForbiddenException('当前账号无权限维护面试邀约');
-    return actor;
+    return assertRecruitmentEditor(tx, user);
   }
 
   private listWhere(query: TalentInterviewQueryDto, user: AuthUser) {

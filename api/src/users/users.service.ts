@@ -159,7 +159,7 @@ export class UsersService {
     scopeFilter: Prisma.UserWhereInput;
     cancelled?: Map<string, string>;
   }> {
-    if (dto.needsMaintenance && !(hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review'))) {
+    if (dto.needsMaintenance && !hasHrCapability(viewer, 'employee_archive_view')) {
       throw new ForbiddenException('无权限查看员工档案待完善事项');
     }
     const where: Prisma.UserWhereInput = {
@@ -213,22 +213,22 @@ export class UsersService {
     }
 
     // 数据权限范围叠加（viewer 只能看到自己有权限的数据）
-    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer, 'directory');
     if (Object.keys(scopeFilter).length > 0) {
       where.AND = [scopeFilter];
     }
     if (dto.eligibleFor === 'cycle_owner') {
-      where.AND = [scopeFilter, { status: { in: CURRENT_WORKER_STATUSES }, archivedAt: null, OR: [
-        { sysRole: SysRole.hr },
-        { sysRole: SysRole.hr_user, hrCapabilities: { has: 'cycle_plan_edit' } },
-      ] }];
+      where.AND = [scopeFilter, { status: { in: CURRENT_WORKER_STATUSES }, archivedAt: null, deletedAt: null,
+        isAssessorOnly: false, hrCapabilities: { has: 'cycle_plan_edit' } }];
     }
     if (dto.eligibleFor === 'direct_manager') {
       Object.assign(where, currentWorkerWhere, { accountType: AccountType.employee });
     }
     let cancelled: Map<string, string> | undefined;
     if (dto.cancelledOnboarding !== undefined) {
-      if (!canExportArchiveFields(viewer)) throw new ForbiddenException('无权限查看入职办理状态');
+      if (!hasHrCapability(viewer, 'employee_archive_view') && !hasHrCapability(viewer, 'employee_lifecycle_manage')) {
+        throw new ForbiddenException('无权限查看入职办理状态');
+      }
       cancelled = await cancelledOnboardingIds(this.prisma);
       const ids = [...cancelled.keys()];
       where.AND = [...(Array.isArray(where.AND) ? where.AND : where.AND ? [where.AND] : []),
@@ -318,7 +318,7 @@ export class UsersService {
     const directReportCounts = new Map<string | null, number>(
       directReportGroups.map((group) => [group.directManagerId, group._count._all] as const),
     );
-    const canViewArchive = hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review');
+    const canViewArchive = hasHrCapability(viewer, 'employee_archive_view');
     const cancelledIds = cancelled ?? (canViewArchive
       ? await cancelledOnboardingIds(this.prisma, users.filter(u => u.status === UserStatus.pending_entry).map(u => u.id))
       : undefined);
@@ -327,15 +327,15 @@ export class UsersService {
       id: u.id,
       employeeNo: u.employeeNo,
       name: u.name,
-      phone: u.phone,
-      email: u.email,
+      phone: canViewArchive ? u.phone : null,
+      email: canViewArchive ? u.email : null,
       avatarUrl: u.avatarUrl,
       deptId: u.deptId,
       deptName: u.dept?.name ?? null,
       position: u.position,
       sysRole: u.sysRole,
       systemPermission: toSystemPermission(u.sysRole),
-      hrCapabilities: u.hrCapabilities,
+      hrCapabilities: viewer.sysRole === SysRole.system_admin ? u.hrCapabilities : [],
       businessIdentities: identitiesByUser.get(u.id) ?? [],
       status: u.status,
       cancelledOnboardingId: cancelledIds?.get(u.id),
@@ -484,6 +484,10 @@ export class UsersService {
       try { buffer = await this.sensitiveExport!.encryptWorkbook(plain, filePassword); }
       finally { plain.fill(0); }
     }
+    if (filePassword) {
+      try { await this.sensitiveExport!.assertCurrentPermission(viewer); }
+      catch (error) { buffer.fill(0); throw error; }
+    }
     await this.prisma.auditLog.create({ data: {
       userId: viewer.id,
       action: 'export_employee_roster',
@@ -499,6 +503,10 @@ export class UsersService {
     } });
     const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const filename = encodeURIComponent(`花名册-${date}.xlsx`);
+    if (filePassword) {
+      try { await this.sensitiveExport!.assertCurrentPermission(viewer); }
+      catch (error) { buffer.fill(0); throw error; }
+    }
     return new StreamableFile(buffer as unknown as Buffer, {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       disposition: `attachment; filename="roster-export.xlsx"; filename*=UTF-8''${filename}`,
@@ -543,13 +551,13 @@ export class UsersService {
 
   /** GET /users/:id — 查询用户详情 */
   async findOne(id: string, viewer: AuthUser): Promise<UserDetail> {
+    if (viewer.isAssessorOnly && viewer.id !== id) throw new ForbiddenException('纯评审账号只能查看本人资料');
     // 权限检查：本人 / HR / system_admin / canViewAll
     const canViewDirectly =
       viewer.id === id ||
-      viewer.sysRole === SysRole.hr ||
       viewer.sysRole === SysRole.system_admin ||
-      hasHrCapability(viewer, 'employee_archive_edit') ||
-      hasHrCapability(viewer, 'employee_archive_review') ||
+      hasHrCapability(viewer, 'employee_archive_view') ||
+      hasHrCapability(viewer, 'employee_lifecycle_manage') ||
       hasHrCapability(viewer, 'organization_edit') ||
       viewer.canViewAll === true;
 
@@ -590,13 +598,14 @@ export class UsersService {
     }
 
     const identities = await this.businessCapabilities.getIdentitySummariesForUsers([user.id]);
+    const canReadPersonal = viewer.id === id || hasHrCapability(viewer, 'employee_archive_view');
     return {
       accountAccessState: user.accountType === AccountType.service ? null : user.accountAccessState,
       id: user.id,
       employeeNo: user.employeeNo,
       name: user.name,
-      phone: user.phone,
-      email: user.email,
+      phone: canReadPersonal ? user.phone : null,
+      email: canReadPersonal ? user.email : null,
       avatarUrl: user.avatarUrl,
       deptId: user.deptId,
       deptName: user.dept?.name ?? null,
@@ -604,7 +613,7 @@ export class UsersService {
       position: user.position,
       sysRole: user.sysRole,
       systemPermission: toSystemPermission(user.sysRole),
-      hrCapabilities: user.hrCapabilities,
+      hrCapabilities: viewer.sysRole === SysRole.system_admin || viewer.id === id ? user.hrCapabilities : [],
       businessIdentities: identities.get(user.id) ?? [],
       status: user.status,
       employmentType: user.employmentType,
@@ -632,12 +641,11 @@ export class UsersService {
    * 仅本人 / HR / system_admin / canViewAll 可查，避免泄露组织结构。
    */
   async findSubordinates(managerId: string, viewer: AuthUser): Promise<DirectReportItem[]> {
+    if (viewer.isAssessorOnly) throw new ForbiddenException('纯评审账号不能查看员工下属目录');
     const privileged =
       viewer.id === managerId ||
-      viewer.sysRole === SysRole.hr ||
       viewer.sysRole === SysRole.system_admin ||
-      hasHrCapability(viewer, 'employee_archive_edit') ||
-      hasHrCapability(viewer, 'employee_archive_review') ||
+      hasHrCapability(viewer, 'employee_archive_view') ||
       hasHrCapability(viewer, 'organization_edit') ||
       viewer.canViewAll === true;
     if (!privileged) {
@@ -688,6 +696,7 @@ export class UsersService {
 
   /** PATCH /users/:id/settings — 更新系统权限；关系字段仅为旧客户端拒绝兼容。 */
   async updateSettings(id: string, dto: UpdateUserSettingsDto, operator?: AuthUser): Promise<UserSummary> {
+    if (dto.hrCapabilities !== undefined) throw new BadRequestException('请通过模块权限分别保存，不再使用整份权限覆盖');
     if (dto.directManagerId !== undefined || dto.grantManagerRole === true) {
       throw new BadRequestException({
         code: ERROR_CODE.PARAM_INVALID,
@@ -711,10 +720,10 @@ export class UsersService {
       });
     }
 
-    if (dto.sysRole !== undefined && !EDITABLE_SYSTEM_ROLES.has(dto.sysRole)) {
+    if (dto.sysRole !== undefined && dto.sysRole !== SysRole.employee && dto.sysRole !== SysRole.system_admin) {
       throw new BadRequestException({
         code: ERROR_CODE.PARAM_INVALID,
-        message: '系统权限仅支持标准用户、普通 HR、HR 管理员或系统管理员',
+        message: '业务授权请通过模块权限维护，系统身份仅支持标准用户或系统管理员',
       });
     }
 
@@ -738,9 +747,13 @@ export class UsersService {
         || !CURRENT_WORKER_STATUSES.includes(actor.status) || actor.authVersion !== operator.authVersion
         || (actor.accountType !== AccountType.service && actor.accountAccessState !== 'enabled')) throw new ForbiddenException('系统管理资格已变更，请重新登录');
       if (!currentTarget || currentTarget.deletedAt) throw new NotFoundException('用户不存在');
+      if ((currentTarget.accountType === AccountType.service && dto.sysRole !== undefined && dto.sysRole !== currentTarget.sysRole)
+        || (currentTarget.isAssessorOnly && dto.sysRole === SysRole.system_admin)) {
+        throw new ForbiddenException('独立应急和纯评审账号不通过员工身份设置调整');
+      }
       const assignedUser = await tx.user.update({
         where: { id },
-        data: updateData,
+        data: { ...updateData, authVersion: { increment: 1 } },
       });
       if (operator && (dto.sysRole !== undefined || dto.hrCapabilities !== undefined)) {
         await tx.auditLog.create({ data: {

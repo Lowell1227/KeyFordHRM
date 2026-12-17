@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import {
   BadRequestException,
   ForbiddenException,
@@ -207,8 +208,7 @@ export class SignaturesService {
       task.managerId === viewer.id ||
       task.deptHeadId === viewer.id ||
       task.approverId === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin ||
+      hasHrCapability(viewer, 'performance_lifecycle_view') ||
       viewer.canViewAll;
 
     if (!canView) {
@@ -250,7 +250,7 @@ export class SignaturesService {
       });
     }
 
-    if (role === SignatureRole.hr && viewer.sysRole !== SysRole.hr && viewer.sysRole !== SysRole.system_admin) {
+    if (role === SignatureRole.hr && !hasHrCapability(viewer, 'performance_global_manage')) {
       throw new ForbiddenException({
         code: ERROR_CODE.FORBIDDEN,
         message: '仅 HR 可签署',
@@ -275,8 +275,7 @@ export class SignaturesService {
       review.employeeId === viewer.id ||
       review.managerId === viewer.id ||
       review.hrId === viewer.id ||
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin ||
+      hasHrCapability(viewer, 'performance_lifecycle_view') ||
       viewer.canViewAll;
 
     if (!canView) {
@@ -318,7 +317,7 @@ export class SignaturesService {
       });
     }
 
-    if (role === SignatureRole.hr && viewer.sysRole !== SysRole.hr && viewer.sysRole !== SysRole.system_admin) {
+    if (role === SignatureRole.hr && !hasHrCapability(viewer, 'confirmation_manage')) {
       throw new ForbiddenException({
         code: ERROR_CODE.FORBIDDEN,
         message: '仅 HR 可签署',

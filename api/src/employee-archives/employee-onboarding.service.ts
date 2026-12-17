@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { normalizeEmployeePosition } from './employee-position-reference';
 import { validatePersonnelReferences } from '@/personnel-reference-data/personnel-reference-validation';
 import { assertSubmittedEmployeeCompany, normalizeContractSubject, validateContractSubject } from '@/contract-subjects/contract-subject-reference';
@@ -60,7 +61,7 @@ export class EmployeeOnboardingService {
   ) {}
 
   async confirmArrival(requestId: string, input: ConfirmEmployeeArrivalDto, operator: AuthUser): Promise<OnboardingRequestView> {
-    if (!hasHrCapability(operator, 'employee_archive_review')) throw new ForbiddenException('没有确认到岗权限');
+    if (!hasHrCapability(operator, 'employee_lifecycle_manage')) throw new ForbiddenException('没有确认到岗权限');
     const arrivalDate = this.calendarDate(input.arrivalDate);
     if (arrivalDate > shanghaiBusinessDate()) throw new BadRequestException('不能确认未来的实际到岗日期');
     return this.arrivalTransaction(async tx => {
@@ -70,6 +71,7 @@ export class EmployeeOnboardingService {
       } });
       if (!request || request.archivedAt) throw new NotFoundException('入职申请不存在或已归档');
       await lockTalentSource(tx, request.talentCandidateId);
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       if (request.requiresArrivalConfirmation && request.onboardingStatus === OnboardingStatus.effective
         && request.arrivalConfirmedAt && request.arrivalDate?.getTime() === arrivalDate.getTime()
         && Number.isInteger(input.requestVersion)
@@ -117,7 +119,7 @@ export class EmployeeOnboardingService {
   }
 
   async reviseArrivalDate(requestId: string, input: ReviseEmployeeArrivalDateDto, operator: AuthUser): Promise<OnboardingRequestView> {
-    if (!hasHrCapability(operator, 'employee_archive_edit')) throw new ForbiddenException('没有修订入职申请权限');
+    if (!hasHrCapability(operator, 'employee_lifecycle_manage')) throw new ForbiddenException('没有修订入职申请权限');
     const date = this.calendarDate(input.arrivalDate);
     return this.arrivalTransaction(async tx => {
       const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
@@ -127,6 +129,7 @@ export class EmployeeOnboardingService {
       else this.assertArrivalPending(request, input.requestVersion);
       const proposed = this.record(request.proposedValue);
       await lockTalentSource(tx, request.talentCandidateId);
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const employee = this.record(proposed.employee);
       const end = this.dateOrNull(employee.effectiveTo);
       if (end && date > end) throw new BadRequestException('入职日期不能晚于任职结束日期');
@@ -248,9 +251,11 @@ export class EmployeeOnboardingService {
   async createReentry(
     userId: string,
     input: CreateEmployeeReentryDto,
-    operatorId: string,
+    operator: AuthUser,
   ): Promise<OnboardingRequestView> {
+    const operatorId = operator.id;
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const user = await tx.user.findUnique({
         where: { id: userId, deletedAt: null, accountType: AccountType.employee },
         include: { employmentHistory: { where: approvedEmploymentSourceWhere, orderBy: { effectiveFrom: 'desc' }, take: 1 } },
@@ -361,8 +366,10 @@ export class EmployeeOnboardingService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
-  async reviseReentry(requestId: string, input: ReviseEmployeeReentryDto, operatorId: string) {
+  async reviseReentry(requestId: string, input: ReviseEmployeeReentryDto, operator: AuthUser) {
+    const operatorId = operator.id;
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
       if (!request || !request.intakeType) throw new NotFoundException('入职申请不存在');
       const performanceOnly = request.profileReviewStatus === 'approved' && request.performanceReviewStatus === 'rejected'
@@ -456,7 +463,8 @@ export class EmployeeOnboardingService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
-  async cancelReentry(requestId: string, input: CancelEmployeeReentryDto, operatorId: string) {
+  async cancelReentry(requestId: string, input: CancelEmployeeReentryDto, operator: AuthUser) {
+    const operatorId = operator.id;
     const reason = input.reason.trim();
     if (!reason || /^其他\s*[:：]?\s*$/u.test(reason)) throw new BadRequestException('请填写具体的取消原因');
     return this.arrivalTransaction(async (tx) => {
@@ -469,6 +477,7 @@ export class EmployeeOnboardingService {
         throw new ConflictException('该申请已经生效或取消，不能再次取消');
       }
       await lockTalentSource(tx, request.talentCandidateId);
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const now = new Date();
       if (request.onboardingStatus === OnboardingStatus.pending_entry || (request.requiresArrivalConfirmation && request.userId)) {
         await this.undoPendingProjection(tx, request);
@@ -557,7 +566,8 @@ export class EmployeeOnboardingService {
     });
   }
 
-  async createOnboardingIntake(input: CreateOnboardingIntakeDto, operatorId: string): Promise<OnboardingIntakeResult> {
+  async createOnboardingIntake(input: CreateOnboardingIntakeDto, operator: AuthUser): Promise<OnboardingIntakeResult> {
+    const operatorId = operator.id;
     const payloadHash = this.hashIntakePayload(input);
     const existing = await this.prisma.employeeDataChangeRequest.findFirst({
       where: { sourceSystem: input.sourceSystem.trim(), sourceReference: input.sourceReference.trim() },
@@ -589,6 +599,7 @@ export class EmployeeOnboardingService {
     }
 
     const request = await this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const talentCandidateId = await resolveTalentSource(tx, input.talentCandidateId, undefined, matchedEmployeeId);
       const talentApplicationId = await resolveTalentApplicationSource(tx, talentCandidateId, input.talentApplicationId);
       const employee = this.normalizedEmployee(input);
@@ -643,9 +654,10 @@ export class EmployeeOnboardingService {
   async applyApprovedReentry(
     tx: Prisma.TransactionClient,
     requestId: string,
-    reviewerId: string,
+    reviewer: AuthUser,
     at = new Date(),
   ): Promise<'pending_entry' | 'effective' | 'historical'> {
+    const reviewerId = reviewer.id;
     const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
     if (!request || request.intakeType !== OnboardingIntakeType.reentry || !request.userId) {
       throw new NotFoundException('再入职申请不存在');
@@ -653,6 +665,7 @@ export class EmployeeOnboardingService {
     if (request.onboardingStatus === OnboardingStatus.cancelled) throw new ConflictException('再入职申请已取消');
     if (request.onboardingStatus === OnboardingStatus.effective) return 'effective';
     await lockTalentSource(tx, request.talentCandidateId);
+    await assertCurrentModuleCapability(tx, reviewer, 'employee_archive_review');
     const existing = await tx.employmentRecord.findUnique({ where: { sourceRequestId: requestId } });
     const proposed = this.record(request.proposedValue);
     const employee = { ...this.record(proposed.employee) };

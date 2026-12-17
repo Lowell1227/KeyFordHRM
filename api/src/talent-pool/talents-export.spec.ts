@@ -3,7 +3,7 @@ import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { TalentsService } from './talents.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const actor = { id: 'hr-one', name: 'Synthetic HR', sysRole: 'hr' } as AuthUser;
+const actor = { id: 'hr-one', name: 'Synthetic exporter', deptId: null, isAssessorOnly: false, canViewAll: false, sysRole: 'employee', hrCapabilities: ['recruitment_export'], authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled' } as AuthUser;
 function fixture() {
   const rows = [{ id: 'candidate', name: '虚构人才', phone: '17000000000', ownerId: actor.id, createdById: actor.id,
     status: 'new', sourceChannel: 'referral', tags: [], expectSalaryMin: 5501, expectSalaryMax: 6809, expectSalaryUnit: 'yuan',
@@ -33,12 +33,17 @@ describe('talent export uses the list scope and all matching applications', () =
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
-  it.each(['employee_archive_edit', 'employee_archive_review'])('retains existing hr_user export with %s', async capability => {
+  it.each(['employee_archive_edit', 'employee_archive_review'])('does not use archive capability %s as recruitment export authority', async capability => {
     const { service, prisma } = fixture();
-    const current = { ...actor, sysRole: 'hr_user' as const, hrCapabilities: [capability, 'recruitment_view'],
-      status: 'probation', archivedAt: null, deletedAt: null, isAssessorOnly: false };
+    const current = { ...actor, hrCapabilities: [capability], status: 'probation', archivedAt: null, deletedAt: null, isAssessorOnly: false };
     prisma.user.findUnique.mockResolvedValue(current);
-    const file = await service.exportApplications({} as never, current);
+    await expect(service.exportApplications({} as never, current)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(prisma.talentCandidate.findMany).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+  it('exports for an explicitly authorized standard employee without HR role', async () => {
+    const { service, prisma } = fixture();
+    const file = await service.exportApplications({} as never, actor);
     expect(file.getHeaders().type).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
   });

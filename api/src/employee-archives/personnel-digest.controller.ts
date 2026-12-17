@@ -8,7 +8,7 @@ import { PersonnelDigestService } from './personnel-digest.service';
 
 @Controller('employee-archives/personnel-digest')
 @Roles(SysRole.hr, SysRole.system_admin)
-@HrCapabilities('employee_archive_edit', 'employee_archive_review')
+@HrCapabilities('employee_archive_view', 'employee_lifecycle_manage', 'confirmation_manage')
 export class PersonnelDigestController {
   constructor(private readonly digest: PersonnelDigestService) {}
 

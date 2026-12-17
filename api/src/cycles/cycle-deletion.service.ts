@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -73,11 +74,7 @@ export class CycleDeletionService {
       await tx.$queryRaw`SELECT id FROM assessment_tasks WHERE cycle_id=${id}::uuid ORDER BY id FOR UPDATE`;
       await tx.$queryRaw`SELECT g.id FROM goal_change_requests g JOIN assessment_tasks t ON t.id=g.task_id WHERE t.cycle_id=${id}::uuid ORDER BY g.id FOR UPDATE OF g`;
       await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM users WHERE id=${viewer.id}::uuid FOR SHARE`;
-      const actor = await tx.user.findUnique({ where: { id: viewer.id }, select: {
-        id: true, sysRole: true, hrCapabilities: true, isAssessorOnly: true, status: true, archivedAt: true, deletedAt: true,
-      } });
-      if (!actor || actor.archivedAt || actor.deletedAt || !['active', 'probation'].includes(actor.status)) throw new ForbiddenException('当前账号不可办理删除');
+      const actor = await assertCurrentModuleCapability(tx, viewer, 'cycle_delete', 'cycle_plan_edit');
       const snapshot = await this.read(tx, id, { ...viewer, ...actor });
       if (snapshot.result.previewHash !== input.expectedPreviewHash) throw new ConflictException('影响范围已变化，请重新核对；已填写的原因保留');
       if (!snapshot.result.canDelete) throw new ConflictException('仍有未办结事项，本次未删除任何记录，请按影响清单先处理');

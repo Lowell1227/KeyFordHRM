@@ -1,11 +1,8 @@
 import type { CurrentUser, HrCapability } from '@/types/api.types';
+import { hasModuleCapability } from './module-permissions';
 
 export function maintainedHrCapabilities(role: CurrentUser['sysRole'], capabilities: readonly HrCapability[]): HrCapability[] {
-  if (role === 'hr_user') return [...capabilities].sort();
-  const explicit = ['recruitment_view', 'recruitment_edit', 'recruitment_demand_review', 'talent_hiring_confirm'];
-  if (role === 'hr') explicit.push('employee_account_manage');
-  if (role === 'hr' || role === 'system_admin') explicit.push('cycle_terminate', 'cycle_delete');
-  return capabilities.filter(capability => explicit.includes(capability)).sort();
+  return [...capabilities].sort();
 }
 
 type ApprovalPermissionUser = Pick<CurrentUser, 'sysRole' | 'businessCapabilities'>;
@@ -13,8 +10,7 @@ type ApprovalPermissionUser = Pick<CurrentUser, 'sysRole' | 'businessCapabilitie
 export function canMaintainContractSubjects(
   user: Pick<CurrentUser, 'sysRole' | 'hrCapabilities'> | null | undefined,
 ): boolean {
-  return user?.sysRole === 'system_admin' || user?.sysRole === 'hr'
-    || (user?.sysRole === 'hr_user' && Boolean(user.hrCapabilities?.includes('employee_archive_edit')));
+  return hasModuleCapability(user, 'personnel_reference_edit');
 }
 
 export function canOperatePerformanceApproval(user: ApprovalPermissionUser): boolean {

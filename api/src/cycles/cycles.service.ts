@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { Injectable, BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AccountType, CycleStatus, CycleType, Prisma, ScoringFrequency, SysRole, UserStatus } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -208,6 +209,8 @@ export class CyclesService {
     const scoringFrequency = schedulePlan?.scoringFrequency ?? ScoringFrequency.cycle;
 
     return this.prisma.$transaction(async (tx) => {
+      const currentActor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      user = { ...user, ...currentActor };
       const companyFinalApproverId = workflowVersion === 2
         ? await this.resolveCompanyFinalApproverId(tx)
         : null;
@@ -272,6 +275,9 @@ export class CyclesService {
   /** PATCH /cycles/:id/notification-mode — 开放前可调整钉钉通知策略。 */
   async updateNotificationMode(id: string, notificationMode: CycleNotificationMode, user: AuthUser) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      user = { ...user, ...currentActor };
       const cycle = await tx.assessmentCycle.findUnique({ where: { id } });
       if (!cycle) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
@@ -315,11 +321,7 @@ export class CyclesService {
       if (!cycle) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
       }
-      await tx.$queryRaw`SELECT id FROM users WHERE id=${user.id}::uuid FOR SHARE`;
-      const actor = await tx.user.findUnique({ where: { id: user.id }, select: { id: true, sysRole: true, hrCapabilities: true,
-        isAssessorOnly: true, status: true, archivedAt: true, deletedAt: true } });
-      if (!actor || actor.isAssessorOnly || actor.deletedAt || actor.archivedAt || !['active', 'probation'].includes(actor.status)
-        || !hasHrCapability(actor, 'cycle_plan_edit')) throw new ForbiddenException('当前删除草稿权限已失效');
+      const actor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
       assertCycleOperator({ ...user, ...actor }, cycle);
       if (cycle.deletedAt) throw new ConflictException('本周期已删除，历史记录保留');
       if (cycle.status !== CycleStatus.draft) {
@@ -362,6 +364,9 @@ export class CyclesService {
   /** PATCH /cycles/:id — 仅允许修改草稿周期的完整计划。 */
   async updateDraft(id: string, dto: UpdateCycleDto, user: AuthUser) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      user = { ...user, ...currentActor };
       const cycle = await tx.assessmentCycle.findUnique({
         where: { id },
         include: CYCLE_PLAN_INCLUDE,
@@ -609,15 +614,13 @@ export class CyclesService {
     if (forPublication && !hasHrCapability(viewer, 'performance_publish')) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '无权管理结果公示' });
     }
-    const canManageCycles = viewer.sysRole === SysRole.hr
-      || viewer.sysRole === SysRole.system_admin
-      || hasHrCapability(viewer, 'cycle_plan_edit')
+    const canManageCycles = hasHrCapability(viewer, 'performance_global_manage') || hasHrCapability(viewer, 'performance_lifecycle_view') || hasHrCapability(viewer, 'cycle_plan_edit')
       || hasHrCapability(viewer, 'cycle_plan_review')
       || hasHrCapability(viewer, 'cycle_terminate')
       || hasHrCapability(viewer, 'cycle_delete')
       || forPublication;
     const visibleTaskWhere = this.visibleTaskWhere(viewer);
-    const operatorScope: Prisma.AssessmentCycleWhereInput = isGlobalCycleOperator(viewer) ? {}
+    const operatorScope: Prisma.AssessmentCycleWhereInput = isGlobalCycleOperator(viewer) || hasHrCapability(viewer, 'performance_lifecycle_view') ? {}
       : forPublication ? cycleOperatorWhere(viewer)
       : canManageCycles ? { OR: [
         ...(hasHrCapability(viewer, 'cycle_plan_edit') || hasHrCapability(viewer, 'cycle_terminate') || hasHrCapability(viewer, 'cycle_delete') ? [{ hrOwnerId: viewer.id }] : []),
@@ -812,8 +815,7 @@ export class CyclesService {
       throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
     }
     const canManageCycles = !viewer
-      || viewer.sysRole === SysRole.hr
-      || viewer.sysRole === SysRole.system_admin
+      || hasHrCapability(viewer, 'performance_global_manage') || hasHrCapability(viewer, 'performance_lifecycle_view')
       || (hasHrCapability(viewer, 'cycle_plan_edit') && cycle.hrOwnerId === viewer.id)
       || (hasHrCapability(viewer, 'cycle_terminate') && cycle.hrOwnerId === viewer.id)
       || (hasHrCapability(viewer, 'cycle_delete') && cycle.hrOwnerId === viewer.id)
@@ -970,6 +972,9 @@ export class CyclesService {
   /** PATCH /cycles/:id/deadlines — 已执行节点只能延期；节点间顺序由发起检查提醒。 */
   async updateDeadlines(id: string, dto: UpdateDeadlinesDto, user: AuthUser) {
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      user = { ...user, ...currentActor };
       const cycle = await tx.assessmentCycle.findUnique({ where: { id }, include: CYCLE_PLAN_INCLUDE });
       if (!cycle) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
@@ -1175,11 +1180,11 @@ export class CyclesService {
   private async resolveReviewerId(requestedId?: string): Promise<string> {
     const reviewer = requestedId
       ? await this.prisma.user.findFirst({
-        where: { id: requestedId, sysRole: SysRole.hr, deletedAt: null, status: { in: CURRENT_WORKER_STATUSES } },
+        where: { id: requestedId, hrCapabilities: { has: 'cycle_plan_review' }, isAssessorOnly: false, archivedAt: null, deletedAt: null, status: { in: CURRENT_WORKER_STATUSES } },
         select: { id: true },
       })
       : await this.prisma.user.findFirst({
-        where: { sysRole: SysRole.hr, deletedAt: null, status: { in: CURRENT_WORKER_STATUSES } },
+        where: { hrCapabilities: { has: 'cycle_plan_review' }, isAssessorOnly: false, archivedAt: null, deletedAt: null, status: { in: CURRENT_WORKER_STATUSES } },
         select: { id: true },
         orderBy: { createdAt: 'asc' },
       });
@@ -1194,6 +1199,9 @@ export class CyclesService {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '退回周期计划时请填写原因' });
     }
     return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
+      const currentActor = await assertCurrentModuleCapability(tx, user, 'cycle_plan_review');
+      user = { ...user, ...currentActor };
       const cycle = await tx.assessmentCycle.findUnique({ where: { id }, include: CYCLE_PLAN_INCLUDE });
       if (!cycle) throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核周期不存在' });
       if (cycle.status !== CycleStatus.draft) {
@@ -1202,7 +1210,7 @@ export class CyclesService {
       if (cycle.reviewerId && cycle.reviewerId !== user.id) {
         throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅本周期审核人可以审核' });
       }
-      if (!cycle.reviewerId && user.sysRole !== SysRole.hr) {
+      if (!cycle.reviewerId && !hasHrCapability(user, 'cycle_plan_review')) {
         throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅 HR 管理员可以审核待分配的考核周期' });
       }
       if (cycle.planVersion !== dto.expectedPlanVersion) throw this.stalePlanConflict();
@@ -1241,19 +1249,15 @@ export class CyclesService {
   }
 
   private async resolveHrOwnerId(requestedId: string | undefined, operator: AuthUser): Promise<string> {
-    if (operator.sysRole === SysRole.hr_user && requestedId && requestedId !== operator.id) {
+    if (!hasHrCapability(operator, 'cycle_plan_review') && requestedId && requestedId !== operator.id) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '请由 HR 管理员分配周期负责人' });
     }
-    const operatorIsEligibleOwner = operator.sysRole === SysRole.hr
-      || (operator.sysRole === SysRole.hr_user && hasHrCapability(operator, 'cycle_plan_edit'));
+    const operatorIsEligibleOwner = hasHrCapability(operator, 'cycle_plan_edit');
     if (!requestedId && operatorIsEligibleOwner) {
       return operator.id;
     }
     const eligibleOwnerWhere: Prisma.UserWhereInput = {
-      OR: [
-        { sysRole: SysRole.hr },
-        { sysRole: SysRole.hr_user, hrCapabilities: { has: 'cycle_plan_edit' } },
-      ],
+      hrCapabilities: { has: 'cycle_plan_edit' }, isAssessorOnly: false, archivedAt: null,
       deletedAt: null,
       status: { in: CURRENT_WORKER_STATUSES },
     };
@@ -1353,7 +1357,7 @@ export class CyclesService {
   }
 
   async remindCycleReview(id: string, user: AuthUser) {
-    if (user.sysRole !== SysRole.hr_user || !hasHrCapability(user, 'cycle_plan_edit')) {
+    if (!hasHrCapability(user, 'cycle_plan_edit')) {
       throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅普通 HR 可催办周期审核' });
     }
 
@@ -1377,7 +1381,7 @@ export class CyclesService {
       const reviewer = await this.prisma.user.findFirst({
         where: {
           id: cycle.reviewerId,
-          sysRole: SysRole.hr,
+          hrCapabilities: { has: 'cycle_plan_review' }, isAssessorOnly: false, archivedAt: null,
           deletedAt: null,
           status: 'active',
         },
@@ -1387,7 +1391,7 @@ export class CyclesService {
     } else {
       const reviewers = await this.prisma.user.findMany({
         where: {
-          sysRole: SysRole.hr,
+          hrCapabilities: { has: 'cycle_plan_review' }, isAssessorOnly: false, archivedAt: null,
           deletedAt: null,
           status: 'active',
         },

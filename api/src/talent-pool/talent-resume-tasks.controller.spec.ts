@@ -14,11 +14,11 @@ describe('Resume task HTTP boundary', () => {
     for (const user of [undefined, { sysRole: 'employee' }, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] }]) {
       expect(() => guard.canActivate(context(user))).toThrow(ForbiddenException);
     }
-    expect(guard.canActivate(context({ sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] }))).toBe(true);
+    expect(guard.canActivate(context({ sysRole: 'employee', hrCapabilities: ['recruitment_edit'] }))).toBe(true);
   });
 
   it('accepts the upload quickly and keeps download bytes outside the JSON envelope', async () => {
-    const user = { id: 'fictional-hr', sysRole: 'hr' }, result = { id: 'synthetic-task', status: 'processing' };
+    const user = { id: 'fictional-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] }, result = { id: 'synthetic-task', status: 'processing' };
     const tasks = { start: jest.fn().mockResolvedValue(result), current: jest.fn(async () => result), get: jest.fn(async () => result),
       retry: jest.fn(async () => result), clear: jest.fn(async () => undefined),
       file: jest.fn(async () => ({ buffer: Buffer.from('fictional-bytes'), fileName: 'unsafe\r\nname' })) };

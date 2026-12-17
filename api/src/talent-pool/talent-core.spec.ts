@@ -7,7 +7,7 @@ import { talentEditVersion } from './talent-edit-version';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { TalentQueryDto } from './dto/talent-query.dto';
 
-const hr = { id: '00000000-0000-4000-8000-000000000001', name: 'Synthetic HR', sysRole: 'hr' } as AuthUser;
+const hr = { id: '00000000-0000-4000-8000-000000000001', name: 'Synthetic recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_manage'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 const ownerId = '00000000-0000-4000-8000-000000000002';
 const educationId = '00000000-0000-4000-8000-000000000003';
 
@@ -24,7 +24,7 @@ function setup() {
       findMany: jest.fn(async () => [{ ...row }]), count: jest.fn(async () => 1),
     },
     user: { findFirst: jest.fn(async () => ({ id: ownerId })),
-      findUnique: jest.fn(async () => ({ ...hr, status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false })),
+      findUnique: jest.fn(async () => ({ ...hr, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null, isAssessorOnly: false })),
       findMany: jest.fn(async () => [{ id: hr.id, name: 'Creator' }, { id: ownerId, name: 'Owner' }]) },
     personnelReferenceData: { findFirst: jest.fn(async () => ({ id: educationId, name: 'Degree from reference' })) },
     auditLog: { create: jest.fn() }, $queryRaw: jest.fn(async () => []),
@@ -43,13 +43,13 @@ describe('talent ownership and reference education', () => {
     const saved = await sut.update(row.id, { gender: 'female', birthYear: 1998, birthMonth: 5, reportedAge: 27,
       editVersion: talentEditVersion(row) } as any, hr);
     expect(saved).toMatchObject({ gender: 'female', birthYear: 1998, birthMonth: 5, reportedAge: 27 });
-    expect(await sut.detail(row.id)).toMatchObject({ birthYear: 1998, birthMonth: 5, reportedAge: 27 });
+    expect(await sut.detail(row.id, hr)).toMatchObject({ birthYear: 1998, birthMonth: 5, reportedAge: 27 });
   });
 
   it('does not disclose share tokens to an independently authorized recruitment reader', async () => {
     const { sut, row, prisma } = setup();
     row.shares = [{ token: 'synthetic-private-token', recipientIds: [] }];
-    prisma.user.findUnique.mockResolvedValue({ ...hr, sysRole: 'employee', hrCapabilities: ['recruitment_view'], status: 'active' });
+    prisma.user.findUnique.mockResolvedValue({ ...hr, sysRole: 'employee', hrCapabilities: ['recruitment_view'], status: 'active', accountType: 'employee', accountAccessState: 'enabled' });
     expect(await sut.detail(row.id, hr)).toMatchObject({ shares: [] });
   });
 
@@ -63,7 +63,7 @@ describe('talent ownership and reference education', () => {
     });
     expect(prisma.user.findFirst.mock.calls[0][0].where).toMatchObject({ id: hr.id,
       deletedAt: null, archivedAt: null, status: { in: ['active', 'probation'] }, isAssessorOnly: false,
-      OR: [{ sysRole: { in: ['hr', 'system_admin'] } }, { sysRole: 'hr_user', hrCapabilities: { has: 'employee_archive_edit' } }, { hrCapabilities: { has: 'recruitment_edit' } }],
+      hrCapabilities: { hasSome: ['recruitment_edit', 'recruitment_manage'] },
     });
   });
 
@@ -205,7 +205,7 @@ describe('talent list recruitment summaries and current follow-up scope', () => 
     const list = await sut.list(new TalentQueryDto());
     expect(list.items[0]).toMatchObject({ ownerId: hr.id, ownerName: 'Creator', latestApplication: { id: 'app', stage: 'accepted', ownerName: 'Owner' }, onboardingRequest: request });
     expect(list.items[0].editVersion).toBe(talentEditVersion(row));
-    const detail = await sut.detail(row.id);
+    const detail = await sut.detail(row.id, hr);
     expect(detail).toMatchObject({ ownerId: hr.id, ownerName: 'Creator', applications: [{ id: 'app' }], onboardingRequest: request });
     const includes = prisma.talentCandidate.findMany.mock.calls[0][0].include;
     expect(includes.applications.take).toBe(1);

@@ -12,11 +12,13 @@ import { CreateShareDto } from './dto/create-share.dto';
  */
 
 const HR: AuthUser = {
-  id: 'hr-1', name: '姚瑶', sysRole: 'hr' as never,
+  id: 'hr-1', name: 'Synthetic manager', sysRole: 'employee' as never,
+  hrCapabilities: ['recruitment_manage'], authVersion: 0, loginMode: 'formal',
   deptId: null, isAssessorOnly: false, canViewAll: false,
 };
 const MGR: AuthUser = {
-  id: 'mgr-1', name: '郑冠宇', sysRole: 'manager' as never,
+  id: 'mgr-1', name: 'Synthetic recipient', sysRole: 'employee' as never,
+  hrCapabilities: [], authVersion: 0, loginMode: 'formal',
   deptId: null, isAssessorOnly: false, canViewAll: false,
 };
 
@@ -66,7 +68,9 @@ function setup(foundShare: unknown) {
       create: jest.fn(),
       update: jest.fn(),
     },
-    user: { findMany: jest.fn().mockResolvedValue([{ id: 'mgr-1', name: '测试主管' }]), count: jest.fn() },
+    user: { findUnique: jest.fn(async ({ where }: any) => { const requestActor = where.id === HR.id ? HR : where.id === MGR.id ? MGR : null;
+      return requestActor ? { ...requestActor, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null } : null; }),
+      findMany: jest.fn().mockResolvedValue([{ id: 'mgr-1', name: '测试主管' }]), count: jest.fn() },
     employmentRecord: { findMany: jest.fn().mockResolvedValue([]) },
     talentCandidate: { findFirst: jest.fn().mockResolvedValue(candidate()) },
     notificationLog: { create: jest.fn() },
@@ -89,6 +93,35 @@ describe('TalentSharesService 创建分享', () => {
     expect(prisma.talentShare.create.mock.calls[0][0].data).toMatchObject({ isPublicLink: true, recipientIds: [], includeResume: false });
     expect(prisma.user.findMany).not.toHaveBeenCalled();
     expect(prisma.notificationLog.create).not.toHaveBeenCalled();
+  });
+
+  it('plain recruitment editors cannot create or revoke external shares', async () => {
+    const { prisma, sut } = setup(share());
+    const editor = { ...HR, hrCapabilities: ['recruitment_edit'] };
+    prisma.user.findUnique.mockResolvedValue({ ...editor, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null });
+    await expect(sut.create('cand-1', { isPublicLink: true, expiresInDays: 7 } as never, editor)).rejects.toThrow(ForbiddenException);
+    await expect(sut.revoke('share-1', editor)).rejects.toThrow(ForbiddenException);
+    expect(prisma.talentShare.create).not.toHaveBeenCalled();
+    expect(prisma.talentShare.update).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+  it('rejects a stale management session after waiting for the candidate lock, before exposing or creating a share', async () => {
+    const { prisma, sut } = setup(null);
+    const current = { ...HR, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null };
+    let release!: () => void;
+    let entered!: () => void;
+    const blocked = new Promise<void>(resolve => { entered = resolve; });
+    const waiting = new Promise<void>(resolve => { release = resolve; });
+    prisma.$queryRaw.mockImplementation(async (sql: TemplateStringsArray) => { if (sql.join('').includes('talent_candidates')) { entered(); await waiting; } return []; });
+    prisma.user.findUnique.mockImplementation(async () => current);
+    const pending = sut.create('cand-1', { isPublicLink: true, expiresInDays: 7 } as never, HR);
+    await blocked;
+    current.authVersion = 1;
+    release();
+    await expect(pending).rejects.toThrow(ForbiddenException);
+    expect(prisma.talentShare.create).not.toHaveBeenCalled();
+    expect(prisma.notificationLog.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
 
   it('缺少模式与接收人不能意外创建外链，进入事务前拒绝且无写入', async () => {
@@ -178,7 +211,7 @@ describe('TalentSharesService 创建分享', () => {
 const ELIGIBLE_RECIPIENTS = {
   deletedAt: null, archivedAt: null, status: { in: ['active', 'probation'] },
   OR: [
-    { sysRole: { in: ['hr', 'hr_user', 'system_admin'] } },
+    { isAssessorOnly: false, hrCapabilities: { hasSome: ['recruitment_view', 'recruitment_edit', 'recruitment_manage', 'recruitment_export'] } },
     { id: { in: [] as string[] } },
     { ledDepartments: { some: { isActive: true } } },
   ],

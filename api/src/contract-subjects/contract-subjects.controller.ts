@@ -12,12 +12,12 @@ import { ContractSubjectsService } from './contract-subjects.service';
 export class ContractSubjectsController {
   constructor(private readonly subjects: ContractSubjectsService) {}
   @Get()
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_view', 'employee_lifecycle_manage', 'employee_contract_manage', 'personnel_reference_edit')
   findAll(@Query() query: ContractSubjectQueryDto) { return this.subjects.findAll(query); }
   @Post()
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('personnel_reference_edit')
   create(@Body() input: CreateContractSubjectDto, @CurrentUser() user: AuthUser) { return this.subjects.create(input, user); }
   @Patch(':id')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('personnel_reference_edit')
   update(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: UpdateContractSubjectDto, @CurrentUser() user: AuthUser) { return this.subjects.update(id, input, user); }
 }

@@ -6,6 +6,7 @@ import type { FlowNodeType, TaskStatus } from '@/types/enums';
 import type { MaybeRef } from 'vue';
 import { usePermission } from './usePermission';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { isResultPublished, needsEmployeeResultConfirmation } from '@/utils/result-confirmation';
 
 const FLOW_SEQUENCE: FlowNodeType[] = [
@@ -129,7 +130,7 @@ export function useTaskFlow(options: UseTaskFlowOptions = {}) {
       canDeptReview: !exempt && s === 'dept_review' && isDeptHead && !isSelf,
       canHrCalibrate: !exempt && s === 'hr_calibration' && isAdmin,
       canApprove: !exempt && !isSelf && s === 'approval' && !task.value?.approvedAt && task.value?.approverId === auth.user?.id,
-      canPublish: !exempt && s === 'confirmed' && !permission.isPublished.value && Boolean(task.value?.employeeConfirmedAt) && Boolean(auth.user?.sysRole === 'system_admin' || auth.user?.systemPermission === 'hr_admin' || auth.user?.hrCapabilities?.includes('performance_publish')),
+      canPublish: !exempt && s === 'confirmed' && !permission.isPublished.value && Boolean(task.value?.employeeConfirmedAt) && hasModuleCapability(auth.user, 'performance_publish'),
       canAppeal: permission.canAppeal.value,
       canConfirmResult: permission.canConfirmResult.value,
       canExempt: !exempt && isAdmin,

@@ -32,7 +32,7 @@ export class PersonnelReferenceDataController {
 
   @Get(':kind')
   @HrCapabilities(
-    'recruitment_edit',
+    'personnel_reference_edit', 'employee_archive_view', 'employee_contract_manage', 'employee_lifecycle_manage', 'recruitment_edit',
     'employee_archive_edit',
     'employee_archive_review',
     'organization_edit',
@@ -47,7 +47,7 @@ export class PersonnelReferenceDataController {
   }
 
   @Post(':kind')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('personnel_reference_edit')
   create(
     @Param('kind', new ParseEnumPipe(PersonnelReferenceDataKind))
     kind: PersonnelReferenceDataKind,
@@ -58,7 +58,7 @@ export class PersonnelReferenceDataController {
   }
 
   @Patch(':kind/:id')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('personnel_reference_edit')
   update(
     @Param('kind', new ParseEnumPipe(PersonnelReferenceDataKind))
     kind: PersonnelReferenceDataKind,

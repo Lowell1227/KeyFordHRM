@@ -403,7 +403,8 @@ test('resume and draft-list entry reopen returned pre-created hires in applicati
   const lifecycle = evaluate(lifecycleFile, fs.readFileSync(lifecycleFile, 'utf8'));
   const context = {
     ...lifecycle,
-    canEditArchive: vue.ref(true), applicationSaving: vue.ref(false), applicationDetailVisible: vue.ref(true),
+    canEditApplication: () => context.canManageLifecycle.value,
+    canManageLifecycle: vue.ref(true), canEditArchive: vue.ref(false), applicationSaving: vue.ref(false), applicationDetailVisible: vue.ref(true),
     archiveIssueContext: vue.ref(null), createDraftQueue: vue.ref([]), draftDialog: vue.ref({ items: [] }),
     employeeCreateDraft: vue.ref(null), employeeCreateDrawerVisible: vue.ref(false),
     openApplication: async id => { opened.push(id); },
@@ -417,7 +418,7 @@ test('resume and draft-list entry reopen returned pre-created hires in applicati
   await handlers.resumeApplication(returnedArrival({ intakeType: 'reentry', sourceType: 'manual_reentry', employeeNo: null }));
   assert.deepEqual(reentries, ['employee-1']);
   assert.equal(opened.length, 2);
-  context.canEditArchive.value = false;
+  context.canManageLifecycle.value = false;
   await handlers.resumeApplication(returnedArrival());
   await handlers.continueDraft(returnedArrival());
   assert.equal(opened.length, 2);

@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import * as bcrypt from 'bcrypt';
 import { PrismaClient } from '@prisma/client';
 import { TEST_ACCOUNT_MANIFEST } from '../src/auth/test-accounts';
+import { HR_CAPABILITIES } from '../src/auth/hr-capabilities';
 
 const marker = 'local_preview_fixture_v1';
 const { assertPreviewEnvironment } = require('./preview-guard.cjs');
@@ -28,6 +29,7 @@ async function main() {
         const deptId = ['ADMIN', 'HR001'].includes(account.employeeNo) ? hrDept.id : teamDept.id;
         const user = await tx.user.create({ data: {
           employeeNo: account.employeeNo, name: account.name, sysRole: account.sysRole,
+          hrCapabilities: ['ADMIN', 'HR001'].includes(account.employeeNo) ? [...HR_CAPABILITIES] : [],
           passwordHash, accountType: account.employeeNo === 'ADMIN' ? 'service' : 'employee',
           status: 'active', deptId, positionId: position.id, position: position.name, entryDate: from,
         } });

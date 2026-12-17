@@ -25,8 +25,8 @@ import {
 } from './personnel-reference-data.dto';
 
 const id = '11111111-1111-4111-8111-111111111111';
-const actor = (sysRole = 'hr', hrCapabilities: string[] = []) =>
-  ({ id, sysRole, hrCapabilities }) as AuthUser;
+const actor = (sysRole = 'employee', hrCapabilities: string[] = ['personnel_reference_edit']) =>
+  ({ id, name: 'Synthetic operator', deptId: null, isAssessorOnly: false, canViewAll: false, sysRole, hrCapabilities, authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled' }) as AuthUser;
 const transform = <T>(dto: new () => T, input: object) =>
   plainToInstance(dto, input, { enableImplicitConversion: true });
 
@@ -45,7 +45,7 @@ describe('recruitment education read-only HTTP scope', () => {
     viewer: actor('employee', ['recruitment_view']),
     reviewer: actor('hr_user', ['employee_archive_review', 'recruitment_edit']),
     editor: actor('hr_user', ['employee_archive_edit', 'recruitment_edit']),
-    hr: actor('hr'), admin: actor('system_admin'),
+    hr: actor('employee', ['personnel_reference_edit']), admin: actor('employee', ['personnel_reference_edit']),
   };
   beforeAll(async () => {
     const module = await Test.createTestingModule({ controllers: [PersonnelReferenceDataController], providers: [
@@ -165,17 +165,18 @@ describe('personnel reference data validation', () => {
 
 describe('personnel reference data scope in guard and service', () => {
   const permissions = [
-    ['hr', [], true, true, true],
-    ['system_admin', [], true, true, true],
-    ['hr_user', ['employee_archive_edit'], true, true, true],
+    ['hr', [], false, false, false],
+    ['employee', ['personnel_reference_edit'], true, true, true],
+    ['system_admin', [], false, false, false],
+    ['hr_user', ['employee_archive_edit'], true, true, false],
     ['hr_user', ['employee_archive_review'], true, true, false],
     ['hr_user', ['organization_edit'], false, true, false],
     ['hr_user', [], false, false, false],
     [
       'employee',
       ['employee_archive_edit', 'employee_archive_review', 'organization_edit'],
-      false,
-      false,
+      true,
+      true,
       false,
     ],
   ] as const;
@@ -200,6 +201,7 @@ describe('personnel reference data scope in guard and service', () => {
           personnelReferenceData: { findMany: async () => [] },
           $transaction: async (run: any) =>
             run({
+              user: { findUnique: async () => ({ ...user, status: 'active', archivedAt: null, deletedAt: null, accountType: 'employee', accountAccessState: 'enabled', authVersion: 0 }) },
               $queryRaw: async () => [
                 { id, kind, name: '原名', isActive: true },
               ],
@@ -278,6 +280,7 @@ describe('personnel reference data writes', () => {
         const draftRows = rows.map((row) => ({ ...row }));
         const draftAudits = [...audits];
         const result = await run({
+          user: { findUnique: async () => ({ ...actor(), status: 'active', archivedAt: null, deletedAt: null, accountType: 'employee', accountAccessState: 'enabled', authVersion: 0 }) },
           $queryRaw: async (
             _query: TemplateStringsArray,
             queryId: string,

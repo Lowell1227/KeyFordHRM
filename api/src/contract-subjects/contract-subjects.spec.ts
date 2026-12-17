@@ -1,3 +1,5 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
+const actor = { id: 'hr', sysRole: 'employee', hrCapabilities: ['personnel_reference_edit'], authVersion: 0, loginMode: 'formal' };
 import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
@@ -25,13 +27,14 @@ describe('contract subject directory', () => {
       findUnique: jest.fn(async () => ({ ...row })),
       update: jest.fn(async ({ data }) => (row = { ...row, ...data })),
     }, auditLog: { create: jest.fn(async ({ data }) => audit.push(data)) } };
+    withModuleActors(tx, [actor]);
     const service = new ContractSubjectsService({ ...tx, $transaction: async (run: any) => run(tx) } as any);
-    const result = await service.update('subject', { name: 'Renamed', internalCompany: null } as any, { id: 'hr' } as any);
+    const result = await service.update('subject', { name: 'Renamed', internalCompany: null } as any, actor as any);
     expect(row.internalCompany).toBe('fansibao');
     expect(result).not.toHaveProperty('internalCompany');
     expect((await service.findAll({}))[0]).not.toHaveProperty('internalCompany');
     expect(audit.at(-1).newValue).toEqual({ name: 'Renamed', isActive: true });
-    const created = await service.create({ name: 'New', internalCompany: 'fuede' } as any, { id: 'hr' } as any);
+    const created = await service.create({ name: 'New', internalCompany: 'fuede' } as any, actor as any);
     expect(tx.contractSubject.create).toHaveBeenCalledWith({ data: { name: 'New' } });
     expect(created).not.toHaveProperty('internalCompany');
   });
@@ -54,18 +57,21 @@ describe('contract subject directory', () => {
   });
   it('creates a trimmed unique name and audit in the same transaction', async () => {
     const tx = { contractSubject: { create: jest.fn(async ({ data }) => ({ id: '11111111-1111-4111-8111-111111111111', isActive: true, ...data })) }, auditLog: { create: jest.fn() } };
+    withModuleActors(tx, [actor]);
     const service = new ContractSubjectsService({ $transaction: async (run: any) => run(tx) } as any);
-    expect(await service.create({ name: ' 主体甲 ' }, { id: 'hr' } as any)).toMatchObject({ name: '主体甲' });
+    expect(await service.create({ name: ' 主体甲 ' }, actor as any)).toMatchObject({ name: '主体甲' });
     expect(tx.auditLog.create).toHaveBeenCalledWith({ data: expect.objectContaining({ entityId: '11111111-1111-4111-8111-111111111111', action: 'create_contract_subject' }) });
     tx.contractSubject.create.mockRejectedValueOnce({ code: 'P2002' } as never);
-    await expect(service.create({ name: '主体甲' }, { id: 'hr' } as any)).rejects.toThrow('合同主体名称已存在');
+    await expect(service.create({ name: '主体甲' }, actor as any)).rejects.toThrow('合同主体名称已存在');
   });
   it.each([
-    [SysRole.hr, [], true, true], [SysRole.system_admin, [], true, true],
-    [SysRole.hr_user, ['employee_archive_edit'], true, true],
+    [SysRole.hr, [], false, false], [SysRole.system_admin, [], false, false],
+    [SysRole.hr_user, ['employee_archive_edit'], true, false],
     [SysRole.hr_user, ['employee_archive_review'], true, false],
     [SysRole.hr_user, ['organization_edit'], false, false],
-    [SysRole.employee, ['employee_archive_edit'], false, false],
+    [SysRole.employee, ['employee_archive_edit'], true, false],
+    [SysRole.employee, ['personnel_reference_edit'], true, true],
+    [SysRole.employee, ['employee_contract_manage'], true, false],
     [SysRole.hr_user, [], false, false], [SysRole.employee, [], false, false],
   ])('enforces read and write permissions for %s / %s', (sysRole, hrCapabilities, canRead, canWrite) => {
     const guard = new RolesGuard(new Reflector());

@@ -1,3 +1,4 @@
+import { hasHrCapability } from './hr-capabilities';
 import { PUBLISHED_RESULT_WHERE } from '@/tasks/result-publication';
 import { Injectable } from '@nestjs/common';
 import { CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
@@ -37,6 +38,8 @@ export interface BusinessCapabilitySubject {
   id: string;
   sysRole: SysRole | string;
   canViewAll: boolean;
+  hrCapabilities?: readonly string[];
+  isAssessorOnly?: boolean;
 }
 
 const TERMINAL_TASK_STATUSES: TaskStatus[] = ['closed', 'exempted'];
@@ -130,7 +133,7 @@ export class BusinessCapabilitiesService {
     const departmentScopeCount = ledDepartmentCount + deptHeadTaskCount;
     const approvalScopeCount = approvalDepartmentCount + approverTaskCount;
     const canOperatePerformanceApproval = approvalScopeCount > 0;
-    const isSystemManager = user.sysRole === SysRole.hr || user.sysRole === SysRole.system_admin;
+    const isSystemManager = hasHrCapability(user, 'cycle_plan_edit') || hasHrCapability(user, 'cycle_plan_review');
 
     const identities: BusinessIdentity[] = [];
     this.addIdentity(identities, 'performance_manager', '绩效直属上级', managerScopeCount);
@@ -142,21 +145,21 @@ export class BusinessCapabilitiesService {
       canManageTeam: managerScopeCount > 0,
       canReviewDepartment: departmentScopeCount > 0,
       canViewDepartmentReview: departmentScopeCount > 0 || historicalDepartmentTaskCount > 0,
-      canViewPerformanceCalibration: hrCycleCount > 0 || closedHrCycleCount > 0,
+      canViewPerformanceCalibration: hasHrCapability(user, 'performance_calibration') || hrCycleCount > 0 || closedHrCycleCount > 0,
       canViewPerformanceApproval:
-        canOperatePerformanceApproval || historicalApprovalTaskCount > 0 || user.canViewAll || user.sysRole === SysRole.system_admin,
+        canOperatePerformanceApproval || historicalApprovalTaskCount > 0 || user.canViewAll || hasHrCapability(user, 'performance_lifecycle_view'),
       canOperatePerformanceApproval,
       canHandleHrCycle: hrCycleCount > 0,
-      canHandleInterviews: isSystemManager || user.sysRole === SysRole.hr_user,
+      canHandleInterviews: hasHrCapability(user, 'cycle_plan_edit'),
       canHandleProbationReviews: probationReviewCount > 0,
       canHandleConfirmationApprovals: confirmationApprovalCount > 0,
       canViewReports:
-        isSystemManager
+        hasHrCapability(user, 'performance_lifecycle_view')
         || user.canViewAll
         || managerScopeCount > 0
         || departmentScopeCount > 0
         || approvalScopeCount > 0,
-      canManageObjectives: isSystemManager || managerScopeCount > 0 || departmentScopeCount > 0,
+      canManageObjectives: hasHrCapability(user, 'performance_global_manage') || managerScopeCount > 0 || departmentScopeCount > 0,
       identities,
     };
   }

@@ -4,16 +4,26 @@ import * as ExcelJS from 'exceljs';
 import { createCipheriv, createHash, randomBytes } from 'crypto';
 import * as officeCrypto from 'officecrypto-tool';
 import { RosterSensitiveExportService } from './roster-sensitive-export.service';
+import * as personalPassword from '../auth/personal-password';
 
 describe('sensitive roster export', () => {
-  const viewer = { id: 'fixture-hr', loginMode: 'formal', authVersion: 1, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as any;
+  const viewer = { id: 'fixture-hr', loginMode: 'formal', authVersion: 1, sysRole: 'employee', hrCapabilities: ['employee_archive_export'] } as any;
   const credentials = { accountPassword: 'fixture-account', filePassword: '4567' };
   let service: RosterSensitiveExportService;
   let findUnique: jest.Mock;
   beforeEach(async () => {
-    findUnique = jest.fn().mockResolvedValue({ status: 'active', deletedAt: null, archivedAt: null,
+    findUnique = jest.fn().mockResolvedValue({ sysRole: 'employee', hrCapabilities: ['employee_archive_export'], status: 'active', deletedAt: null, archivedAt: null,
       authVersion: 1, accountAccessState: 'enabled', accountType: 'employee', personalPasswordVerifiedAt: new Date(), mustChangePassword: false, passwordHash: await bcrypt.hash(credentials.accountPassword, 4) });
     service = new RosterSensitiveExportService({ user: { findUnique } } as any, new ConfigService({ EMPLOYEE_ARCHIVE_ENCRYPTION_KEY: 'fictional-secret' }));
+  });
+  it('rejects revocation while waiting for password verification', async () => {
+    const verify = jest.spyOn(personalPassword, 'verifyPersonalPassword').mockImplementationOnce(async () => {
+      findUnique.mockResolvedValue({ status: 'active', sysRole: 'employee', hrCapabilities: [], authVersion: 2,
+        accountType: 'employee', accountAccessState: 'enabled' });
+      return true;
+    });
+    try { await expect(service.authorize(viewer, credentials)).rejects.toThrow(); }
+    finally { verify.mockRestore(); }
   });
   it('denies organization-only access before reading the account', async () => {
     await expect(service.authorize({ ...viewer, hrCapabilities: ['organization_edit'] }, credentials)).rejects.toThrow('权限');

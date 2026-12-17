@@ -150,6 +150,7 @@ describe('ApprovalService', () => {
       makeViewer({ id: 'cycle-owner', sysRole: 'employee' }),
       makeViewer({ id: 'unrelated', sysRole: 'employee' }),
       makeViewer({ id: 'hr-without-global-read', sysRole: 'hr' }),
+      makeViewer({ id: 'admin-without-global-read', sysRole: 'system_admin' }),
     ])('rejects an overview without an existing approval read relation for $id', async (viewer) => {
       prisma.assessmentCycle.findUnique.mockResolvedValue({ ...makeCycle(), hrOwnerId: 'cycle-owner', createdBy: 'cycle-owner' });
       prisma.assessmentTask.findMany.mockResolvedValue([{ ...makeTask('hr_calibration'), gradeResult: { rawGrade: 'A', calibratedGrade: null } }]);
@@ -172,7 +173,7 @@ describe('ApprovalService', () => {
       await expect(service.getOverview('cycle-1', makeViewer())).resolves.toMatchObject({ ownTotal: 1 });
     });
 
-    it.each([makeViewer({ sysRole: 'system_admin' }), makeViewer({ canViewAll: true })])('preserves existing global overview read access for $sysRole / $canViewAll', async (viewer) => {
+    it.each([makeViewer({ sysRole: 'employee', hrCapabilities: ['performance_lifecycle_view'] }), makeViewer({ canViewAll: true })])('preserves explicit global overview read access for $sysRole / $canViewAll', async (viewer) => {
       prisma.assessmentCycle.findUnique.mockResolvedValue(makeCycle());
       prisma.assessmentTask.findMany.mockResolvedValue([{ ...makeTask('approval', { approverId: 'other-approver' }), gradeResult: { rawGrade: 'B', calibratedGrade: null } }]);
       prisma.flowRecord.findMany.mockResolvedValue([]);

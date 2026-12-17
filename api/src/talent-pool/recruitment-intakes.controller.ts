@@ -16,7 +16,7 @@ import {CheckRecruitmentIntakesMergeDto,UndoRecruitmentIntakesMergeDto} from './
 
 @Controller('recruitment-intakes')
 @Roles(SysRole.hr,SysRole.system_admin)
-@HrCapabilities('recruitment_edit','employee_archive_edit')
+@HrCapabilities('recruitment_edit')
 @UseGuards(TalentManagementGuard)
 export class RecruitmentIntakesController {
   constructor(private readonly intakes: RecruitmentIntakesService) {}
@@ -30,7 +30,7 @@ export class RecruitmentIntakesController {
   @Get('mailboxes') @Header('Cache-Control','no-store, private') mailboxes(@CurrentUser() user:AuthUser){return this.intakes.mailboxes(user);}
   @Get('mailbox/status') @Header('Cache-Control','no-store, private') mailboxStatus(@CurrentUser() user:AuthUser,@Query('mailboxId') mailboxId?:string){return this.intakes.mailboxStatus(user,mailboxId);}
   @Post('mailbox/sync') sync(@Body() input:SyncRecruitmentMailboxDto,@CurrentUser() user:AuthUser){return this.intakes.syncMailbox(input,user);}
-  @Post('mailbox/backfill') @Roles(SysRole.system_admin) startBackfill(@Body() input:StartRecruitmentBackfillDto,@CurrentUser() user:AuthUser){return this.intakes.startBackfill(input,user);}
+  @Post('mailbox/backfill') @Roles(SysRole.system_admin) @HrCapabilities() startBackfill(@Body() input:StartRecruitmentBackfillDto,@CurrentUser() user:AuthUser){return this.intakes.startBackfill(input,user);}
   @Get('mail-reviews') @Header('Cache-Control','no-store, private') mailReviews(@Query() query:RecruitmentMailReviewQueryDto,@CurrentUser() user:AuthUser){return this.intakes.mailReviews(query,user);}
   @Post('mail-reviews/:id/classify') classifyMail(@Param('id',new ParseUUIDPipe()) id:string,@Body() input:ClassifyRecruitmentMailDto,@CurrentUser() user:AuthUser){return this.intakes.classifyMail(id,input,user);}
   @Get(':id') @Header('Cache-Control','no-store, private') detail(@Param('id',new ParseUUIDPipe()) id:string,@CurrentUser() user:AuthUser){return this.intakes.detail(id,user);}

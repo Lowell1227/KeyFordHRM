@@ -1,4 +1,5 @@
 import http from './http';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { canViewLifecycleLedger, type LifecycleFilter } from './performance-lifecycle.api';
 import type {
   AssessmentTask,
@@ -46,10 +47,8 @@ export interface GoalPlanDetail extends GoalPlanItem {
 export function canMonitorGoals(user: CurrentUser | null): boolean {
   return !!user && !user.isAssessorOnly && (
     canViewLifecycleLedger(user) ||
-    user?.systemPermission === 'hr_admin' ||
-    (user?.sysRole === 'hr_user' &&
-      !!user.hrCapabilities?.includes('cycle_plan_edit') &&
-      user.hrCapabilities.includes('performance_publish'))
+    hasModuleCapability(user, 'performance_global_manage') ||
+    (hasModuleCapability(user, 'cycle_plan_edit') && hasModuleCapability(user, 'performance_publish'))
   );
 }
 export const GOAL_STEP_LABELS: Record<GoalPlanItem['currentStep'], string> = {

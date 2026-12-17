@@ -2,13 +2,13 @@ import { BadRequestException, ConflictException, ForbiddenException, NotFoundExc
 import { TalentInterviewsService, safeTencentMeetingUrl } from './talent-interviews.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const hr = { id: 'hr', name: 'HR', sysRole: 'hr', deptId: null, isAssessorOnly: false, canViewAll: false } as AuthUser;
-const employee = { ...hr, id: 'participant', sysRole: 'employee' } as AuthUser;
-const reviewer = { ...hr, sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] } as AuthUser;
+const hr = { id: 'hr', name: 'Synthetic recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], deptId: null, isAssessorOnly: false, canViewAll: false, authVersion: 0, loginMode: 'formal' } as AuthUser;
+const employee = { ...hr, id: 'participant', sysRole: 'employee', hrCapabilities: [] } as AuthUser;
+const reviewer = { ...hr, hrCapabilities: ['recruitment_view'] } as AuthUser;
 const draft = { candidateId: 'candidate', applicationId: 'application', startsAt: '2026-12-01T02:00:00Z', endsAt: '2026-12-01T03:00:00Z', participantIds: ['participant'], invitationText: '<b>plain invitation</b>', meetingUrl: 'https://meeting.tencent.com/dm/demo', note: 'private' };
 
 function setup(overrides = {}) {
-  const actor = { ...hr, status: 'active', archivedAt: null, deletedAt: null };
+  const actor = { ...hr, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null };
   const row = { id: 'invite', candidateId: 'candidate', applicationId: 'application', candidateNameSnapshot: 'Synthetic Candidate', startsAt: new Date(draft.startsAt), endsAt: new Date(draft.endsAt), invitationText: draft.invitationText, meetingUrl: draft.meetingUrl, note: draft.note, status: 'scheduled', version: 1, syncStatus: 'unconfigured', calendarSyncedVersion: 0, participants: [{ userId: 'participant', userNameSnapshot: 'Synthetic Participant' }], candidate: { deletedAt: null }, ...overrides };
   const prisma = {
     talentCandidate: { findUnique: jest.fn().mockResolvedValue({ id: 'candidate', name: row.candidateNameSnapshot, deletedAt: null }) },
@@ -138,7 +138,7 @@ describe('talent interview safety and access', () => {
   });
   it('accepts a current probation HR editor without broadening participant rules or silently rewriting snapshots', async () => {
     const { sut, prisma, actor } = setup();
-    Object.assign(actor, { sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'], status: 'probation' });
+    Object.assign(actor, { sysRole: 'employee', hrCapabilities: ['recruitment_edit'], status: 'probation' });
     prisma.user.findMany.mockResolvedValue([{ id: 'participant', name: 'Current name' }]);
     const result = await sut.update('invite', { version: 1, note: 'Synthetic edit' }, hr);
     expect(result).toMatchObject({ version: 2, participantNames: ['Synthetic Participant'] });
@@ -176,7 +176,7 @@ describe('talent interview safety and access', () => {
     await sut.create({ ...draft, applicationId: 'application' }, hr);
     expect(prisma.talentInterview.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ applicationId: 'application' }) }));
     expect(prisma.$queryRaw.mock.calls.map(([sql]) => sql.join('?'))).toEqual([
-      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'),
+      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'), expect.stringMatching(/FROM users.*FOR SHARE/),
     ]);
     await expect(sut.detail('invite', hr)).resolves.toMatchObject({ applicationId: 'application' });
     expect(await sut.detail('invite', employee)).not.toHaveProperty('applicationId');
@@ -200,7 +200,7 @@ describe('talent interview safety and access', () => {
     const { sut, prisma } = setup({ applicationId: 'application' });
     await sut.complete('invite', { version: 1 }, hr);
     expect(prisma.$queryRaw.mock.calls.map(([sql]) => sql.join('?'))).toEqual([
-      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'), expect.stringContaining('talent_interviews'),
+      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'), expect.stringContaining('talent_interviews'), expect.stringMatching(/FROM users.*FOR SHARE/),
     ]);
   });
   it('ordinary mine list filters by participation and cannot filter candidate library', async () => {
@@ -491,8 +491,8 @@ describe('talent interview safety and access', () => {
     prisma.user.findMany.mockResolvedValue([{ id: 'participant', name: 'First' }]);
     const updated = await sut.update('invite', { version: 1, participantIds: ['participant'] }, hr);
     expect(commits).toBe(2);
-    expect(prisma.$queryRaw.mock.calls.slice(-3).map(([sql]) => sql.join('?'))).toEqual([
-      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'), expect.stringContaining('talent_interviews'),
+    expect(prisma.$queryRaw.mock.calls.slice(-4).map(([sql]) => sql.join('?'))).toEqual([
+      expect.stringContaining('talent_candidates'), expect.stringContaining('talent_applications'), expect.stringContaining('talent_interviews'), expect.stringMatching(/FROM users.*FOR SHARE/),
     ]);
     expect(tx.notificationLog.createMany).toHaveBeenCalledTimes(2);
     expect(tx.notificationLog.createMany.mock.calls[1][0].data.map((log) => [log.userId, log.extraData.version])).toEqual([['participant', 2], ['removed', 2]]);

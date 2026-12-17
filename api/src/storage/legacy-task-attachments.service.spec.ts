@@ -34,9 +34,13 @@ describe('legacy performance attachment authorization', () => {
       where: { OR: expect.arrayContaining([{ attachments: { array_contains: [{ url }] } }]) },
     }));
   });
-  it.each(['hr', 'system_admin'])('preserves existing global role %s', async (sysRole) => {
+  it.each(['employee', 'hr', 'system_admin'])('allows explicit global performance capability on %s', async (sysRole) => {
     db.selfEvalSummary.findMany.mockResolvedValue([{ task: task() }]);
-    await expect(service.assertDownload(key, viewer('global', { sysRole }))).resolves.toBeUndefined();
+    await expect(service.assertDownload(key, viewer('global', { sysRole, hrCapabilities: ['performance_global_manage'] }))).resolves.toBeUndefined();
+  });
+  it.each(['hr', 'system_admin'])('does not infer global attachment access from %s', async sysRole => {
+    db.selfEvalSummary.findMany.mockResolvedValue([{ task: task() }]);
+    await expect(service.assertDownload(key, viewer('global', { sysRole }))).rejects.toBeInstanceOf(ForbiddenException);
   });
   it('a removed manager cannot fall back to historical uploader ownership', async () => {
     storage.statObject.mockResolvedValue({ metaData: { 'hrm-uploader': 'former-manager' } });

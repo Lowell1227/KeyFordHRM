@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { validatePersonnelReferences } from '@/personnel-reference-data/personnel-reference-validation';
 import {
   BadRequestException,
@@ -65,6 +67,7 @@ export class PositionsService {
   async create(dto: CreatePositionDto, operator: AuthUser) {
     const proposedValue = { ...this.normalized({ ...dto, code: dto.code || `POS-${randomUUID()}` }), referenceSnapshotVersion: 1 };
     const request = await this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_edit');
       await validatePersonnelReferences(tx, { employee: proposedValue });
       const duplicates = await tx.position.findFirst({
         where: {
@@ -194,6 +197,7 @@ export class PositionsService {
   async approve(requestId: string, operator: AuthUser) {
     this.assertReviewer(operator);
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_review');
       const request = await tx.positionChangeRequest.findUnique({ where: { id: requestId } });
       if (!request) throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '岗位变更不存在' });
       if (request.status !== 'pending') {
@@ -293,6 +297,7 @@ export class PositionsService {
   async reject(requestId: string, reason: string, operator: AuthUser) {
     this.assertReviewer(operator);
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_review');
       const request = await tx.positionChangeRequest.findUnique({ where: { id: requestId } });
       if (!request) throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '岗位变更不存在' });
       const updated = await tx.positionChangeRequest.updateMany({
@@ -330,6 +335,7 @@ export class PositionsService {
     operator: AuthUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_edit');
       const pending = await tx.positionChangeRequest.findFirst({
         where: {
           positionId,
@@ -391,8 +397,8 @@ export class PositionsService {
   }
 
   private assertReviewer(operator: AuthUser): void {
-    if (operator.sysRole !== SysRole.hr && operator.sysRole !== SysRole.system_admin) {
-      throw new BadRequestException({ code: ERROR_CODE.FORBIDDEN, message: '仅 HR 管理员可审核岗位变更' });
+    if (!hasHrCapability(operator, 'organization_review')) {
+      throw new BadRequestException({ code: ERROR_CODE.FORBIDDEN, message: '需要组织历史申请审核权限' });
     }
   }
 

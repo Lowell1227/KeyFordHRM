@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { PrismaService } from '@/prisma/prisma.service';
 import { ERROR_CODE } from '@/common/constants/error-codes';
@@ -83,7 +84,9 @@ export class TemplatesService {
     this.assertApplicableNotEmpty(dto);
     assertTemplateWeights(dto.dimensions);
 
-    const template = await this.prisma.assessmentTemplate.create({
+    const template = await this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      return tx.assessmentTemplate.create({
       data: {
         name: dto.name,
         description: dto.description ?? null,
@@ -107,6 +110,7 @@ export class TemplatesService {
       },
     });
 
+    });
     return template;
   }
 
@@ -189,7 +193,7 @@ export class TemplatesService {
     return this.findTemplateOrThrow(id);
   }
 
-  async update(id: string, dto: UpdateTemplateDto) {
+  async update(id: string, dto: UpdateTemplateDto, user: AuthUser) {
     await this.assertNotLocked(id);
     const existing = await this.findTemplateOrThrow(id);
 
@@ -219,6 +223,7 @@ export class TemplatesService {
     assertTemplateWeights(dimensions);
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
       // 删除旧 dimensions（级联删除 indicators）
       await tx.templateDimension.deleteMany({
         where: { templateId: id },
@@ -256,6 +261,7 @@ export class TemplatesService {
     const existing = await this.findTemplateOrThrow(id);
 
     const newTemplate = await this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
       return tx.assessmentTemplate.create({
         data: {
           name: `${existing.name}-副本`,
@@ -304,9 +310,11 @@ export class TemplatesService {
     return newTemplate;
   }
 
-  async removeMany(ids: string[]) {
+  async removeMany(ids: string[], user: AuthUser) {
     const uniqueIds = Array.from(new Set(ids));
-    const result = await this.prisma.assessmentTemplate.updateMany({
+    const result = await this.prisma.$transaction(async tx => {
+      await assertCurrentModuleCapability(tx, user, 'cycle_plan_edit');
+      return tx.assessmentTemplate.updateMany({
       where: {
         id: { in: uniqueIds },
         deletedAt: null,
@@ -317,6 +325,7 @@ export class TemplatesService {
       },
     });
 
+    });
     return {
       deletedCount: result.count,
     };

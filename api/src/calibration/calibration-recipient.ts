@@ -11,10 +11,7 @@ export async function resolveCalibrationRecipient(
 
   const eligible: Prisma.UserWhereInput = {
     status: 'active', deletedAt: null,
-    OR: [
-      { sysRole: { in: ['hr', 'system_admin'] } },
-      { sysRole: 'hr_user', hrCapabilities: { has: 'performance_calibration' } },
-    ],
+    archivedAt: null, isAssessorOnly: false, hrCapabilities: { has: 'performance_calibration' },
   };
   const frozenReviewers = [...new Set([task.deptHeadId, task.managerId])]
     .filter((id): id is string => Boolean(id) && id !== task.employeeId);

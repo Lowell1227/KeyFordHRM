@@ -2,7 +2,7 @@ import { ConflictException } from '@nestjs/common';
 import { TalentsService } from './talents.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const hr = { id: 'synthetic-hr', sysRole: 'hr' } as AuthUser;
+const hr = { id: 'synthetic-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 
 function fixture() {
   const row: any = { id: 'synthetic-talent', name: 'Synthetic', phone: '10000000000',
@@ -18,7 +18,7 @@ function fixture() {
       update: jest.fn(async ({ data }) => { Object.assign(row, data); return { ...row }; }),
     },
     user: { findMany: jest.fn().mockResolvedValue([]),
-      findUnique: jest.fn().mockResolvedValue({ ...hr, status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false }) }, auditLog,
+      findUnique: jest.fn().mockResolvedValue({ ...hr, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null, isAssessorOnly: false }) }, auditLog,
     $transaction: jest.fn(async callback => callback(prisma)),
   };
   return { row, prisma, sut: new TalentsService(prisma) };
@@ -27,7 +27,7 @@ function fixture() {
 describe('talent edit baseline', () => {
   it('rejects a stale full form and preserves the first HR edit', async () => {
     const { row, prisma, sut } = fixture();
-    const original: any = await sut.detail(row.id);
+    const original: any = await sut.detail(row.id, hr);
     await sut.update(row.id, { note: 'First HR edit', editVersion: original.editVersion } as never, hr);
     await expect(sut.update(row.id, { note: 'Original', appliedPosition: 'Second HR edit',
       editVersion: original.editVersion } as never, hr)).rejects.toBeInstanceOf(ConflictException);
@@ -45,7 +45,7 @@ describe('talent edit baseline', () => {
 
   it('refresh returns a new baseline and legitimate edits advance update time without exposing audit values', async () => {
     const { row, prisma, sut } = fixture();
-    const before: any = await sut.detail(row.id);
+    const before: any = await sut.detail(row.id, hr);
     expect(before.editVersion).toMatch(/^[a-f0-9]{64}$/);
     const oldDate = row.updatedAt.getTime();
     const saved: any = await sut.update(row.id, { note: 'Sensitive synthetic note',
@@ -64,7 +64,7 @@ describe('talent edit baseline', () => {
 
   it('a same-value submission does not change the timestamp or create audit noise', async () => {
     const { row, prisma, sut } = fixture();
-    const before: any = await sut.detail(row.id);
+    const before: any = await sut.detail(row.id, hr);
     const saved: any = await sut.update(row.id, { note: row.note, editVersion: before.editVersion } as never, hr);
     expect(saved.editVersion).toBe(before.editVersion);
     expect(prisma.talentCandidate.update).not.toHaveBeenCalled();
@@ -73,7 +73,7 @@ describe('talent edit baseline', () => {
 
   it('arrival changes invalidate the old form even when its timestamp was not advanced', async () => {
     const { row, prisma, sut } = fixture();
-    const before: any = await sut.detail(row.id);
+    const before: any = await sut.detail(row.id, hr);
     Object.assign(row, { status: 'hired', convertedUserId: 'synthetic-employee', convertedAt: new Date() });
     await expect(sut.update(row.id, { note: 'Stale ordinary field', editVersion: before.editVersion } as never, hr))
       .rejects.toBeInstanceOf(ConflictException);
@@ -83,11 +83,11 @@ describe('talent edit baseline', () => {
 
   it('a stale status after arrival returns the reloadable edit conflict before terminal validation', async () => {
     const { row, sut } = fixture();
-    const before = await sut.detail(row.id);
+    const before = await sut.detail(row.id, hr);
     Object.assign(row, { status: 'hired', convertedUserId: 'synthetic-employee', convertedAt: new Date() });
     await expect(sut.update(row.id, { status: 'new', note: 'Retained input', editVersion: before.editVersion }, hr))
       .rejects.toMatchObject({ response: expect.objectContaining({ data: { reason: 'TALENT_EDIT_CONFLICT' } }) });
-    const current = await sut.detail(row.id);
+    const current = await sut.detail(row.id, hr);
     await expect(sut.update(row.id, { status: 'new', editVersion: current.editVersion }, hr))
       .rejects.toThrow('已入职为终态');
   });

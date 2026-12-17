@@ -1,3 +1,4 @@
+import { moduleActorFixture } from '../../test/helpers/module-actors';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { plainToInstance } from 'class-transformer';
@@ -6,7 +7,7 @@ import { InterviewsService } from './interviews.service';
 import { CreateInterviewDto } from './dto/create-interview.dto';
 import { InterviewQueryDto } from './dto/interview-query.dto';
 
-const viewer = (sysRole: SysRole = SysRole.hr_user) => ({ id: 'hr-1', name: 'HR', sysRole, deptId: null, isAssessorOnly: false, canViewAll: false });
+const viewer = (sysRole: SysRole = SysRole.employee, hrCapabilities: string[] = ['cycle_plan_edit']) => ({ id: 'hr-1', name: 'Synthetic interview handler', sysRole, hrCapabilities, authVersion: 0, loginMode: 'formal' as const, deptId: null, isAssessorOnly: false, canViewAll: false });
 const item = {
   id: 'interview-1', employeeId: 'emp-1', interviewerId: 'mgr-1', cycleId: null, taskId: null,
   status: 'closed', employeeSignedAt: new Date(), managerSignedAt: new Date(), deadline: new Date(),
@@ -17,16 +18,16 @@ function setup() {
   const prisma = {
     performanceInterview: { findUnique: jest.fn().mockResolvedValue(item), findMany: jest.fn().mockResolvedValue([item]),
       count: jest.fn().mockResolvedValue(1), create: jest.fn().mockResolvedValue(item), update: jest.fn().mockResolvedValue(item) },
-    user: { count: jest.fn().mockResolvedValue(2), findMany: jest.fn().mockResolvedValue([]) },
+    user: { findUnique: jest.fn(async () => moduleActorFixture(viewer())), count: jest.fn().mockResolvedValue(2), findMany: jest.fn().mockResolvedValue([]) },
     assessmentCycle: { findUnique: jest.fn().mockResolvedValue({ id: 'cycle-1' }), findMany: jest.fn().mockResolvedValue([]) },
     auditLog: { create: jest.fn() }, signature: { create: jest.fn() }, assessmentTask: { update: jest.fn() },
-    flowRecord: { create: jest.fn() }, notification: { create: jest.fn() }, $transaction: jest.fn(),
+    flowRecord: { create: jest.fn() }, notification: { create: jest.fn() }, $queryRaw: jest.fn().mockResolvedValue([{ id: item.id }]), $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation(callback => callback(prisma));
   return { prisma, service: new InterviewsService(prisma as any) };
 }
 describe('HR interview ledger', () => {
-  it.each([SysRole.hr_user, SysRole.hr, SysRole.system_admin])('lets %s edit legacy signed records without workflow writes', async role => {
+  it.each([SysRole.employee, SysRole.hr_user, SysRole.hr, SysRole.system_admin])('lets explicitly authorized %s edit legacy signed records without workflow writes', async role => {
     const { prisma, service } = setup();
     await service.update(item.id, { achievements: '补充记录' }, viewer(role));
     expect(prisma.performanceInterview.update).toHaveBeenCalledWith(expect.objectContaining({
@@ -39,9 +40,9 @@ describe('HR interview ledger', () => {
     expect(prisma.flowRecord.create).not.toHaveBeenCalled();
     expect(prisma.notification.create).not.toHaveBeenCalled();
   });
-  it.each([SysRole.employee, SysRole.chairman])('denies %s including a named interviewer or canViewAll account', async role => {
+  it.each([SysRole.employee, SysRole.chairman, SysRole.hr, SysRole.system_admin])('denies role-only %s including a named interviewer or canViewAll account', async role => {
     const { prisma, service } = setup();
-    const user = { ...viewer(role), id: 'mgr-1', canViewAll: true };
+    const user = { ...viewer(role, []), id: 'mgr-1', canViewAll: true };
     await expect(service.findAll(new InterviewQueryDto(), user)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.findOne(item.id, user)).rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.update(item.id, {}, user)).rejects.toBeInstanceOf(ForbiddenException);
@@ -95,4 +96,30 @@ describe('HR interview ledger', () => {
       employeeId: '11111111-1111-4111-8111-111111111111', interviewTime: '2026-09-10T10:00:00+08:00',
     }))).toEqual([]);
   });
+  it.each(['create', 'update'] as const)('%s rechecks the persisted grant and session after entering the transaction', async operation => {
+    for (const change of [{ hrCapabilities: [] }, { authVersion: 1 }]) {
+      const { prisma, service } = setup();
+      prisma.$transaction.mockImplementation(async callback => {
+        prisma.user.findUnique.mockResolvedValue(moduleActorFixture({ ...viewer(), ...change }));
+        return callback(prisma);
+      });
+      const dto = { employeeId: 'emp-1', interviewTime: new Date(), achievements: 'Synthetic amendment' };
+      await expect(operation === 'create' ? service.create(dto, viewer()) : service.update(item.id, dto, viewer()))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(prisma.performanceInterview.create).not.toHaveBeenCalled();
+      expect(prisma.performanceInterview.update).not.toHaveBeenCalled();
+      expect(prisma.auditLog.create).not.toHaveBeenCalled();
+      expect(prisma.assessmentTask.update).not.toHaveBeenCalled();
+      expect(prisma.signature.create).not.toHaveBeenCalled();
+      expect(prisma.flowRecord.create).not.toHaveBeenCalled();
+      expect(prisma.notification.create).not.toHaveBeenCalled();
+      if (operation === 'update') {
+        const sql = prisma.$queryRaw.mock.calls.map(([parts]) => Array.from(parts).join(' '));
+        expect(sql[0]).toContain('performance_interviews');
+        expect(sql[0]).toContain('FOR UPDATE');
+        expect(prisma.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(prisma.user.findUnique.mock.invocationCallOrder[0]);
+      }
+    }
+  });
+
 });

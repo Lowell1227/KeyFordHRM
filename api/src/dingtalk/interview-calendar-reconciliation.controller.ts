@@ -20,7 +20,7 @@ export class InterviewCalendarReconciliationController {
   @Post(':id/reconcile-calendar')
   @HttpCode(200)
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   reconcile(@Param('id', new ParseUUIDPipe()) id: string, @Body() input: ReconcileInterviewCalendarDto,
     @CurrentUser() user: AuthUser) {
     return this.reconciliation.reconcile(id, input.version, user);

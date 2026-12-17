@@ -13,10 +13,9 @@ export function accountLoginMode(user: { accountType: string; accountAccessState
   throw new UnauthorizedException('工号或密码错误');
 }
 
-export function canManageEmployeeAccounts(subject: { sysRole: string; hrCapabilities?: readonly string[]; loginMode?: string }): boolean {
-  if (subject.loginMode !== 'formal') return false;
-  return subject.sysRole === 'system_admin' || (['hr', 'hr_user'].includes(subject.sysRole)
-    && Boolean(subject.hrCapabilities?.includes('employee_account_manage')));
+export function canManageEmployeeAccounts(subject: { sysRole: string; hrCapabilities?: readonly string[]; loginMode?: string; isAssessorOnly?: boolean }): boolean {
+  if (subject.loginMode !== 'formal' || subject.isAssessorOnly) return false;
+  return subject.sysRole === 'system_admin' || Boolean(subject.hrCapabilities?.includes('employee_account_manage'));
 }
 
 export function canUseCredentialProof(proof: CredentialProof, now = Date.now()): boolean {

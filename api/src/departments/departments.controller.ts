@@ -29,12 +29,14 @@ export class DepartmentsController {
 
   @Get('change-requests')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('organization_edit', 'organization_review')
   async findChangeRequests(@Query() query: DepartmentChangeReviewQueryDto) {
     return this.departmentsService.findChangeRequests(query);
   }
 
   @Post('change-requests/:requestId/approve')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('organization_review')
   async approveChange(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @CurrentUser() operator: AuthUser,
@@ -44,6 +46,7 @@ export class DepartmentsController {
 
   @Post('change-requests/:requestId/reject')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('organization_review')
   async rejectChange(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @Body() dto: RejectDepartmentChangeDto,

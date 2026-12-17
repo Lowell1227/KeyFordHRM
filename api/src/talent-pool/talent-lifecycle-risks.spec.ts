@@ -5,7 +5,7 @@ import { TalentFollowUpsService } from './talent-follow-ups.service';
 import { TalentSharesService } from './talent-shares.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
-const hr = { id: 'hr', name: 'HR', sysRole: 'hr', deptId: null, isAssessorOnly: false, canViewAll: false } as AuthUser;
+const hr = { id: 'recruitment-manager', name: 'Synthetic manager', sysRole: 'employee', hrCapabilities: ['recruitment_manage'], loginMode: 'formal', authVersion: 0, deptId: null, isAssessorOnly: false, canViewAll: false } as AuthUser;
 function setup() {
   const candidate = { id: 'candidate', name: 'Synthetic', phone: '17000000000', status: 'new', deletedAt: null, updatedAt: new Date('2026-11-12T00:00:00Z') };
   const prisma = {
@@ -14,7 +14,7 @@ function setup() {
     employeeDataChangeRequest: { findMany: jest.fn().mockResolvedValue([]) },
     talentFollowUp: { findFirst: jest.fn(), create: jest.fn().mockResolvedValue({ id: 'followup' }) },
     talentShare: { findUnique: jest.fn().mockResolvedValue({ id: 'share', token: 'secret-share-token', candidateId: candidate.id, revokedAt: null }), update: jest.fn() },
-    auditLog: { create: jest.fn() }, user: { findUnique: jest.fn().mockResolvedValue({ ...hr, status: 'active', archivedAt: null, deletedAt: null }) },
+    auditLog: { create: jest.fn() }, user: { findUnique: jest.fn().mockResolvedValue({ ...hr, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null }) },
     $queryRaw: jest.fn().mockResolvedValue([candidate]), $transaction: jest.fn(),
   };
   prisma.$transaction.mockImplementation((fn) => typeof fn === 'function' ? fn(prisma) : Promise.all(fn));

@@ -1,5 +1,5 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { PerfGrade, Prisma, TaskStatus } from '@prisma/client';
 import { CalibrationService, buildGradeDistribution, buildProgress } from './calibration.service';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -95,7 +95,7 @@ describe('CalibrationService（确认/驳回）', () => {
   let transactionClient: any;
   let flowService: { transitionTx: jest.Mock };
 
-  const hrViewer = { id: 'hr-1', sysRole: 'hr' } as any;
+  const hrViewer = { id: 'hr-1', sysRole: 'employee', hrCapabilities: ['performance_calibration'], authVersion: 0, loginMode: 'formal' } as any;
 
   function makeTask(overrides?: Record<string, unknown>) {
     const updatedAt = new Date('2026-08-08T08:00:00.000Z');
@@ -119,6 +119,7 @@ describe('CalibrationService（确认/驳回）', () => {
   beforeEach(async () => {
     transactionClient = {
       $queryRaw: jest.fn().mockResolvedValue([]),
+      user: { findUnique: jest.fn(async () => ({ ...hrViewer, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null, isAssessorOnly: false })) },
       assessmentTask: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       gradeResult: { updateMany: jest.fn() },
     };
@@ -198,6 +199,17 @@ describe('CalibrationService（确认/驳回）', () => {
       calibratedGrade: 'A',
       approvedAt: new Date('2026-09-09T03:00:00.000Z'),
     });
+  });
+
+  it.each(['confirm', 'reject'] as const)('refuses a rotated session at the locked %s write', async method => {
+    const task = makeTask();
+    prisma.assessmentCycle.findUnique.mockResolvedValue({ id: 'cycle-1', name: 'Cycle', ...makeCycle() });
+    prisma.assessmentTask.findMany.mockResolvedValue([task]);
+    transactionClient.user.findUnique.mockResolvedValue({ ...hrViewer, authVersion: 1, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null, isAssessorOnly: false });
+    await expect(service[method]('cycle-1', { taskIds: [task.id], reason: 'Synthetic correction' }, hrViewer)).rejects.toThrow(ForbiddenException);
+    expect(transactionClient.assessmentTask.updateMany).not.toHaveBeenCalled();
+    expect(transactionClient.gradeResult.updateMany).not.toHaveBeenCalled();
+    expect(flowService.transitionTx).not.toHaveBeenCalled();
   });
 
   it('确认：认领版本后流转到审批并通知审批人', async () => {

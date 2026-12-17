@@ -16,7 +16,7 @@ import { EmployeeIdentityMatchService } from './employee-identity-match.service'
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 
 const editor = { id: 'synthetic-editor', name: 'Synthetic HR', sysRole: SysRole.hr_user,
-  hrCapabilities: ['employee_archive_edit'], deptId: null, canViewAll: false, isAssessorOnly: false };
+  hrCapabilities: ['employee_archive_edit', 'employee_contract_manage'], deptId: null, canViewAll: false, isAssessorOnly: false, authVersion: 0, loginMode: 'formal' as const };
 
 function setup(config?: any) {
   const employment: any = { id: 'employment', company: CompanyCode.fuede, companyText: null, contractSubjectId: null,
@@ -41,7 +41,9 @@ function setup(config?: any) {
       where.id.in.includes(option.id))) },
     position: { findUnique: jest.fn(async () => ({ id: '00000000-0000-4000-8000-000000000099', name: 'Revised position', jobFamily: null, isActive: true })) },
     user: {
-      findUnique: jest.fn(async ({ where }) => where.id === user.id ? user
+      findUnique: jest.fn(async ({ where }) => where.id === editor.id || where.id === 'reviewer'
+        ? { ...editor, id: where.id, hrCapabilities: where.id === 'reviewer' ? ['employee_archive_review'] : editor.hrCapabilities, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null }
+        : where.id === user.id ? user
         : { id: where.id, status: 'active', accountType: 'employee', directManagerId: null, deletedAt: null }),
       update: jest.fn(async ({ where, data }) => { if (where.id === user.id) Object.assign(user, data); return user; }),
       findMany: jest.fn(async () => []),

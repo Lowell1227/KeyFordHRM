@@ -39,7 +39,7 @@ export class StorageController {
     if (!['general', 'employee-contract-image', 'employee-contract-attachment', 'talent-resume'].includes(purpose)) {
       throw new BadRequestException({ code: 'PARAM_INVALID', message: '上传用途不正确' });
     }
-    if (purpose.startsWith('employee-contract-') && !this.canAccessContractMaterials(operator)) {
+    if (purpose.startsWith('employee-contract-') && !hasHrCapability(operator, 'employee_contract_manage')) {
       throw new ForbiddenException({ code: 'FORBIDDEN', message: '无权限管理合同材料' });
     }
     if (purpose === 'talent-resume') await assertRecruitmentEditor(this.prisma, operator);
@@ -88,8 +88,8 @@ export class StorageController {
   }
 
   private canAccessContractMaterials(operator: AuthUser): boolean {
-    return operator.sysRole === SysRole.hr
-      || operator.sysRole === SysRole.system_admin
+    return hasHrCapability(operator, 'employee_contract_manage')
+      || hasHrCapability(operator, 'employee_archive_view')
       || hasHrCapability(operator, 'employee_archive_edit')
       || hasHrCapability(operator, 'employee_archive_review');
   }

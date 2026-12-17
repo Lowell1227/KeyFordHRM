@@ -65,7 +65,7 @@ export const routes: RouteRecordRaw[] = [
     name: 'Indicators',
     component: () => import('@/views/admin/IndicatorLibraryView.vue'),
     meta: {
-      requiresAuth: true, title: '指标库', roles: ['hr', 'system_admin'],
+      requiresAuth: true, title: '指标库', hrCapabilities: ['cycle_plan_edit'],
       navigation: { module: 'performance', label: '指标库', order: 110, group: 'performance-settings', groupLabel: '绩效设置' },
     },
   },
@@ -76,7 +76,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       title: '考核模板',
-      roles: ['hr', 'system_admin'],
+      hrCapabilities: ['cycle_plan_edit'],
       navigation: { module: 'performance', label: '考核模板', order: 120, group: 'performance-settings', groupLabel: '绩效设置' },
     },
   },
@@ -168,7 +168,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       title: '员工档案',
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'organization_edit'],
+      hrCapabilities: ['employee_archive_view', 'employee_directory_export', 'employee_account_manage'],
       navigation: { module: 'people', label: '员工档案', order: 10, group: 'people-archive', groupLabel: '人员档案' },
     },
   },
@@ -181,7 +181,7 @@ export const routes: RouteRecordRaw[] = [
       title: '人才库',
       talentPoolOnly: true,
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['recruitment_view', 'recruitment_edit', 'employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['recruitment_view', 'recruitment_edit', 'recruitment_export'],
       navigation: { module: 'recruitment', label: '人才库', order: 20, group: 'recruitment-candidates', groupLabel: '人才与应聘' },
     },
   },
@@ -199,7 +199,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true, title: '招聘需求', recruitmentDemandOnly: true,
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['recruitment_view', 'recruitment_edit', 'employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['recruitment_view', 'recruitment_edit', 'recruitment_demand_review'],
       navigation: { module: 'recruitment', label: '招聘需求', order: 5, group: 'recruitment-demand', groupLabel: '招聘需求' },
     },
   },
@@ -230,7 +230,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       title: '组织架构', roles: ['hr', 'system_admin'],
-      hrCapabilities: ['organization_edit', 'employee_archive_review'],
+      hrCapabilities: ['organization_edit', 'organization_review'],
       navigation: { module: 'people', label: '组织架构', order: 20, group: 'people-archive', groupLabel: '人员档案' },
     },
   },
@@ -238,13 +238,13 @@ export const routes: RouteRecordRaw[] = [
     path: '/basic-data',
     name: 'BasicData',
     component: () => import('@/views/admin/BasicDataView.vue'),
-    meta: { requiresAuth: true, title: '人事基础资料', roles: ['hr', 'system_admin'], hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'organization_edit'], navigation: { module: 'people', label: '人事基础资料', order: 30, group: 'people-archive', groupLabel: '人员档案' } },
+    meta: { requiresAuth: true, title: '人事基础资料', hrCapabilities: ['personnel_reference_edit', 'organization_edit'], navigation: { module: 'people', label: '人事基础资料', order: 30, group: 'people-archive', groupLabel: '人员档案' } },
   },
   {
     path: '/contract-subjects',
     name: 'ContractSubjects',
     redirect: to => ({ path: '/basic-data', query: { ...to.query, tab: 'contract-subjects' } }),
-    meta: { requiresAuth: true, title: '合同主体', roles: ['hr', 'system_admin'], hrCapabilities: ['employee_archive_edit', 'employee_archive_review'] },
+    meta: { requiresAuth: true, title: '合同主体', hrCapabilities: ['personnel_reference_edit'] },
   },
   {
     path: '/positions',
@@ -253,7 +253,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       title: '岗位目录', roles: ['hr', 'system_admin'],
-      hrCapabilities: ['organization_edit', 'employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['organization_edit'],
     },
   },
   {
@@ -265,7 +265,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       title: '入离职',
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['employee_lifecycle_manage', 'employee_archive_review', 'organization_review'],
       navigation: { module: 'people', label: '入离职', order: 40, group: 'people-archive', groupLabel: '人员档案' },
     },
   },
@@ -292,7 +292,7 @@ export const routes: RouteRecordRaw[] = [
       requiresAuth: true,
       title: '人事待办',
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['employee_lifecycle_manage', 'employee_archive_review'],
       activeNavigationPath: '/entry-exit',
     },
   },
@@ -307,7 +307,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       roles: ['hr', 'system_admin'],
-      hrCapabilities: ['employee_archive_edit', 'employee_archive_review'],
+      hrCapabilities: ['employee_archive_review'],
     },
   },
   {
@@ -556,7 +556,7 @@ export const routes: RouteRecordRaw[] = [
     meta: {
       requiresAuth: true,
       title: '试用期考核历史',
-      roles: ['hr', 'system_admin'],
+      hrCapabilities: ['confirmation_manage'],
     },
   },
   {

@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ConflictException } from '@nestjs/common';
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
@@ -5,7 +6,7 @@ import { EmployeeEffectiveDateService } from './employee-effective-date.service'
 import { EmployeeNumberService } from './employee-number.service';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 
-const editor = { id: 'editor', name: 'Editor', sysRole: SysRole.hr, deptId: null, canViewAll: true, isAssessorOnly: false };
+const editor = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'editor', name: 'Editor', sysRole: SysRole.hr, deptId: null, canViewAll: true, isAssessorOnly: false };
 const reviewer = { ...editor, id: 'reviewer' };
 const subjectId = '11111111-1111-4111-8111-111111111111';
 
@@ -116,14 +117,14 @@ function setup(intakeType: 'new_hire' | 'reentry' = 'new_hire') {
     externalIdentityBinding: { findMany: jest.fn(async () => []) },
     auditLog: { create: jest.fn(async ({ data }) => { audit.push(data); return data; }) },
   };
-  const db: any = { ...tx, $transaction: jest.fn(async run => run(tx)) };
+  const db: any = { ...tx, $transaction: jest.fn(async run => run(withModuleActors(tx, [editor, reviewer]))) };
   const effective = new EmployeeEffectiveDateService(db);
   const onboarding = new EmployeeOnboardingService(db, new EmployeeNumberService(), {} as any, effective);
   const reviews = new EmployeeDataReviewsService(db, onboarding);
   const approve = () => reviews.approveBatch({ requestIds: [request.id], requestVersions: { [request.id]: request.requestVersion }, scopes: ['profile'] }, reviewer);
   const reopen = (version = request.requestVersion) => onboarding.reviseArrivalDate(request.id,
     { arrivalDate: '2026-11-11', requestVersion: version }, editor);
-  const cancel = () => onboarding.cancelReentry(request.id, { reason: 'Synthetic no-show' }, editor.id);
+  const cancel = () => onboarding.cancelReentry(request.id, { reason: 'Synthetic no-show' }, editor);
   return { onboarding, reviews, request, user, candidate, records, assignments, otherRequests, audit, tx, db, approve, reopen, cancel };
 }
 
@@ -139,10 +140,10 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     const firstVersion = f.request.requestVersion;
     const firstBase = structuredClone(f.request.baseValue);
     await f.reviews.rejectBatch(['r1'], 'First correction', reviewer, { r1: firstVersion });
-    await f.onboarding.reviseReentry('r1', input, editor.id);
+    await f.onboarding.reviseReentry('r1', input, editor);
     const secondVersion = f.request.requestVersion;
     await f.reviews.rejectBatch(['r1'], 'Second correction', reviewer, { r1: secondVersion });
-    await f.onboarding.reviseReentry('r1', { ...input, positionId: 'p2', position: 'New position' }, editor.id);
+    await f.onboarding.reviseReentry('r1', { ...input, positionId: 'p2', position: 'New position' }, editor);
     expect(f.request.revisionHistory.find((item: any) => item.version === firstVersion)).toMatchObject({
       rejectedReason: 'First correction', baseValue: firstBase,
     });
@@ -165,10 +166,10 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     const input = { contractSubjectId: subjectId, company: CompanyCode.fansibao,
       deptId: 'd1', positionId: 'p1', position: 'Original position', effectiveDate: new Date('2026-11-11'),
       employeeStatus: UserStatus.probation, employmentType: EmploymentType.full_time };
-    expect((await f.onboarding.reviseReentry('r1', input, editor.id)).proposedValue.employee).toMatchObject(frozen);
+    expect((await f.onboarding.reviseReentry('r1', input, editor)).proposedValue.employee).toMatchObject(frozen);
     expect(f.records).toEqual([]);
     await f.reviews.rejectBatch(['r1'], 'Synthetic correction', reviewer, { r1: f.request.requestVersion });
-    expect((await f.onboarding.reviseReentry('r1', { ...input, contractSubjectId: undefined, positionId: 'p2', position: 'New position' }, editor.id))
+    expect((await f.onboarding.reviseReentry('r1', { ...input, contractSubjectId: undefined, positionId: 'p2', position: 'New position' }, editor))
       .proposedValue.employee).toMatchObject(frozen);
     expect((await f.approve()).failed).toEqual([]);
     expect(f.records).toHaveLength(1);
@@ -184,7 +185,7 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     const nextId = '33333333-3333-4333-8333-333333333333';
     const input = { contractSubjectId: nextId, company: CompanyCode.fuede, deptId: 'd1',
       effectiveDate: new Date('2026-11-11'), employeeStatus: UserStatus.probation, employmentType: EmploymentType.full_time };
-    const revised = await f.onboarding.reviseReentry('r1', input, editor.id);
+    const revised = await f.onboarding.reviseReentry('r1', input, editor);
     expect(revised.proposedValue.employee).toMatchObject({ contractSubjectId: nextId, company: null, companyText: 'Synthetic subject' });
     f.tx.contractSubject.findUnique.mockResolvedValue({ id: nextId, name: 'Synthetic subject', isActive: true, internalCompany: null });
     expect((await f.approve()).failed).toEqual([]);
@@ -198,7 +199,7 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     await f.onboarding.reviseReentry('r1', { company: CompanyCode.beijing_fuede, contractSubjectId: subjectId,
       deptId: 'd2', positionId: 'p2', position: 'New position', rosterManagerId: 'm2',
       effectiveDate: new Date('2026-11-11'), employmentType: EmploymentType.part_time,
-      employeeStatus: UserStatus.active, probationMonths: 1, plannedRegularDate: new Date('2026-12-11') }, editor.id);
+      employeeStatus: UserStatus.active, probationMonths: 1, plannedRegularDate: new Date('2026-12-11') }, editor);
     expect((await f.approve()).failed).toEqual([]);
     expect(f.records).toHaveLength(1);
     expect(f.records[0]).toMatchObject({ id: 'e1', sourceRequestId: 'r1', deptId: 'd2', positionId: 'p2',
@@ -215,7 +216,7 @@ describe('onboarding revision and cancelled-arrival recovery', () => {
     await f.onboarding.reviseReentry('r1', { company: CompanyCode.fuede, deptId: 'd1',
       positionId: null, position: null, rosterManagerId: null, effectiveDate: new Date('2026-11-11'),
       employeeStatus: UserStatus.probation, employmentType: EmploymentType.full_time,
-      probationMonths: null, plannedRegularDate: null }, editor.id);
+      probationMonths: null, plannedRegularDate: null }, editor);
     expect((await f.approve()).failed).toEqual([]);
     expect(f.records[0]).toMatchObject({ positionId: null, position: null, directManagerId: null,
       probationMonths: null, plannedRegularDate: null });

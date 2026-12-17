@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException, NotFoundException } from '@nestj
 import { PerformanceLifecycleService } from './performance-lifecycle.service';
 
 const at = new Date('2026-11-26T00:00:00.000Z');
-const viewer = { id: 'hr', sysRole: 'hr', isAssessorOnly: false } as any;
+const viewer = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['performance_lifecycle_terminate', 'performance_lifecycle_delete'], isAssessorOnly: false } as any;
 const input = { expectedUpdatedAt: at.toISOString(), expectedLifecycleVersion: 0, reason: 'Duplicate unfinished record' };
 
 describe('performance lifecycle mutations', () => {
@@ -11,14 +11,14 @@ describe('performance lifecycle mutations', () => {
   let db: any;
   let view: any;
   let goalView: any;
-  const specialist = { id: 'specialist', sysRole: 'hr_user', isAssessorOnly: false, canViewAll: false,
+  const specialist = { id: 'specialist', sysRole: 'employee', authVersion: 0, loginMode: 'formal', isAssessorOnly: false, canViewAll: false,
     hrCapabilities: ['cycle_plan_edit', 'performance_publish', 'performance_lifecycle_terminate', 'performance_lifecycle_delete'] } as any;
   beforeEach(() => {
     row = { id: 'record', status: 'self_eval', employeeId: 'employee', lifecycleStatus: 'active', lifecycleVersion: 0,
       updatedAt: at, goalApprovedAt: at, employmentRecordId: 'employment' };
     db = {
       $queryRaw: jest.fn().mockResolvedValue([{ id: 'record' }]),
-      user: { findUnique: jest.fn().mockResolvedValue({ ...viewer, status: 'active', deletedAt: null, archivedAt: null }) },
+      user: { findUnique: jest.fn().mockResolvedValue({ ...viewer, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null }) },
       assessmentTask: { findUnique: jest.fn(async () => ({ ...row })), updateMany: jest.fn(async ({ where, data }) => {
         if (where.lifecycleVersion !== row.lifecycleVersion) return { count: 0 };
         Object.assign(row, data, { lifecycleVersion: row.lifecycleVersion + 1 });
@@ -49,7 +49,7 @@ describe('performance lifecycle mutations', () => {
     expect(db.assessmentTask.updateMany).not.toHaveBeenCalled();
   });
   it('rechecks revoked management authority inside the transaction', async () => {
-    db.user.findUnique.mockResolvedValue({ ...viewer, sysRole: 'hr_user', hrCapabilities: [], status: 'active' });
+    db.user.findUnique.mockResolvedValue({ ...viewer, sysRole: 'hr_user', hrCapabilities: [], status: 'active', accountType: 'employee', accountAccessState: 'enabled' });
     await expect(service.mutate('task', 'record', 'terminate', input, viewer)).rejects.toThrow(ForbiddenException);
     expect(db.assessmentTask.updateMany).not.toHaveBeenCalled();
   });
@@ -70,7 +70,7 @@ describe('performance lifecycle mutations', () => {
       if (!['cycle_plan_edit', 'performance_publish'].every(c => actor.hrCapabilities?.includes(c))) throw new ForbiddenException('Goal not in scope');
       return { id: row.id, currentHandlerId: 'employee', currentStep: 'employee_drafting' };
     });
-    db.user.findUnique.mockResolvedValue({ ...specialist, status: 'active', deletedAt: null, archivedAt: null });
+    db.user.findUnique.mockResolvedValue({ ...specialist, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null });
   }
   it('reads lifecycle metadata under the existing goal-only ledger scope without full assessment access', async () => {
     goalOnlyActor();
@@ -103,7 +103,7 @@ describe('performance lifecycle mutations', () => {
   });
   it('rechecks revoked goal-ledger scope even when lifecycle capability remains', async () => {
     goalOnlyActor();
-    db.user.findUnique.mockResolvedValue({ ...specialist, status: 'active', hrCapabilities: ['performance_lifecycle_terminate'] });
+    db.user.findUnique.mockResolvedValue({ ...specialist, status: 'active', accountType: 'employee', accountAccessState: 'enabled', hrCapabilities: ['performance_lifecycle_terminate'] });
     await expect(service.mutate('task', 'record', 'terminate', input, specialist)).rejects.toThrow(ForbiddenException);
     expect(db.assessmentTask.updateMany).not.toHaveBeenCalled();
   });

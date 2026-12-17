@@ -1,3 +1,4 @@
+import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
 import { Controller, Get, Param, ParseUUIDPipe, Query, StreamableFile } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { Roles } from '@/common/decorators/roles.decorator';
@@ -23,6 +24,7 @@ export class ReportsController {
   /** GET /reports/cycle/:id/progress — 周期进度统计。 */
   @Get('cycle/:id/progress')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('performance_lifecycle_view')
   getCycleProgress(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.reportsService.getCycleProgress(id);
   }
@@ -30,6 +32,7 @@ export class ReportsController {
   /** GET /reports/cycle/:id/grade-list — 当期 A/D 级名单。 */
   @Get('cycle/:id/grade-list')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('performance_lifecycle_view')
   getCycleGradeList(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() viewer: AuthUser,
@@ -49,6 +52,7 @@ export class ReportsController {
   /** GET /reports/consecutive-d-warning — 连续 D 等级末尾淘汰预警名单。 */
   @Get('consecutive-d-warning')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('performance_lifecycle_view')
   getConsecutiveDWarningList(@CurrentUser() viewer: AuthUser) {
     return this.reportsService.getConsecutiveDWarningList(viewer);
   }
@@ -56,6 +60,7 @@ export class ReportsController {
   /** GET /reports/cycle/:id/export — 当期全量 Excel 导出。 */
   @Get('cycle/:id/export')
   @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('performance_lifecycle_view')
   async exportCycle(
     @Param('id', new ParseUUIDPipe()) id: string,
     @CurrentUser() viewer: AuthUser,

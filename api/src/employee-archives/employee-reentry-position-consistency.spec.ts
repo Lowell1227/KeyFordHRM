@@ -1,8 +1,11 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ValidationPipe } from '@nestjs/common';
 import { CompanyCode, EmploymentType, UserStatus } from '@prisma/client';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { CreateEmployeeReentryDto, ReviseEmployeeReentryDto } from './dto/employee-onboarding.dto';
 
+const operator = { id: 'hr', name: 'Synthetic lifecycle operator', sysRole: 'employee' as const, deptId: null, isAssessorOnly: false, canViewAll: false,
+  hrCapabilities: ['employee_lifecycle_manage', 'employee_archive_review'], authVersion: 0, loginMode: 'formal' as const };
 const oldId = '11111111-1111-4111-8111-111111111111';
 const newId = '22222222-2222-4222-8222-222222222222';
 const emptyId = '33333333-3333-4333-8333-333333333333';
@@ -48,12 +51,12 @@ function setup(history: Record<string, unknown> = {
   };
   const numbers = { reserveNext: jest.fn(async () => '002') };
   const effectiveDates = { activateApprovedOnboarding: jest.fn() };
-  const service = new EmployeeOnboardingService({ ...tx, $transaction: (run: any) => run(tx) } as any,
+  const service = new EmployeeOnboardingService({ ...tx, $transaction: (run: any) => run(withModuleActors(tx, [operator])) } as any,
     numbers as any, {} as any, effectiveDates as any);
   return { service, tx, positions, numbers, request: () => request, employment: () => employment,
-    create: (fields: Record<string, unknown> = {}) => service.createReentry('user', { ...input, ...fields }, 'hr'),
-    revise: (fields: Record<string, unknown> = {}) => service.reviseReentry('request', { ...input, ...fields }, 'hr'),
-    approve: () => service.applyApprovedReentry(tx, 'request', 'hr'),
+    create: (fields: Record<string, unknown> = {}) => service.createReentry('user', { ...input, ...fields }, operator),
+    revise: (fields: Record<string, unknown> = {}) => service.reviseReentry('request', { ...input, ...fields }, operator),
+    approve: () => service.applyApprovedReentry(withModuleActors(tx, [operator]), 'request', operator),
   };
 }
 
@@ -75,7 +78,7 @@ describe('reentry position and job-family persistence', () => {
     const f = setup(history);
     await f.service.createOnboardingIntake({ ...input, intakeType: 'reentry', existingEmployeeId: 'user',
       identitySnapshot: { name: 'Synthetic source' }, sourceSystem: 'synthetic', sourceReference: 'source-1',
-      positionId: oldId } as any, 'hr');
+      positionId: oldId } as any, operator);
     if (oldDraft) f.request().baseValue = {};
     // These labels are untrusted input; only the formal employment can supply omitted fields.
     f.request().proposedValue.employee.jobGrade = 'Forged draft grade';
@@ -244,7 +247,7 @@ describe('reentry position and job-family persistence', () => {
     const before = structuredClone(f.request().proposedValue.employee);
     const body = explicit ? { performanceOnly: true, performanceManagerId: managerId }
       : { ...input, positionId: newId, position: 'New title', performanceManagerId: managerId };
-    await f.service.reviseReentry('request', body as ReviseEmployeeReentryDto, 'hr');
+    await f.service.reviseReentry('request', body as ReviseEmployeeReentryDto, operator);
     expect(f.request().proposedValue.employee).toEqual(before);
     expect(f.request().performanceReviewStatus).toBe('pending');
     expect(f.tx.employmentRecord.create).not.toHaveBeenCalled();
@@ -263,7 +266,7 @@ describe('reentry position and job-family persistence', () => {
     const f = setup();
     await f.service.createOnboardingIntake({ ...input, positionId: newId, position: 'Forged title',
       jobFamily: 'Forged family', sourceSystem: 'synthetic', sourceReference: 'position-test', intakeType: 'reentry',
-      existingEmployeeId: 'user', identitySnapshot: { name: 'Synthetic reentry' } } as any, 'hr');
+      existingEmployeeId: 'user', identitySnapshot: { name: 'Synthetic reentry' } } as any, operator);
     expect(f.request().proposedValue.employee).toMatchObject({ position: 'New title', jobFamily: 'New family' });
   });
 });

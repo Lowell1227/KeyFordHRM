@@ -50,11 +50,11 @@ describe('recruitment demands: disposable PostgreSQL', () => {
     other = new PrismaService({ datasources: { db: { url: databaseUrl } } });
     await db.$connect(); await other.$connect();
     const accounts = await Promise.all([
-      db.user.create({ data: { name: 'Synthetic demand editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] } }),
-      db.user.create({ data: { name: 'Synthetic narrow confirmer', sysRole: 'employee', status: 'active', hrCapabilities: ['talent_hiring_confirm'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic demand editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] } }),
+      db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic narrow confirmer', sysRole: 'employee', status: 'active', hrCapabilities: ['talent_hiring_confirm'] } }),
     ]);
     [editor, confirmer] = accounts.map(row => ({ id: row.id, name: row.name, sysRole: row.sysRole, deptId: null, hrCapabilities: row.hrCapabilities,
-      isAssessorOnly: false, canViewAll: false }));
+      isAssessorOnly: false, canViewAll: false, loginMode: 'formal' as const, authVersion: 0 }));
     demands = new RecruitmentDemandsService(db, gateway);
     recruitment = new TalentRecruitmentService(db, demands);
   }, 150000);
@@ -328,7 +328,7 @@ describe('recruitment demands: disposable PostgreSQL', () => {
     const input = { from: '2026-11-01', to: '2026-11-30', requestId: randomUUID() };
     await service.sync(input, editor);
     const run = await db.recruitmentDemandSyncRun.findUniqueOrThrow({ where: { requestId: input.requestId } });
-    const otherEditor = await db.user.create({ data: { name: 'Synthetic other batch editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] } });
+    const otherEditor = await db.user.create({ data: { accountAccessState: 'enabled', name: 'Synthetic other batch editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] } });
     await expect(service.sync({ ...input, cursor: run.id }, { ...editor, id: otherEditor.id })).rejects.toThrow(ForbiddenException);
     currentScope = { ...batchScope, organizationKey: 'other-fictional-org' };
     await expect(service.sync({ ...input, cursor: run.id }, editor)).rejects.toThrow(ForbiddenException);

@@ -36,50 +36,50 @@ export class TalentsController {
   ) {}
 
   @Get()
-  @HrCapabilities('recruitment_view', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_view', 'recruitment_edit', 'recruitment_export')
   list(@Query() query: TalentQueryDto, @CurrentUser() user: AuthUser) {
     return this.talents.list(query, user);
   }
 
   @Get('export')
   @Header('Cache-Control', 'no-store, private')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_export')
   exportApplications(@Query() query: TalentQueryDto, @CurrentUser() user: AuthUser) {
     return this.talents.exportApplications(query, user);
   }
 
   @Get('application-positions')
-  @HrCapabilities('recruitment_view', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_view', 'recruitment_edit', 'recruitment_export')
   applicationPositions(@CurrentUser() user: AuthUser) {
     return this.talents.applicationPositions(user);
   }
 
   @Get('check-phone')
-  @HrCapabilities('recruitment_view', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_view', 'recruitment_edit', 'recruitment_export')
   checkPhone(@Query('phone') phone: string, @CurrentUser() user: AuthUser) {
     return this.talents.checkPhone(phone ?? '', user);
   }
 
   @Get('share-recipients')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   shareRecipients(@Query() query: ShareRecipientQueryDto) {
     return this.shares.searchRecipients(query);
   }
 
   @Post()
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   create(@Body() input: CreateTalentDto, @CurrentUser() user: AuthUser) {
     return this.talents.create(input, user);
   }
 
   @Get(':id')
-  @HrCapabilities('recruitment_view', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_view', 'recruitment_edit', 'recruitment_export')
   detail(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthUser) {
     return this.talents.detail(id, user);
   }
 
   @Patch(':id')
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   update(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: UpdateTalentDto,
@@ -89,19 +89,19 @@ export class TalentsController {
   }
 
   @Delete(':id')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   remove(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthUser, @Body() input: DeleteTalentDto) {
     return this.talents.remove(id, user, input);
   }
 
   @Get(':id/delete-impact')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   deleteImpact(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.talents.deleteImpact(id);
   }
 
   @Post(':id/files')
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   bindFile(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: BindTalentFileDto,
@@ -111,7 +111,7 @@ export class TalentsController {
   }
 
   @Delete(':id/files/:fileId')
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   unbindFile(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('fileId', new ParseUUIDPipe()) fileId: string,
@@ -121,7 +121,7 @@ export class TalentsController {
   }
 
   @Post(':id/follow-ups')
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   addFollowUp(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: CreateFollowUpDto,
@@ -131,7 +131,7 @@ export class TalentsController {
   }
 
   @Post(':id/follow-ups/:followUpId/cancel')
-  @HrCapabilities('recruitment_edit', 'employee_archive_edit')
+  @HrCapabilities('recruitment_edit')
   cancelFollowUpPlan(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Param('followUpId', new ParseUUIDPipe()) followUpId: string,
@@ -141,14 +141,14 @@ export class TalentsController {
   }
 
   @Get(':id/follow-ups')
-  @HrCapabilities('recruitment_view', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('recruitment_view', 'recruitment_edit', 'recruitment_export')
   async listFollowUps(@Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: AuthUser) {
     await this.talents.assertRead(user);
     return this.followUps.list(id);
   }
 
   @Post(':id/convert')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   convert(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: ConvertTalentDto,
@@ -158,7 +158,7 @@ export class TalentsController {
   }
 
   @Post(':id/shares')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   createShare(
     @Param('id', new ParseUUIDPipe()) id: string,
     @Body() input: CreateShareDto,
@@ -168,7 +168,7 @@ export class TalentsController {
   }
 
   @Delete('shares/:shareId')
-  @HrCapabilities('employee_archive_edit')
+  @HrCapabilities('recruitment_manage')
   revokeShare(@Param('shareId', new ParseUUIDPipe()) shareId: string, @CurrentUser() user: AuthUser) {
     return this.shares.revoke(shareId, user);
   }

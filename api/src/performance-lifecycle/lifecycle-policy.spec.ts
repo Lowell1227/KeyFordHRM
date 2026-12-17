@@ -2,7 +2,7 @@ import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { HR_CAPABILITIES, hasHrCapability } from '@/auth/hr-capabilities';
 import { assertLifecycleAction, lifecycleProjection, lifecycleWhere, assertLifecycleActive } from './lifecycle-policy';
 
-const hr = { id: 'hr', sysRole: 'hr', isAssessorOnly: false } as any;
+const hr = { id: 'hr', sysRole: 'employee', hrCapabilities: ['performance_lifecycle_view', 'performance_lifecycle_terminate', 'performance_lifecycle_delete'], isAssessorOnly: false } as any;
 const record = { status: 'self_eval', updatedAt: new Date('2026-11-26T00:00:00Z'), lifecycleStatus: 'active', lifecycleVersion: 0 };
 
 describe('explicit performance lifecycle capabilities', () => {

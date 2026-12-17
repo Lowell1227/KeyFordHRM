@@ -9,7 +9,7 @@ import { CreateRecruitmentPostingDto, RecruitmentPostingQueryDto, UpdateRecruitm
 import { RecruitmentPostingsService } from './recruitment-postings.service';
 @Controller('recruitment-postings')
 @Roles(SysRole.hr,SysRole.system_admin)
-@HrCapabilities('recruitment_edit','employee_archive_edit')
+@HrCapabilities('recruitment_edit')
 @UseGuards(TalentManagementGuard)
 export class RecruitmentPostingsController {
   constructor(private readonly postings: RecruitmentPostingsService) {}

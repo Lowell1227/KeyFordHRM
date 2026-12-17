@@ -5,7 +5,7 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { TalentSharesService } from './talent-shares.service';
 import { CreateShareDto } from './dto/create-share.dto';
 
-const actor = { id: 'hr', name: 'Synthetic HR' } as AuthUser;
+const actor = { id: 'recruitment-manager', name: 'Synthetic manager', sysRole: 'employee', hrCapabilities: ['recruitment_manage'], authVersion: 0, loginMode: 'formal' } as AuthUser;
 const requestId = '00000000-0000-4000-8000-000000000001';
 const input = { requestId, recipientIds: ['recipient-a', 'recipient-b'], expiresInDays: 7, message: ' Synthetic message ' };
 
@@ -17,10 +17,16 @@ function fixture() {
   let failAt: 'notification' | 'audit' | null = null;
   let recipients = ['recipient-a', 'recipient-b'];
   const client = (get: () => any, scope: string): any => ({
-    $queryRaw: jest.fn(async () => { trace.push(`${scope}:lock`); return [{ id: candidate.id }]; }),
+    $queryRaw: jest.fn(async (sql: TemplateStringsArray) => {
+      const query = sql.join('?');
+      if (query.includes('FROM users')) { expect(query).toContain('FOR SHARE'); trace.push(`${scope}:actor-lock`); return [{ id: actor.id }]; }
+      expect(query).toContain('FROM talent_candidates'); expect(query).toContain('FOR UPDATE');
+      trace.push(`${scope}:lock`); return [{ id: candidate.id }];
+    }),
     talentCandidate: { findFirst: jest.fn(async () => { trace.push(`${scope}:candidate`); return candidate.deletedAt ? null : candidate; }) },
     employmentRecord: { findMany: jest.fn(async () => { trace.push(`${scope}:employment`); return []; }) },
-    user: { findMany: jest.fn(async () => { trace.push(`${scope}:recipients`); return recipients.map(id => ({ id })); }) },
+    user: { findUnique: jest.fn(async () => ({ ...actor, status: 'active', accountType: 'employee', accountAccessState: 'enabled' })),
+      findMany: jest.fn(async () => { trace.push(`${scope}:recipients`); return recipients.map(id => ({ id })); }) },
     talentShare: {
       findUnique: jest.fn(async ({ where }) => get().shares.find(s => s.requestId === where.requestId) ?? null),
       create: jest.fn(async ({ data }) => {
@@ -109,7 +115,7 @@ describe('atomic idempotent talent sharing', () => {
     const f = fixture();
     f.recipients(['recipient-a']);
     await expect(f.sut.create('candidate', input, actor)).rejects.toBeInstanceOf(BadRequestException);
-    expect(f.trace.slice(0, 2)).toEqual(['tx:lock', 'tx:candidate']);
+    expect(f.trace.slice(0, 3)).toEqual(['tx:lock', 'tx:actor-lock', 'tx:candidate']);
     expect(f.trace).toContain('tx:employment');
     expect(f.trace).toContain('tx:recipients');
     expect(f.state()).toEqual({ shares: [], notifications: [], audits: [] });

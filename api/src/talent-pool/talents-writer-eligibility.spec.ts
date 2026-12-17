@@ -3,14 +3,15 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { TalentsService } from './talents.service';
 import { talentEditVersion } from './talent-edit-version';
 
-const operator = { id: 'writer', sysRole: 'hr', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
+const operator = { id: 'writer', sysRole: 'employee', hrCapabilities: ['recruitment_manage'], authVersion: 0, loginMode: 'formal' } as AuthUser;
 
 function fixture(revoked = false) {
   const row = { id: 'candidate', name: 'Synthetic applicant', phone: '17000000000', status: 'new',
     note: 'Before', deletedAt: null, updatedAt: new Date('2026-01-01T00:00:00Z'), files: [], followUps: [] };
   const trace: string[] = [];
-  const actor = { id: operator.id, sysRole: 'hr_user', status: 'active', archivedAt: null, deletedAt: null,
-    isAssessorOnly: false, hrCapabilities: revoked ? ['recruitment_view'] : ['employee_archive_edit'] };
+  const actor = { id: operator.id, sysRole: 'employee', status: 'active', archivedAt: null, deletedAt: null,
+    accountType: 'employee', accountAccessState: 'enabled', authVersion: 0,
+    isAssessorOnly: false, hrCapabilities: revoked ? ['recruitment_view'] : ['recruitment_manage'] };
   const tx = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray) => { trace.push(sql.join('').includes('talent_candidates') ? 'candidate-lock' : 'actor-lock'); return []; }),
     user: { findUnique: jest.fn(async () => { trace.push('actor-read'); return actor; }), findFirst: jest.fn(async () => actor) },

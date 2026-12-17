@@ -29,7 +29,7 @@ describe('roster column selection over HTTP', () => {
   afterAll(() => app?.close());
   beforeEach(() => {
     jest.clearAllMocks();
-    actor = { id: 'synthetic-reviewer', sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_review'] };
+    actor = { id: 'synthetic-reviewer', sysRole: SysRole.hr_user, hrCapabilities: ['employee_archive_export'] };
   });
 
   it.each(['', 'idNumber', 'name,passwordHash', 'name,name', 'name,deptName'])('rejects invalid selection %s without reading personnel', async columns => {
@@ -66,7 +66,7 @@ describe('roster column selection over HTTP', () => {
       '基本与任职', '个人与教育', '身份与联系', '社保公积金', '银行信息', '最新合同', '其他合同记录', '系统信息',
     ]);
     expect(full.body.flatMap((group: any) => group.fields).some((field: any) => field.key === 'phone')).toBe(true);
-    actor = { id: 'synthetic-org-only', sysRole: SysRole.hr_user, hrCapabilities: ['organization_edit'] };
+    actor = { id: 'synthetic-org-only', sysRole: SysRole.employee, hrCapabilities: ['organization_edit', 'employee_directory_export'] };
     const limited = await request(app.getHttpServer()).get('/users/export-fields').expect(200);
     expect(limited.body.flatMap((group: any) => group.fields)).toHaveLength(9);
     await request(app.getHttpServer()).get('/users/export').query({ columns: 'name,phone' }).expect(403);

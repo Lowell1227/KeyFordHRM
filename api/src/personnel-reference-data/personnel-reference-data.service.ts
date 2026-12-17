@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import {
   BadRequestException,
   ConflictException,
@@ -39,7 +40,8 @@ export class PersonnelReferenceDataService {
     )
       throw new BadRequestException('启用状态筛选无效');
     const recruitmentOnly = kind === 'education' && hasHrCapability(operator, 'recruitment_edit')
-      && !hasHrCapability(operator, 'employee_archive_edit') && !hasHrCapability(operator, 'employee_archive_review');
+      && !hasHrCapability(operator, 'personnel_reference_edit') && !hasHrCapability(operator, 'employee_archive_view')
+      && !hasHrCapability(operator, 'employee_lifecycle_manage');
     return this.prisma.personnelReferenceData.findMany({
       where: {
         kind,
@@ -104,6 +106,7 @@ export class PersonnelReferenceDataService {
           : null;
         if (id && (!before || before.kind !== kind))
           throw new NotFoundException('基础资料不存在');
+        await assertCurrentModuleCapability(tx, operator, 'personnel_reference_edit');
         const result = id
           ? await tx.personnelReferenceData.update({
               where: { id },

@@ -13,13 +13,13 @@ export class EmployeeArchiveIssuesController {
   constructor(private readonly issues: EmployeeArchiveIssuesService) {}
 
   @Get('employee/:userId')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_view')
   employee(@Param('userId', new ParseUUIDPipe()) userId: string, @CurrentUser() user: AuthUser) {
     return this.issues.listForEmployee(userId, user);
   }
 
   @Get('request/:requestId')
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_view')
   request(@Param('requestId', new ParseUUIDPipe()) requestId: string, @CurrentUser() user: AuthUser) {
     return this.issues.listForRequest(requestId, user);
   }

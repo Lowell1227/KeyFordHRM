@@ -1,10 +1,10 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { CanActivate, ExecutionContext, ForbiddenException, Injectable } from '@nestjs/common';
 import { AuthUser } from '@/common/types/auth.types';
 import { ERROR_CODE } from '@/common/constants/error-codes';
 
 export function canManageAppealLedger(viewer: AuthUser): boolean {
-  return viewer.sysRole === 'hr' || (viewer.sysRole === 'hr_user'
-    && Boolean(viewer.hrCapabilities?.includes('cycle_plan_edit') && viewer.hrCapabilities.includes('performance_publish')));
+  return hasHrCapability(viewer, 'cycle_plan_edit') && hasHrCapability(viewer, 'performance_publish');
 }
 
 @Injectable()

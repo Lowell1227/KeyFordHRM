@@ -1,3 +1,4 @@
+import { assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { isResultPublished, ResultPublicationFact } from '@/tasks/result-publication';
 import { buildResultEvidence, RESULT_PERIOD_SELECT, ResultEvidence } from '@/tasks/result-evidence';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -256,6 +257,7 @@ export class CalibrationService {
           WHERE "id" IN (${Prisma.join(tasks.map((task) => Prisma.sql`${task.id}::uuid`))})
           ORDER BY "id" FOR NO KEY UPDATE
         `);
+        viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
         await this.recheckOwnerTx(tx, cycleId, viewer);
         for (const task of tasks) {
         if (task.status !== TaskStatus.hr_calibration) {
@@ -346,6 +348,7 @@ export class CalibrationService {
           WHERE "id" IN (${Prisma.join(tasks.map((task) => Prisma.sql`${task.id}::uuid`))})
           ORDER BY "id" FOR NO KEY UPDATE
         `);
+        viewer = { ...viewer, ...await assertCurrentModuleSession(tx, viewer) };
         await this.recheckOwnerTx(tx, cycleId, viewer);
         for (const task of tasks) {
         if (task.status !== TaskStatus.hr_calibration) {

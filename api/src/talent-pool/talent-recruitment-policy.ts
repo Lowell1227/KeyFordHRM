@@ -1,3 +1,4 @@
+import { assertCurrentModuleSession, ModuleSession } from '@/auth/current-module-capability';
 import { hasHrCapability } from '@/auth/hr-capabilities';
 import { Prisma } from '@prisma/client';
 import { currentWorkerWhere } from '@/common/personnel/current-worker';
@@ -33,15 +34,15 @@ export function isCurrentRecruitmentActor(actor: RecruitmentActor): boolean {
 
 export function canReadRecruitment(actor: RecruitmentActor): boolean {
   return !actor.isAssessorOnly && (hasHrCapability(actor, 'recruitment_view')
-    || hasHrCapability(actor, 'employee_archive_edit') || hasHrCapability(actor, 'employee_archive_review'));
+    || hasHrCapability(actor, 'recruitment_edit') || hasHrCapability(actor, 'recruitment_export'));
 }
 
 export function canWriteRecruitment(actor: RecruitmentActor): boolean {
-  return isCurrentRecruitmentActor(actor) && hasHrCapability(actor, 'employee_archive_edit');
+  return isCurrentRecruitmentActor(actor) && hasHrCapability(actor, 'recruitment_manage');
 }
 
 export function canEditRecruitment(actor: RecruitmentActor): boolean {
-  return isCurrentRecruitmentActor(actor) && (hasHrCapability(actor, 'recruitment_edit') || hasHrCapability(actor, 'employee_archive_edit'));
+  return isCurrentRecruitmentActor(actor) && hasHrCapability(actor, 'recruitment_edit');
 }
 
 export function canReviewRecruitmentDemand(actor: RecruitmentActor): boolean {
@@ -57,53 +58,48 @@ export const recruitmentActorSelect = {
   hrCapabilities: true, status: true, archivedAt: true, deletedAt: true, isAssessorOnly: true,
 } satisfies Prisma.UserSelect;
 
-async function currentRecruitmentActor(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
-  if (!user?.id) throw new ForbiddenException('当前账号不具备招聘办理资格');
-  const actor = await tx.user.findUnique({ where: { id: user.id }, select: recruitmentActorSelect });
-  if (!actor || !isCurrentRecruitmentActor(actor)) throw new ForbiddenException('当前账号不具备招聘办理资格');
+async function currentRecruitmentActor(tx: Prisma.TransactionClient, user: ModuleSession) {
+  const actor = await assertCurrentModuleSession(tx, user);
+  if (!isCurrentRecruitmentActor(actor)) throw new ForbiddenException('当前账号不具备招聘办理资格');
   return actor;
 }
 
-export async function assertRecruitmentReader(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
+export async function assertRecruitmentReader(tx: Prisma.TransactionClient, user: ModuleSession) {
   const actor = await currentRecruitmentActor(tx, user);
   if (!canReadRecruitment(actor)) throw new ForbiddenException('无权限查看招聘资料');
   return actor;
 }
 
-export async function assertRecruitmentWriter(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
+export async function assertRecruitmentWriter(tx: Prisma.TransactionClient, user: ModuleSession) {
   const actor = await currentRecruitmentActor(tx, user);
   if (!canWriteRecruitment(actor)) throw new ForbiddenException('无权限维护招聘资料');
   return actor;
 }
 
-export async function assertRecruitmentEditor(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
+export async function assertRecruitmentEditor(tx: Prisma.TransactionClient, user: ModuleSession) {
   const actor = await currentRecruitmentActor(tx, user);
   if (!canEditRecruitment(actor)) throw new ForbiddenException('无权限经办招聘资料');
   return actor;
 }
 
-export async function assertRecruitmentDemandReader(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
+export async function assertRecruitmentDemandReader(tx: Prisma.TransactionClient, user: ModuleSession) {
   const actor = await currentRecruitmentActor(tx, user);
   if (!canReadRecruitmentDemand(actor)) throw new ForbiddenException('无权限查看招聘需求');
   return actor;
 }
 
-export async function assertRecruitmentDemandReviewer(tx: Prisma.TransactionClient, user: Pick<AuthUser, 'id'>) {
+export async function assertRecruitmentDemandReviewer(tx: Prisma.TransactionClient, user: ModuleSession) {
   const actor = await currentRecruitmentActor(tx, user);
   if (!canReviewRecruitmentDemand(actor)) throw new ForbiddenException('无权限审核招聘需求');
   return actor;
 }
 
 export function talentOwnerWhere(): Prisma.UserWhereInput {
-  return { ...currentWorkerWhere, isAssessorOnly: false, OR: [
-    { sysRole: { in: ['hr', 'system_admin'] } },
-    { sysRole: 'hr_user', hrCapabilities: { has: 'employee_archive_edit' } },
-    { hrCapabilities: { has: 'recruitment_edit' } },
-  ] };
+  return { ...currentWorkerWhere, isAssessorOnly: false, hrCapabilities: { hasSome: ['recruitment_edit', 'recruitment_manage'] } };
 }
 
 export function hasTalentHiringConfirm(actor: RecruitmentActor): boolean {
-  return isCurrentRecruitmentActor(actor) && (actor.sysRole === 'hr' || Boolean(actor.hrCapabilities?.includes('talent_hiring_confirm')));
+  return isCurrentRecruitmentActor(actor) && hasHrCapability(actor, 'talent_hiring_confirm');
 }
 
 export function canConfirmTalentHiring(actor: RecruitmentActor, requestedById: string | null): boolean {

@@ -93,7 +93,7 @@ export const DEFAULT_ROSTER_EXPORT_COLUMNS: RosterExportColumnKey[] = ROSTER_EXP
   .filter(column => LEGACY_KEYS.has(column.key) && column.key !== 'companyTenure').map(column => column.key);
 
 export function canExportArchiveFields(viewer: HrCapabilitySubject): boolean {
-  return hasHrCapability(viewer, 'employee_archive_edit') || hasHrCapability(viewer, 'employee_archive_review');
+  return hasHrCapability(viewer, 'employee_archive_export');
 }
 
 function defaultRosterExportColumns(viewer?: HrCapabilitySubject): RosterExportColumnKey[] {

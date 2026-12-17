@@ -10,12 +10,12 @@ describe('recruitment-only participant picker HTTP contract', () => {
   let app: INestApplication;
   const selectedId = '11111111-1111-4111-8111-111111111111';
   const actors = {
-    operator: { id: 'operator', sysRole: 'employee', hrCapabilities: ['recruitment_edit'] },
-    viewer: { id: 'viewer', sysRole: 'employee', hrCapabilities: ['recruitment_view'] },
+    operator: { id: 'operator', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], authVersion: 0, loginMode: 'formal' },
+    viewer: { id: 'viewer', sysRole: 'employee', hrCapabilities: ['recruitment_view'], authVersion: 0, loginMode: 'formal' },
     mixed: { id: 'mixed', sysRole: 'hr', hrCapabilities: ['recruitment_edit'], isAssessorOnly: true },
   };
   const db = { user: {
-    findUnique: jest.fn(async ({ where }) => ({ ...actors[where.id], status: 'active', archivedAt: null, deletedAt: null })),
+    findUnique: jest.fn(async ({ where }) => ({ ...actors[where.id], status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null })),
     findMany: jest.fn(async (_query: any) => [{ id: selectedId, name: 'Synthetic participant', employeeNo: 'SYN001', status: 'active', archivedAt: null }]),
     count: jest.fn(async (_query: any) => 1),
   } };

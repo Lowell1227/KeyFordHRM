@@ -1,8 +1,9 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 const selectedPositionId = '00000000-0000-4000-8000-000000000099';
 import { CompanyCode, EmploymentType, SysRole, UserStatus } from '@prisma/client';
 import { EmployeeArchivesService } from './employee-archives.service';
 
-const operator = { id: 'operator-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'operator-1', name: 'HR', sysRole: SysRole.hr, deptId: null, isAssessorOnly: false, canViewAll: true };
 function fixture() {
   const warnings = [{ id: 'identity-issue', field: 'identity', code: 'review', message: 'Candidate needs verification', source: { sheetName: 'Synthetic roster', rowNumber: 3 } }];
   const source = { sheetName: 'Synthetic roster', rowNumber: 3 };
@@ -18,7 +19,7 @@ function fixture() {
     department: { findUnique: jest.fn(async () => ({ id: 'department-1', isActive: true })) },
     auditLog: { create: jest.fn() },
   };
-  const prisma = { $transaction: jest.fn(async callback => callback(tx)) };
+  const prisma = { $transaction: jest.fn(async callback => callback(withModuleActors(tx, [operator]))) };
   const numbers = { reserveNext: jest.fn(async () => 'SYNTHETIC-NO') };
   return { service: new EmployeeArchivesService(prisma as any, undefined, numbers as any), draft, warnings, source, tx, numbers };
 }
@@ -110,7 +111,7 @@ describe('source draft preservation', () => {
     formalUser.phone = 'synthetic-confirmed-contact';
     const completed = await service.listDrafts({ page: 1, pageSize: 10 }, operator);
     expect(completed.items[0].archiveIssueCount).toBe(0);
-    const ordinary = await service.listDrafts({ page: 1, pageSize: 10 }, { ...operator, sysRole: SysRole.employee, canViewAll: false });
+    const ordinary = await service.listDrafts({ page: 1, pageSize: 10 }, { ...operator, sysRole: SysRole.employee, hrCapabilities: [], canViewAll: false });
     expect(ordinary.items[0]).not.toHaveProperty('archiveIssueCount');
     expect(prisma.user.findMany).toHaveBeenCalledTimes(2);
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ select: expect.objectContaining({ phone: true }) }));

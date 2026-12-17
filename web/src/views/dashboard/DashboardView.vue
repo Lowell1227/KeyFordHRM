@@ -5,6 +5,7 @@ import { ArrowRight } from '@element-plus/icons-vue';
 import { cyclesApi } from '@/api/cycles.api';
 import { reportsApi } from '@/api/reports.api';
 import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 import { buildNavigation } from '@/router/navigation';
 import { routes } from '@/router/routes';
 import ChartCard from '@/components/common/ChartCard.vue';
@@ -59,7 +60,6 @@ useVisibleRefresh({ intervalMs: 0, enabled: () => Boolean(auth.user) && !auth.us
   refresh: () => loadOperations() });
 onBeforeUnmount(() => { ++operationSerial; });
 
-const userRole = computed(() => auth.user?.sysRole ?? '');
 const canViewReports = computed(() => Boolean(auth.user?.businessCapabilities?.canViewReports));
 const canOpenManagementTask = computed(() => Boolean(
   canViewReports.value
@@ -144,8 +144,7 @@ const roleQuickActions = computed<DashboardQuickAction[]>(() => {
     { label: '结果审批', description: '处理待审批的绩效结果', path: '/approval' },
     { label: '报表分析', description: '查看分管范围结果与重点关注', path: '/reports' },
   ].filter(action => permittedPaths.has(action.path));
-  if (['hr', 'system_admin'].includes(userRole.value)
-    || (userRole.value === 'hr_user' && auth.user?.hrCapabilities?.includes('employee_archive_review'))) {
+  if (hasModuleCapability(auth.user, 'employee_archive_review')) {
     actions.push({ label: '待我审核', description: '人员资料与入离职申请', path: '/entry-exit?tab=reviews' });
   }
   return actions;

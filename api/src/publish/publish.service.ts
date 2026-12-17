@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { isResultPublished, canEmployeeViewResult, PUBLISHED_RESULT_WHERE } from '@/tasks/result-publication';
 import { buildResultEvidence, maskResultEvidence, RESULT_PERIOD_SELECT, ResultEvidence } from '@/tasks/result-evidence';
 import {
@@ -287,6 +288,8 @@ export class PublishService {
             AND "id" IN (${Prisma.join(dto.taskIds.map((taskId) => Prisma.sql`${taskId}::uuid`))})
           ORDER BY "id" FOR NO KEY UPDATE
         `);
+        const currentActor = await assertCurrentModuleCapability(tx, viewer, 'performance_publish');
+        assertCycleOperator({ ...viewer, ...currentActor }, cycle, 'performance_publish');
         const lockedTasks = await tx.assessmentTask.findMany({
           where: {
             id: { in: dto.taskIds },

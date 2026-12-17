@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
@@ -89,12 +90,7 @@ export class PerformanceLifecycleService {
     return this.prisma.$transaction(async (tx) => {
       const row = await lockLifecycleRow(tx, kind, id);
       if (!row) throw new NotFoundException('记录不存在');
-      // HR capability revocation updates this same user row. A queued action must see that commit.
-      await tx.$queryRaw`SELECT id FROM users WHERE id=${viewer.id}::uuid FOR SHARE`;
-      const currentActor = await tx.user.findUnique({ where: { id: viewer.id },
-        select: { id: true, sysRole: true, hrCapabilities: true, isAssessorOnly: true, status: true, deletedAt: true, archivedAt: true } });
-      if (!currentActor || !['active', 'probation'].includes(currentActor.status) || currentActor.deletedAt || currentActor.archivedAt
-        || !canManageLifecycle({ ...viewer, ...currentActor }, action)) throw new ForbiddenException('当前管理权限已失效');
+      const currentActor = await assertCurrentModuleCapability(tx, viewer, `performance_lifecycle_${action}`);
       await this.assertView(kind, id, { ...viewer, ...currentActor });
       if (row.updatedAt.getTime() !== Date.parse(input.expectedUpdatedAt) || row.lifecycleVersion !== input.expectedLifecycleVersion) {
         throw new ConflictException('记录已变化，请刷新后重试');

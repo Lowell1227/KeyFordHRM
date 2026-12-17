@@ -12,6 +12,7 @@ import { CurrentUser } from '@/common/decorators/current-user.decorator';
 import { AuthUser } from '@/common/types/auth.types';
 import { HrCapabilities } from '@/common/decorators/hr-capabilities.decorator';
 import { FormalLoginRequired } from '@/common/decorators/formal-login.decorator';
+import { HR_CAPABILITIES } from '@/auth/hr-capabilities';
 
 @Controller('users')
 export class UsersController {
@@ -20,7 +21,7 @@ export class UsersController {
   /** GET /users — 查询用户列表（HR / system_admin） */
   @Get()
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review', 'organization_edit', 'cycle_plan_edit', 'cycle_plan_review', 'employee_account_manage')
+  @HrCapabilities(...HR_CAPABILITIES)
   findAll(@Query() dto: UserQueryDto, @CurrentUser() viewer: AuthUser) {
     return this.usersService.findAll(dto, viewer);
   }
@@ -28,7 +29,7 @@ export class UsersController {
   /** GET /users/export — 按当前筛选导出花名册 Excel（HR / system_admin） */
   @Get('export')
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review', 'organization_edit')
+  @HrCapabilities('employee_archive_export', 'employee_directory_export')
   exportRoster(@Query() dto: UserQueryDto, @CurrentUser() viewer: AuthUser) {
     return this.usersService.exportRoster(dto, viewer);
   }
@@ -37,14 +38,14 @@ export class UsersController {
   @Header('Cache-Control', 'no-store, private')
   @Header('Pragma', 'no-cache')
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('employee_archive_export')
   exportSensitiveRoster(@Body() dto: SensitiveRosterExportDto, @CurrentUser() viewer: AuthUser) {
     return this.usersService.exportSensitiveRoster(dto, viewer);
   }
 
   @Get('export-fields')
   @Roles(SysRole.hr, SysRole.system_admin)
-  @HrCapabilities('employee_archive_edit', 'employee_archive_review', 'organization_edit')
+  @HrCapabilities('employee_archive_export', 'employee_directory_export')
   exportFields(@CurrentUser() viewer: AuthUser) {
     return this.usersService.exportFields(viewer);
   }

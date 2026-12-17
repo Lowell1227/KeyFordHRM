@@ -158,10 +158,10 @@ describe('BusinessCapabilitiesService', () => {
       canViewAll: false,
     });
 
-    expect(capabilities.canViewPerformanceApproval).toBe(true);
+    expect(capabilities.canViewPerformanceApproval).toBe(false);
     expect(capabilities.canOperatePerformanceApproval).toBe(false);
-    expect(capabilities.canViewReports).toBe(true);
-    expect(capabilities.canManageObjectives).toBe(true);
+    expect(capabilities.canViewReports).toBe(false);
+    expect(capabilities.canManageObjectives).toBe(false);
     expect(capabilities.identities).toEqual([]);
   });
 

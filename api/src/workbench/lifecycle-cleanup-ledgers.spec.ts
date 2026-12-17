@@ -2,7 +2,7 @@ import { SysRole } from '@prisma/client';
 import type { AuthUser } from '@/common/types/auth.types';
 import { lifecycleAttention } from './lifecycle-attention';
 
-const viewer: AuthUser = { id: 'viewer', name: 'Fictional lifecycle viewer', sysRole: SysRole.hr_user,
+const viewer: AuthUser = { id: 'viewer', name: 'Fictional lifecycle viewer', sysRole: SysRole.employee,
   deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: ['performance_lifecycle_view'] };
 function fixture(totals = [10, 20, 30, 40]) {
   return {
@@ -36,6 +36,8 @@ describe('four original terminated-ledger cleanup aggregates (new pure cases)', 
   it.each([
     { ...viewer, sysRole: SysRole.employee, hrCapabilities: [], canViewAll: true },
     { ...viewer, hrCapabilities: ['performance_lifecycle_delete'] },
+    { ...viewer, sysRole: SysRole.hr, hrCapabilities: [] },
+    { ...viewer, sysRole: SysRole.system_admin, hrCapabilities: [] },
   ])('does not infer cross-ledger cleanup visibility from all-data, delete-only, or cycle-owner scope', async actor => {
     const db = fixture();
     expect(await lifecycleAttention(db as never, actor)).toEqual([]);
@@ -45,9 +47,9 @@ describe('four original terminated-ledger cleanup aggregates (new pure cases)', 
     expect(db.assessmentTask.findMany.mock.calls[0][0].where).toMatchObject({ cycle: { hrOwnerId: 'viewer' }, lifecycleStatus: 'active' });
   });
 
-  it('uses the original global HR lifecycle-view policy without granting wage rights or reading domain detail', async () => {
+  it('uses explicit lifecycle-view permission independently of role without granting wage rights or reading domain detail', async () => {
     const db = fixture([0, 8, 0, 3]);
-    const rows = await lifecycleAttention(db as never, { ...viewer, sysRole: SysRole.hr, hrCapabilities: [] });
+    const rows = await lifecycleAttention(db as never, { ...viewer, sysRole: SysRole.employee, hrCapabilities: ['performance_lifecycle_view'] });
     expect(rows.map(row => row.id)).toEqual(['performance:cleanup:goal-changes', 'performance:cleanup:confirmations']);
     expect(Object.keys(db.goalChangeRequest)).toEqual(['count']);
     expect(Object.keys(db.improvementPlan)).toEqual(['count']);

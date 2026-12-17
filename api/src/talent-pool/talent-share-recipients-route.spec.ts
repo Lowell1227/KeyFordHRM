@@ -22,11 +22,11 @@ describe('分享接收人静态路由与既有维护权限', () => {
       getHandler: () => handler, getClass: () => TalentsController,
       switchToHttp: () => ({ getRequest: () => ({ user: { sysRole, hrCapabilities } }) }),
     }) as never;
-    for (const role of ['hr', 'system_admin']) expect(guard.canActivate(ctx(role))).toBe(true);
-    expect(guard.canActivate(ctx('hr_user', ['employee_archive_edit']))).toBe(true);
+    for (const role of ['employee', 'hr', 'system_admin']) expect(guard.canActivate(ctx(role, ['recruitment_manage']))).toBe(true);
     for (const role of ['employee', 'manager', 'dept_head', 'vp', 'hr_user']) {
       expect(() => guard.canActivate(ctx(role))).toThrow(ForbiddenException);
     }
     expect(() => guard.canActivate(ctx('hr_user', ['employee_archive_review']))).toThrow(ForbiddenException);
+    expect(() => guard.canActivate(ctx('employee', ['recruitment_edit']))).toThrow(ForbiddenException);
   });
 });

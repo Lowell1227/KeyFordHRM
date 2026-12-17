@@ -1,7 +1,8 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { BadRequestException } from '@nestjs/common';
 import { DepartmentsService } from './departments.service';
 
-const operator = {
+const operator = { authVersion: 0, loginMode: 'formal',
   id: 'operator-335',
   name: '余焱玲',
   sysRole: 'hr_user',
@@ -9,10 +10,10 @@ const operator = {
   hrCapabilities: ['organization_edit'],
 } as any;
 
-const hrAdmin = {
+const hrAdmin = { authVersion: 0, loginMode: 'formal',  hrCapabilities: ['organization_review'],
   id: 'hr-admin-1',
   name: '姚遥',
-  sysRole: 'hr',
+  sysRole: 'employee',
   deptId: 'dept-admin',
 } as any;
 
@@ -92,7 +93,7 @@ describe("DepartmentsService", () => {
           { id: 'dept-project', name: '项目中心', fullPath: '项目中心', parentId: null, company: 'fuede', isActive: true },
         ]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
     jest.spyOn(service, 'findAll').mockResolvedValue([
@@ -140,7 +141,7 @@ describe("DepartmentsService", () => {
           { id: 'dept-market', name: '市场部', fullPath: '市场部', parentId: null, company: 'fuede_sports', sortOrder: 3, isActive: true },
         ]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
     jest.spyOn(service, 'findAll').mockResolvedValue([{ ...created, memberCount: 0 }] as any);
@@ -185,7 +186,7 @@ describe("DepartmentsService", () => {
           company: 'fuede_sports', sortOrder: 1, isActive: true, leaderId: null, approverId: null,
         }]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.create({ name: '品牌组', parentId: 'dept-market' } as any, operator))
@@ -216,7 +217,7 @@ describe("DepartmentsService", () => {
         ]),
       },
       user: { count: jest.fn().mockResolvedValue(3) },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -265,7 +266,7 @@ describe("DepartmentsService", () => {
     };
     const prisma = {
       departmentChangeRequest: { findUnique: jest.fn().mockResolvedValue(request) },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -301,7 +302,7 @@ describe("DepartmentsService", () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))) };
     const service = new DepartmentsService(prisma as any);
 
     await service.approveChange(request.id, hrAdmin);
@@ -338,7 +339,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn() },
     };
     const service = new DepartmentsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await service.approveChange(request.id, hrAdmin);
@@ -380,7 +381,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn() },
     };
     const service = new DepartmentsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await service.approveChange(request.id, hrAdmin);
@@ -416,7 +417,7 @@ describe("DepartmentsService", () => {
       },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
-    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)) };
+    const prisma = { $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))) };
     const service = new DepartmentsService(prisma as any);
 
     await service.approveChange(request.id, hrAdmin);
@@ -434,7 +435,7 @@ describe("DepartmentsService", () => {
   it('普通 HR 即使有组织编辑能力也不能审核部门变更', async () => {
     const service = new DepartmentsService({} as any);
 
-    await expect(service.approveChange('change-1', operator)).rejects.toThrow('仅 HR 管理员可审核部门变更');
+    await expect(service.approveChange('change-1', operator)).rejects.toThrow('需要组织历史申请审核权限');
   });
 
   it('HR 管理员退回部门变更时只更新申请状态，不修改正式部门', async () => {
@@ -453,7 +454,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const prisma = {
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -516,7 +517,7 @@ describe("DepartmentsService", () => {
           children: [{ id: 'dept-child' }],
         }),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -555,7 +556,7 @@ describe("DepartmentsService", () => {
           members: [], children: [],
         }),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -614,7 +615,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
     const service = new DepartmentsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.approveChange(request.id, hrAdmin))
@@ -651,7 +652,7 @@ describe("DepartmentsService", () => {
       user: {
         findMany: jest.fn().mockResolvedValue([{ id: 'leader-1' }, { id: 'approver-1' }]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -684,7 +685,7 @@ describe("DepartmentsService", () => {
         }]),
       },
       user: { findMany: jest.fn().mockResolvedValue([{ id: 'leader-1' }, { id: 'approver-1' }]) },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     };
     const service = new DepartmentsService(prisma as any);
 
@@ -738,7 +739,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-own-approve' }) },
     };
     const service = new DepartmentsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.approveChange(ownRequest.id, hrAdmin)).resolves.toMatchObject({
@@ -764,7 +765,7 @@ describe("DepartmentsService", () => {
       auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-own-reject' }) },
     };
     const service = new DepartmentsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.rejectChange(ownRequest.id, '信息不完整', hrAdmin)).resolves.toEqual(ownRequest);
@@ -793,7 +794,7 @@ describe("DepartmentsService", () => {
           leaderId: null, approverId: null, isActive: true,
         }]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.updateStructure('dept-1', { name: '新项目部' }, operator))
@@ -817,7 +818,7 @@ describe("DepartmentsService", () => {
           leaderId: null, approverId: null, isActive: true,
         }]),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [operator, hrAdmin]))),
     } as any);
 
     await expect(service.updateStructure('dept-1', { name: '新项目部' }, operator))

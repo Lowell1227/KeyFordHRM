@@ -44,9 +44,9 @@ describe('local recruitment demands: isolated HTTP and PostgreSQL', () => {
       ['Synthetic dual-capability operator', ['recruitment_edit', 'recruitment_demand_review']],
       ['Synthetic local demand viewer', ['recruitment_view']],
       ['Synthetic narrow hiring confirmer', ['talent_hiring_confirm']],
-    ].map(([name, hrCapabilities]) => db.user.create({ data: { name: name as string, sysRole: 'employee', status: 'active', hrCapabilities: hrCapabilities as string[] } })));
+    ].map(([name, hrCapabilities]) => db.user.create({ data: { accountAccessState: 'enabled', name: name as string, sysRole: 'employee', status: 'active', hrCapabilities: hrCapabilities as string[] } })));
     [editor, secondEditor, reviewer, selfReviewer, reader, hiringConfirmer] = accounts.map(account => ({ id: account.id, name: account.name, sysRole: account.sysRole,
-      hrCapabilities: account.hrCapabilities, deptId: null, isAssessorOnly: false, canViewAll: false }));
+      hrCapabilities: account.hrCapabilities, deptId: null, isAssessorOnly: false, canViewAll: false, loginMode: 'formal' as const, authVersion: 0 }));
     for (const actor of [editor, secondEditor, reviewer, selfReviewer, reader, hiringConfirmer]) identities.set(actor.id, actor);
     departmentId = (await db.department.create({ data: { name: 'Synthetic local department' } })).id;
     positionId = (await db.position.create({ data: { code: 'LOCAL-SYN', name: 'Synthetic local position' } })).id;

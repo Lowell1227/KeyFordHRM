@@ -1,9 +1,10 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { ConflictException } from '@nestjs/common';
 import { SysRole } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { selectEmploymentAt } from './employment-timeline';
 
-const operator = { id: 'synthetic-reviewer', sysRole: SysRole.hr } as any;
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'synthetic-reviewer', sysRole: SysRole.hr } as any;
 
 // Keep dates in Jest's realm so the service sees the same Date type as Prisma returns.
 function clone<T>(value: T): T {
@@ -108,7 +109,7 @@ function fixture(talentCandidateId: string | null = null, currentFrom = '2024-01
     $transaction: async (run: any) => {
       enterWrite();
       const local = clone(state);
-      const result = await run(client(() => local, true));
+      const result = await run(withModuleActors(client(() => local, true), [operator]));
       if (transactionError) throw transactionError;
       state = local;
       return result;

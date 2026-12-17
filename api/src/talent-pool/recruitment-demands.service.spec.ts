@@ -5,8 +5,8 @@ import type { RecruitmentDemandSource } from './recruitment-demands.types';
 import { RecruitmentDemandIntentOptionsQueryDto, RecruitmentDemandOptionsQueryDto, RecruitmentDemandQueryDto } from './recruitment-demands.dto';
 import { randomUUID } from 'node:crypto';
 
-const actor = { id: 'editor', name: 'Synthetic editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] };
-const user = { id: actor.id } as AuthUser;
+const actor = { id: 'editor', name: 'Synthetic editor', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'], accountType: 'employee', accountAccessState: 'enabled', authVersion: 0 };
+const user = { id: actor.id, authVersion: 0, loginMode: 'formal' } as AuthUser;
 const sourceFixture = (changes = {}): RecruitmentDemandSource => ({ organizationKey: 'fictional-org', processCode: 'fictional-form', instanceId: 'instance-1',
   status: 'approved', rawDepartment: 'Synthetic department', rawPosition: 'Synthetic position', rawHeadcount: '2 people',
   approvedAt: '2026-11-24T01:00:00.000Z', sourceCreatedAt: null, sourceUpdatedAt: null, sourceLink: null, mainInstanceId: null, bizAction: null, ...changes });

@@ -11,7 +11,7 @@ import type { AuthUser } from '@/common/types/auth.types';
  */
 
 const HR: AuthUser = {
-  id: 'hr-1', name: 'HR', sysRole: 'hr' as never,
+  id: 'hr-1', name: 'Synthetic recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_manage', 'recruitment_export'], loginMode: 'formal', authVersion: 0,
   deptId: null, isAssessorOnly: false, canViewAll: false,
 };
 
@@ -34,7 +34,7 @@ function buildPrisma() {
       create: jest.fn(),
       update: jest.fn(),
     },
-    user: { findMany: jest.fn(), findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active', archivedAt: null, deletedAt: null }), findFirst: jest.fn().mockResolvedValue({ id: HR.id }) },
+    user: { findMany: jest.fn(), findUnique: jest.fn().mockResolvedValue({ ...HR, accountType: 'employee', accountAccessState: 'enabled', status: 'active', archivedAt: null, deletedAt: null }), findFirst: jest.fn().mockResolvedValue({ id: HR.id }) },
     auditLog: { create: jest.fn() },
     talentInterview: { findMany: jest.fn().mockResolvedValue([]) },
     employeeDataChangeRequest: { findMany: jest.fn().mockResolvedValue([]) },

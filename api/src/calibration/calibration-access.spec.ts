@@ -3,8 +3,8 @@ import { Prisma } from '@prisma/client';
 import { CalibrationService } from './calibration.service';
 
 describe('calibration cycle owner scope', () => {
-  const owner: any = { id: 'owner', sysRole: 'hr_user', hrCapabilities: ['cycle_plan_edit'] };
-  const hr: any = { id: 'hr', sysRole: 'hr' };
+  const owner: any = { id: 'owner', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['cycle_plan_edit'] };
+  const hr: any = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['performance_calibration'] };
   const cycle = { id: 'cycle', name: '虚拟周期', hrOwnerId: 'owner', createdBy: 'creator',
     gradeAMaxRatio: new Prisma.Decimal(0.2), gradeBMaxRatio: new Prisma.Decimal(0.4),
     gradeCMaxRatio: new Prisma.Decimal(0.3), gradeDMaxRatio: new Prisma.Decimal(0.1) };
@@ -14,7 +14,7 @@ describe('calibration cycle owner scope', () => {
     gradeResult: { calculatedScore: new Prisma.Decimal(90), rawGrade: 'A', calibratedGrade: null },
     periods: [], indicatorInstances: [], flowRecords: [] });
   function setup(tasks = [task(), task('owner')]) {
-    const tx: any = { $queryRaw: jest.fn(), assessmentCycle: { findUnique: jest.fn().mockResolvedValue(cycle) },
+    const tx: any = { $queryRaw: jest.fn(), user: { findUnique: jest.fn(async ({where}) => { const actor = where.id === owner.id ? owner : where.id === hr.id ? hr : null; return actor ? { ...actor, status: 'active', accountType: 'employee', accountAccessState: 'enabled', deletedAt: null, archivedAt: null, isAssessorOnly: false } : null; }) }, assessmentCycle: { findUnique: jest.fn().mockResolvedValue(cycle) },
       assessmentTask: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, gradeResult: { updateMany: jest.fn() } };
     const prisma: any = { assessmentCycle: { findUnique: jest.fn().mockResolvedValue(cycle), findMany: jest.fn().mockResolvedValue([cycle]) },
       assessmentTask: { findMany: jest.fn().mockResolvedValue(tasks), findFirst: jest.fn().mockResolvedValue(tasks[0]) },

@@ -52,7 +52,10 @@ export class WorkbenchService {
   private async personnel(actor: AuthUser): Promise<OperationRows> {
     const review = !actor.isAssessorOnly && hasHrCapability(actor, 'employee_archive_review');
     const edit = !actor.isAssessorOnly && hasHrCapability(actor, 'employee_archive_edit');
-    const result: OperationRows = { visible: review || edit, actionable: [], attention: [] };
+    const lifecycle = hasHrCapability(actor, 'employee_lifecycle_manage');
+    const archive = hasHrCapability(actor, 'employee_archive_view');
+    const confirmation = hasHrCapability(actor, 'confirmation_manage');
+    const result: OperationRows = { visible: review || edit || lifecycle || archive || confirmation, actionable: [], attention: [] };
     if (!result.visible) return result;
     const pending = review ? await allOperationPages((page, pageSize) => this.reviews.findAll({ page, pageSize, status: 'pending' })) : [];
     const pendingIds = new Set<string>();
@@ -74,7 +77,7 @@ export class WorkbenchService {
         title: `${row.employee} · ${digestKinds[row.kind]}`, status: row.kind, nextAction: row.next,
         dueAt: row.due, path: row.link,
         ...(['arrival', 'returned', 'resignation'].includes(row.kind) ? { requestId: row.id } : {}) };
-      (row.kind === 'arrival' && review || row.kind === 'returned' && edit ? result.actionable : result.attention).push(item);
+      (row.kind === 'arrival' && lifecycle || row.kind === 'returned' && (edit || lifecycle) ? result.actionable : result.attention).push(item);
     }
     return result;
   }

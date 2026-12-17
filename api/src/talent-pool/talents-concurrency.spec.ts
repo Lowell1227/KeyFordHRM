@@ -4,7 +4,7 @@ import type { AuthUser } from '@/common/types/auth.types';
 import { TalentsService } from './talents.service';
 import { talentEditVersion } from './talent-edit-version';
 
-const operator = { id: 'hr-editor' } as AuthUser;
+const operator = { id: 'recruitment-editor', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 
 function fixture() {
   const before = {
@@ -22,7 +22,7 @@ function fixture() {
   });
   const tx = {
     $queryRaw: jest.fn(async (sql: TemplateStringsArray, ..._values: unknown[]) => { trace.push(sql.join('').includes('FROM users') ? 'actor-lock' : 'lock'); return [{ id: row.id }]; }),
-    user: { findUnique: jest.fn().mockResolvedValue({ id: operator.id, sysRole: 'hr', status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false }) },
+    user: { findUnique: jest.fn().mockResolvedValue({ ...operator, status: 'active', accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null, isAssessorOnly: false }) },
     talentCandidate: { findFirst: read, update: write },
     auditLog: { create: jest.fn() },
   };

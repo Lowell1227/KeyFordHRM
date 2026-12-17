@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { BadRequestException, ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Prisma, SysRole } from '@prisma/client';
 import { AuthUser } from '@/common/types/auth.types';
@@ -30,7 +31,7 @@ function fixture() {
       'manager-1': { id: 'manager-1', status: 'active', accountType: 'employee', deletedAt: null, directManagerId: null },
     },
   };
-  const operator: AuthUser = { id: 'synthetic-reviewer', name: 'Reviewer', sysRole: SysRole.hr_user,
+  const operator: AuthUser = { authVersion: 0, loginMode: 'formal' as const,  id: 'synthetic-reviewer', name: 'Reviewer', sysRole: SysRole.hr_user,
     deptId: null, isAssessorOnly: false, canViewAll: true, hrCapabilities: ['employee_archive_review'] };
   const commitFailures = new Map<number, unknown>();
   const attempts: Array<{ reads: string[]; writes: number; audits: number }> = [];
@@ -75,7 +76,7 @@ function fixture() {
       auditLog: { create: async ({ data }: any) => { observed.audits++; draft.audits.push(data); return data; } },
     };
     try {
-      const result = await run(tx);
+      const result = await run(withModuleActors(tx, [operator]));
       if (commitFailures.has(attempt)) throw commitFailures.get(attempt);
       state = draft;
       return result;

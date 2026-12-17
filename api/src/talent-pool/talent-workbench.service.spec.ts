@@ -4,10 +4,11 @@ import { TalentWorkbenchService } from './talent-workbench.service';
 import { PaginationDto } from '@/common/dto/pagination.dto';
 
 const now = new Date('2026-11-22T02:00:00.000Z');
-const user = { id: 'actor', sysRole: 'system_admin', canViewAll: true } as AuthUser;
+const user = { id: 'actor', sysRole: 'employee', canViewAll: false, loginMode: 'formal', authVersion: 0 } as AuthUser;
 
 function setup(actorOverrides: Record<string, unknown> = {}) {
-  const actor = { id: user.id, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'],
+  const actor = { id: user.id, sysRole: 'employee', hrCapabilities: ['recruitment_edit', 'employee_lifecycle_manage'],
+    authVersion: 0, accountType: 'employee', accountAccessState: 'enabled',
     status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false, ...actorOverrides };
   const tx = {
     user: { findUnique: jest.fn().mockResolvedValue(actor), findMany: jest.fn().mockResolvedValue([]) },
@@ -162,7 +163,7 @@ describe('recruitment workbench read projection', () => {
   });
 
   it.each(['hr', 'system_admin'])('keeps %s follow-ups and interviews personal while onboarding follows handling authority', async sysRole => {
-    const { sut, tx } = setup({ sysRole, hrCapabilities: [] });
+    const { sut, tx } = setup({ sysRole, hrCapabilities: ['recruitment_edit', 'employee_lifecycle_manage'] });
     await sut.getWorkbench(user);
     expect(tx.talentCandidate.count).toHaveBeenCalledWith({ where: {
       deletedAt: null, AND: [
@@ -242,20 +243,20 @@ describe('recruitment workbench read projection', () => {
   });
 
   it('retains exact interview application identity only for recruitment readers', async () => {
-    const { sut, tx } = setup({ hrCapabilities: ['employee_archive_review'] });
+    const { sut, tx } = setup({ hrCapabilities: ['recruitment_view'] });
     tx.talentInterview.count.mockResolvedValue(1);
     tx.talentInterview.findMany.mockResolvedValue([{ id: 'invitation', candidateId: 'candidate', applicationId: 'position-two',
       candidateNameSnapshot: 'Snapshot', startsAt: now, application: { positionName: 'Position two' } }]);
     const result = await sut.getWorkbench(user);
-    expect(result.groups.map(group => group.key)).toEqual(['interview', 'feedback', 'entry_overdue']);
+    expect(result.groups.map(group => group.key)).toEqual(['interview', 'feedback']);
     expect(result.groups[0].items[0]).toEqual({ id: 'invitation', title: 'Snapshot', subtitle: 'Position two',
       candidateId: 'candidate', applicationId: 'position-two', date: now.toISOString() });
     expect(tx.talentCandidate.findMany).not.toHaveBeenCalled();
-    expect(tx.talentApplication.findMany).toHaveBeenCalledTimes(1);
+    expect(tx.talentApplication.findMany).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['hr', [], true], ['system_admin', [], false],
+    ['hr', [], false], ['system_admin', [], false],
     ['employee', ['talent_hiring_confirm'], true], ['hr_user', ['employee_archive_review'], false],
   ])('keeps narrow hiring confirmation authority for %s with %j', async (sysRole, hrCapabilities, expected) => {
     const { sut, tx } = setup({ sysRole, hrCapabilities });
@@ -267,7 +268,7 @@ describe('recruitment workbench read projection', () => {
   });
 
   it('links hiring and onboarding to the exact application, not a different position on the candidate', async () => {
-    const { sut, tx } = setup({ sysRole: 'hr' });
+    const { sut, tx } = setup({ hrCapabilities: ['recruitment_edit', 'employee_lifecycle_manage', 'talent_hiring_confirm'] });
     tx.talentApplication.count.mockResolvedValue(1);
     tx.talentApplication.findMany.mockResolvedValue([{ id: 'position-two', candidateId: 'candidate',
       candidate: { name: 'Candidate' }, positionName: 'Position two', hiringRequestedAt: now, expectedEntryDate: new Date('2026-12-02') }]);
@@ -317,7 +318,7 @@ describe('recruitment workbench read projection', () => {
   });
 
   it('counts all matching rows independently of the stable first-five selection in every group', async () => {
-    const { sut, tx, prisma } = setup({ sysRole: 'hr' });
+    const { sut, tx, prisma } = setup({ hrCapabilities: ['recruitment_edit', 'employee_lifecycle_manage', 'talent_hiring_confirm'] });
     for (const delegate of [tx.talentCandidate, tx.talentInterview, tx.talentApplication, tx.recruitmentIntake, tx.recruitmentDemand]) {
       delegate.count.mockResolvedValue(9);
     }
@@ -385,7 +386,7 @@ describe('recruitment workbench read projection', () => {
   });
 
   it('keeps admin intake reminders owner-only and fails visibly if intake reads fail', async () => {
-    const { sut, tx } = setup({ sysRole: 'system_admin', hrCapabilities: [] });
+    const { sut, tx } = setup({ sysRole: 'employee', hrCapabilities: ['recruitment_edit'] });
     tx.recruitmentIntake.count.mockRejectedValue(new Error('intake source unavailable'));
     await expect(sut.getWorkbench(user)).rejects.toThrow('intake source unavailable');
     for (const [query] of tx.recruitmentIntake.count.mock.calls as any[]) expect(query.where.ownerId).toBe(user.id);
@@ -418,8 +419,8 @@ describe('recruitment workbench read projection', () => {
     expect(query.where).toMatchObject({ stage: { in: ['accepted', 'onboarding'] }, candidate: { deletedAt: null }, AND: [{ ownerId: user.id }] });
   });
 
-  it('lets personnel reviewers locate the original active intake without giving narrow roles an arrival queue', async () => {
-    const { sut, tx } = setup({ hrCapabilities: ['employee_archive_review'] });
+  it('lets lifecycle handlers locate the original active intake without giving narrow roles an arrival queue', async () => {
+    const { sut, tx } = setup({ hrCapabilities: ['employee_lifecycle_manage'] });
     tx.talentApplication.findMany.mockResolvedValue([{ id: 'app', candidateId: 'candidate', ownerId: 'other', stage: 'onboarding',
       candidate: { name: 'Synthetic', deletedAt: null }, positionName: 'Position', expectedEntryDate: now,
       onboardingRequests: [{ id: 'original-intake', intakeType: 'new_hire', onboardingStatus: 'pending_entry', recordStatus: 'submitted',

@@ -1,8 +1,9 @@
+import { moduleActorFixture, withModuleActors } from '../../test/helpers/module-actors';
 import { ForbiddenException } from '@nestjs/common';
 import { AuthUser } from '@/common/types/auth.types';
 import { AppealsService } from './appeals.service';
 
-const hr = { id: 'hr', name: 'HR', sysRole: 'hr' } as AuthUser;
+const hr = { id: 'hr', name: 'Synthetic appeal handler', sysRole: 'employee', hrCapabilities: ['cycle_plan_edit', 'performance_publish'], deptId: null, isAssessorOnly: false, canViewAll: false, authVersion: 0, loginMode: 'formal' } as AuthUser;
 const employee = { id: 'employee', name: 'Employee', sysRole: 'employee' } as AuthUser;
 
 describe('AppealsService HR personnel ledger', () => {
@@ -10,7 +11,7 @@ describe('AppealsService HR personnel ledger', () => {
     const db = { hrAppealRecord: { findMany: jest.fn(), count: jest.fn() } };
     const service = new AppealsService(db as any);
     await expect(service.findAll({} as any, employee)).rejects.toBeInstanceOf(ForbiddenException);
-    await expect(service.findAll({} as any, { ...hr, sysRole: 'system_admin' } as AuthUser)).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(service.findAll({} as any, { ...hr, sysRole: 'system_admin', hrCapabilities: [] } as AuthUser)).rejects.toBeInstanceOf(ForbiddenException);
     expect(db.hrAppealRecord.findMany).not.toHaveBeenCalled();
   });
 
@@ -36,6 +37,7 @@ describe('AppealsService HR personnel ledger', () => {
       }) },
       auditLog: { create: jest.fn().mockResolvedValue({}) },
     };
+    withModuleActors(tx, [hr]);
     const db = {
       $transaction: (callback: (client: typeof tx) => Promise<unknown>) => callback(tx),
       hrAppealRecord: { findUnique: jest.fn(async () => ({
@@ -54,4 +56,29 @@ describe('AppealsService HR personnel ledger', () => {
     expect(result.content).toBe('希望核查评分依据');
     expect(result).not.toHaveProperty('subject');
   });
+  it.each(['create', 'update'] as const)('%s rechecks both grants and session before writes', async operation => {
+    for (const change of [{ hrCapabilities: ['cycle_plan_edit'] }, { hrCapabilities: ['performance_publish'] }, { authVersion: 1 }]) {
+      const current = moduleActorFixture({ ...hr, ...change });
+      const tx = {
+        $queryRaw: jest.fn().mockResolvedValue([{ id: 'record' }]),
+        user: { findUnique: jest.fn(async () => current), findFirst: jest.fn(async () => ({ id: 'employee' })) },
+        hrAppealRecord: {
+          findUnique: jest.fn(async () => ({ id: 'record' })),
+          create: jest.fn(async () => ({ id: 'record' })), update: jest.fn(async () => ({ id: 'record' })),
+        },
+        auditLog: { create: jest.fn() },
+      };
+      const db = { $transaction: async (run: any) => run(tx) };
+      const service = new AppealsService(db as any);
+      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'record' } as any);
+      const dto = { employeeId: 'employee', receivedAt: '2026-09-14', content: 'Synthetic record' } as any;
+      await expect(operation === 'create' ? service.create(dto, hr) : service.update('record', dto, hr))
+        .rejects.toBeInstanceOf(ForbiddenException);
+      expect(tx.hrAppealRecord.create).not.toHaveBeenCalled();
+      expect(tx.hrAppealRecord.update).not.toHaveBeenCalled();
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
+      if (operation === 'update') expect(tx.$queryRaw).toHaveBeenCalled();
+    }
+  });
+
 });

@@ -201,7 +201,7 @@ export class CyclesController {
   }
 
   @Post(':id/review')
-  @Roles(SysRole.hr)
+  @HrCapabilities('cycle_plan_review')
   review(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReviewCycleDto,
@@ -212,7 +212,7 @@ export class CyclesController {
 
   @Post(':id/review-reminder')
   @HttpCode(200)
-  @Roles(SysRole.hr_user)
+  @HrCapabilities('cycle_plan_edit')
   remindCycleReview(
     @Param('id', ParseUUIDPipe) id: string,
     @CurrentUser() user: AuthUser,

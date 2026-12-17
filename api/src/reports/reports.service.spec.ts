@@ -12,7 +12,8 @@ function makeViewer(overrides: Partial<AuthUser> = {}): AuthUser {
   return {
     id: 'viewer-1',
     name: 'Viewer',
-    sysRole: SysRole.hr,
+    sysRole: SysRole.employee,
+    hrCapabilities: ['performance_lifecycle_view'],
     deptId: null,
     isAssessorOnly: false,
     canViewAll: false,
@@ -152,7 +153,7 @@ describe('ReportsService', () => {
     it.each([SysRole.employee, SysRole.hr, SysRole.system_admin, SysRole.chairman])(
       'excludes own unpublished result before statistics without enlarging the %s viewer scope',
       async (sysRole) => {
-        const viewer = makeViewer({ sysRole, canViewAll: sysRole === SysRole.chairman });
+        const viewer = makeViewer({ sysRole, hrCapabilities: sysRole === SysRole.employee ? [] : ['performance_lifecycle_view'], canViewAll: sysRole === SysRole.chairman });
         const own = resultTask('own-hidden', viewer.id, TaskStatus.hr_calibration, 'A');
         const managed = { ...resultTask('managed', 'employee-managed', TaskStatus.hr_calibration, 'C'), managerId: viewer.id };
         const unrelated = resultTask('unrelated', 'employee-unrelated', TaskStatus.hr_calibration, 'B');
@@ -170,7 +171,7 @@ describe('ReportsService', () => {
     it.each([TaskStatus.manager_scoring, TaskStatus.dept_review, TaskStatus.hr_calibration, TaskStatus.approval])(
       'does not reveal an own %s result by probing each grade filter',
       async (status) => {
-        const viewer = makeViewer({ sysRole: SysRole.employee });
+        const viewer = makeViewer({ sysRole: SysRole.employee, hrCapabilities: [] });
         useTasks([resultTask('own-hidden', viewer.id, status, 'A')]);
         dataScope.getVisibleEmployeeFilter.mockResolvedValue({ id: viewer.id });
 
@@ -186,7 +187,7 @@ describe('ReportsService', () => {
     it.each([TaskStatus.published, TaskStatus.confirmed, TaskStatus.appealing, TaskStatus.closed])(
       'retains an own %s result and matching grade filter',
       async (status) => {
-        const viewer = makeViewer({ sysRole: SysRole.employee });
+        const viewer = makeViewer({ sysRole: SysRole.employee, hrCapabilities: [] });
         useTasks([resultTask('own-published', viewer.id, status, 'A')]);
         dataScope.getVisibleEmployeeFilter.mockResolvedValue({ id: viewer.id });
 
@@ -306,7 +307,7 @@ describe('ReportsService', () => {
       const result = await service.getCycleSummary(
         'cycle-1',
         {},
-        makeViewer({ id: 'vp-1', sysRole: SysRole.employee }),
+        makeViewer({ id: 'vp-1', sysRole: SysRole.employee, hrCapabilities: [] }),
       );
 
       const summary = result as Exclude<typeof result, StreamableFile>;
@@ -607,7 +608,7 @@ describe('ReportsService', () => {
       prisma.performanceArchive.findMany.mockResolvedValue([]);
       prisma.gradeResult.findMany.mockResolvedValue([]);
 
-      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee }));
+      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee, hrCapabilities: [] }));
       expect(result).toEqual([]);
     });
 
@@ -616,7 +617,7 @@ describe('ReportsService', () => {
       prisma.performanceArchive.findMany.mockResolvedValue([]);
       prisma.gradeResult.findMany.mockResolvedValue([]);
 
-      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'mgr-1', sysRole: SysRole.manager }));
+      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'mgr-1', sysRole: SysRole.manager, hrCapabilities: [] }));
       expect(result).toEqual([]);
       expect(prisma.user.findUnique).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'emp-1' } }),
@@ -629,7 +630,7 @@ describe('ReportsService', () => {
       prisma.performanceArchive.findMany.mockResolvedValue([]);
       prisma.gradeResult.findMany.mockResolvedValue([]);
 
-      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'mgr-x', sysRole: SysRole.manager }));
+      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'mgr-x', sysRole: SysRole.manager, hrCapabilities: [] }));
       expect(result).toEqual([]);
       expect(prisma.assessmentTask.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({ where: expect.objectContaining({ employeeId: 'emp-1', managerId: 'mgr-x' }) }),
@@ -653,7 +654,7 @@ describe('ReportsService', () => {
       prisma.assessmentTask.findFirst.mockResolvedValue(null);
 
       await expect(
-        service.getEmployeeArchive('emp-1', makeViewer({ id: 'other', sysRole: SysRole.employee })),
+        service.getEmployeeArchive('emp-1', makeViewer({ id: 'other', sysRole: SysRole.employee, hrCapabilities: [] })),
       ).rejects.toThrow(ForbiddenException);
     });
 
@@ -667,7 +668,7 @@ describe('ReportsService', () => {
         },
       ]);
 
-      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee }));
+      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee, hrCapabilities: [] }));
 
       expect(result).toHaveLength(1);
       expect(result[0].grade).toBe('A');
@@ -689,7 +690,7 @@ describe('ReportsService', () => {
         },
       ]);
 
-      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee }));
+      const result = await service.getEmployeeArchive('emp-1', makeViewer({ id: 'emp-1', sysRole: SysRole.employee, hrCapabilities: [] }));
 
       expect(result).toHaveLength(1);
       expect(result[0].grade).toBe('A');

@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
@@ -31,7 +32,7 @@ describe('archive review permissions across the route and review service', () =>
     },
     auditLog: { create: jest.fn(async ({ data }: any) => { audited.push(data); return data; }) },
   };
-  const db = { $transaction: jest.fn(async (run: any) => run(tx)) };
+  const db = { $transaction: jest.fn(async (run: any) => run(withModuleActors(tx, () => [actor]))) };
   const service = new EmployeeDataReviewsService(db as any);
   const onboarding = { confirmArrival: jest.fn(async (_id: string, input: any, operator: AuthUser) => ({
     id: reviewId, ...input, arrivalConfirmedById: operator.id, onboardingStatus: 'effective',
@@ -63,14 +64,13 @@ describe('archive review permissions across the route and review service', () =>
     audited.length = 0;
     actor = { id: 'synthetic-reviewer', name: '审核员', sysRole: SysRole.hr_user,
       deptId: 'reviewer-department', isAssessorOnly: false, canViewAll: false,
-      hrCapabilities: ['employee_archive_review'] };
+      hrCapabilities: ['employee_archive_review'], authVersion: 0, loginMode: 'formal' };
     review = { id: reviewId, requestVersion: 1, userId: 'synthetic-employee-in-other-department', recordStatus: 'submitted',
       archivedAt: null, profileReviewStatus: 'pending', performanceReviewStatus: 'not_required' };
   });
 
-  it.each([SysRole.hr_user, SysRole.hr, SysRole.system_admin])('lets the existing reviewer capability or administrator %s return a pending archive with audit', async role => {
+  it.each([SysRole.employee, SysRole.hr_user, SysRole.hr, SysRole.system_admin])('lets the existing reviewer capability or administrator %s return a pending archive with audit', async role => {
     actor.sysRole = role;
-    if (role !== SysRole.hr_user) actor.hrCapabilities = [];
     const response = await reject().expect(201);
     expect(response.body).toEqual({ succeeded: [{ requestId: reviewId, scopes: ['profile', 'performance'] }], failed: [] });
     expect(review).toMatchObject({ profileReviewStatus: 'rejected', profileReviewedById: actor.id,
@@ -82,7 +82,7 @@ describe('archive review permissions across the route and review service', () =>
   it.each([
     { role: SysRole.hr_user, capabilities: [] },
     { role: SysRole.hr_user, capabilities: ['employee_archive_edit'] },
-    { role: SysRole.employee, capabilities: ['employee_archive_review'] },
+    { role: SysRole.employee, capabilities: [] },
   ])('denies a non-reviewer at the route and service ($role, $capabilities)', async ({ role, capabilities }) => {
     actor.sysRole = role;
     actor.hrCapabilities = capabilities;
@@ -113,7 +113,8 @@ describe('archive review permissions across the route and review service', () =>
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
-  it('exposes arrival confirmation to a review-only actor with strict body validation', async () => {
+  it('exposes arrival confirmation only to an explicit lifecycle actor with strict body validation', async () => {
+    actor.hrCapabilities = ['employee_lifecycle_manage'];
     const route = `/employee-archives/applications/${reviewId}/confirm-arrival`;
     await request(app.getHttpServer()).post(route).send({ arrivalDate: '2026-11-10', requestVersion: 2 }).expect(201);
     expect(onboarding.confirmArrival).toHaveBeenCalledWith(reviewId, expect.objectContaining({ arrivalDate: '2026-11-10', requestVersion: 2 }), actor);
@@ -125,10 +126,10 @@ describe('archive review permissions across the route and review service', () =>
     expect(onboarding.confirmArrival).toHaveBeenCalledTimes(1);
   });
 
-  it('date correction requires edit capability and returns to review', async () => {
+  it('date correction requires lifecycle capability and returns to review', async () => {
     const route = `/employee-archives/applications/${reviewId}/arrival-date`;
     await request(app.getHttpServer()).patch(route).send({ arrivalDate: '2026-11-10', requestVersion: 2 }).expect(403);
-    actor.hrCapabilities = ['employee_archive_edit'];
+    actor.hrCapabilities = ['employee_lifecycle_manage'];
     await request(app.getHttpServer()).patch(route).send({ arrivalDate: '2026-11-10', requestVersion: 2 }).expect(200);
     expect(onboarding.reviseArrivalDate).toHaveBeenCalledTimes(1);
   });

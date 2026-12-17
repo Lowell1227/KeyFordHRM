@@ -1,5 +1,6 @@
 import http from './http';
 import type { CurrentUser } from '@/types/api.types';
+import { hasModuleCapability } from '@/utils/module-permissions';
 
 export type LifecycleKind = 'task' | 'goal_change' | 'improvement_plan' | 'confirmation';
 export type LifecycleStatus = 'active' | 'terminated' | 'deleted';
@@ -37,8 +38,7 @@ export function canViewLifecycleHistory(user: CurrentUser | null): boolean {
   return !!user;
 }
 export function canViewLifecycleLedger(user: CurrentUser | null): boolean {
-  return !!user && !user.isAssessorOnly && (['hr', 'system_admin'].includes(user.sysRole)
-    || (user.sysRole === 'hr_user' && !!user.hrCapabilities?.includes('performance_lifecycle_view')));
+  return hasModuleCapability(user, 'performance_lifecycle_view');
 }
 export function lifecycleLabel(record: LifecycleMetadata): string {
   return record.lifecycleStatus === 'terminated' ? '已终止' : record.lifecycleStatus === 'deleted' ? '已删除' : '';

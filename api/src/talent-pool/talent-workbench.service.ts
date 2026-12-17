@@ -50,7 +50,7 @@ export function recruitmentEntryOverdueScope(actor: RecruitmentActor): Prisma.Ta
   if (!isCurrentRecruitmentActor(actor)) return null;
   const scopes: Prisma.TalentApplicationWhereInput[] = [];
   if (canEditRecruitment(actor)) scopes.push({ ownerId: actor.id });
-  if (hasHrCapability(actor, 'employee_archive_edit') || hasHrCapability(actor, 'employee_archive_review')) {
+  if (hasHrCapability(actor, 'employee_lifecycle_manage')) {
     scopes.push({ onboardingRequests: { some: { AND: [activeEntryRequest, { OR: [
       { sourceSystem: null }, { sourceSystem: { not: 'archive_assistant_pilot' } }, { createdById: actor.id },
     ] }] } } });
@@ -98,7 +98,7 @@ export async function readRecruitmentEntryOverdue(tx: Prisma.TransactionClient, 
       const employee = proposed?.employee;
       date = calendarDate(employee?.[request.intakeType === 'reentry' ? 'effectiveDate' : 'effectiveFrom'] ?? employee?.entryDate);
     }
-    const canOpenIntake = request && (hasHrCapability(actor, 'employee_archive_edit') || hasHrCapability(actor, 'employee_archive_review'))
+    const canOpenIntake = request && (hasHrCapability(actor, 'employee_lifecycle_manage'))
       && (request.sourceSystem !== 'archive_assistant_pilot' || request.createdById === actor.id);
     return date && date < today ? [{ id: row.id, candidateId: row.candidateId, ownerId: row.ownerId,
       title: row.candidate.name, subtitle: row.positionName, date, requestId: canOpenIntake ? request.id : undefined }] : [];
@@ -138,7 +138,7 @@ export class TalentWorkbenchService {
       if (hasTalentHiringConfirm(actor)) groups.push(this.applications(tx, 'hiring_review', {
         stage: 'hiring_review', hiringRequestedById: { not: actor.id },
       }));
-      if (canWriteRecruitment(actor)) groups.push(this.onboarding(tx, now));
+      if (hasHrCapability(actor, 'employee_lifecycle_manage')) groups.push(this.onboarding(tx, now));
       if (recruitmentEntryOverdueScope(actor)) groups.push(this.entryOverdue(tx, actor, now));
       if (canReviewRecruitmentDemand(actor)) groups.push(this.demands(tx, 'demand_review', actor));
       if (canEditRecruitment(actor)) groups.push(this.demands(tx, 'demand_returned', actor));
@@ -151,7 +151,7 @@ export class TalentWorkbenchService {
       const actor = await tx.user.findUnique({ where: { id: user.id }, select: {
         id: true, sysRole: true, hrCapabilities: true, status: true, archivedAt: true, deletedAt: true, isAssessorOnly: true,
       } });
-      if (!actor || !canWriteRecruitment(actor)) throw new ForbiddenException('无权限办理入职交接');
+      if (!actor || !hasHrCapability(actor, 'employee_lifecycle_manage')) throw new ForbiddenException('无权限办理入职交接');
       const { items, total } = await this.onboarding(tx, new Date(), query);
       return { items, total, page: query.page, pageSize: query.pageSize };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
@@ -191,7 +191,7 @@ export class TalentWorkbenchService {
     const selected = rows.slice(0, 5);
     const names = selected.length ? new Map((await tx.user.findMany({ where: { id: { in: [...new Set(selected.map(row => row.ownerId))] } },
       select: { id: true, name: true } })).map(row => [row.id, row.name])) : new Map<string, string>();
-    const canOpenIntake = hasHrCapability(actor, 'employee_archive_edit') || hasHrCapability(actor, 'employee_archive_review');
+    const canOpenIntake = hasHrCapability(actor, 'employee_lifecycle_manage');
     return { key: 'entry_overdue', total: rows.length, items: selected.map(({ requestId, ownerId, ...row }) => ({
       ...row, applicationId: row.id, ownerName: names.get(ownerId) ?? null,
       ...(canOpenIntake && requestId ? { onboardingRequestId: requestId } : {}),

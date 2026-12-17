@@ -15,6 +15,7 @@ import type { PayrollGrantDraft, PayrollGrantEvent, PayrollGrantOptions, Payroll
 import { payrollGrantLabels } from '@/types/payroll-grants.types';
 import { grantDraftErrors } from './payroll-grants-form';
 import PayrollGrantDetails from './PayrollGrantDetails.vue';
+import PayrollCapabilityOptions from './PayrollCapabilityOptions.vue';
 
 const auth = useAuthStore();
 const rows = ref<PayrollGrantRow[]>([]), options = ref<PayrollGrantOptions>({ users: [], subjects: [], capabilities: [] });
@@ -253,7 +254,7 @@ async function revoke() {
           <p v-if="draftBlockReason" class="grant-unavailable" role="status">{{ draftBlockReason }}</p>
           <el-form-item label="公司主体" :error="fields.subjectId"><el-select v-model="draft.subjectId" aria-label="授权公司主体" filterable :disabled="busy || !!selected"><el-option v-for="subject in subjectChoices" :key="subject.id" :value="subject.id" :label="subject.name" :disabled="subject.disabled" /></el-select></el-form-item>
           <el-form-item label="人员" :error="fields.userId"><el-select v-model="draft.userId" aria-label="授权人员" filterable :disabled="busy || !!selected"><el-option v-for="person in userChoices" :key="person.id" :value="person.id" :label="`${person.name} · ${person.employeeNo || '工号待维护'}`" :disabled="person.disabled" /></el-select></el-form-item>
-          <el-form-item label="操作权限" :error="fields.capabilities"><el-checkbox-group v-model="draft.capabilities" class="grant-capabilities" :disabled="busy || !!draftBlockReason"><el-checkbox v-for="capability in options.capabilities" :key="capability" :value="capability">{{ payrollGrantLabels[capability] || capability }}</el-checkbox></el-checkbox-group></el-form-item>
+          <el-form-item label="操作权限" :error="fields.capabilities"><PayrollCapabilityOptions v-model="draft.capabilities" :capabilities="options.capabilities" :disabled="busy || !!draftBlockReason" /></el-form-item>
           <el-form-item label="授权依据" :error="fields.reason"><el-input v-model="draft.reason" aria-label="授权依据" type="textarea" :rows="3" maxlength="500" show-word-limit :disabled="busy || !!draftBlockReason" /></el-form-item>
         </el-form>
         <template #footer><el-button :disabled="busy" @click="closeDrawer(false)">{{ detail ? '关闭' : '取消' }}</el-button><el-button v-if="!detail" type="primary" :loading="busy" :disabled="loading || !!draftBlockReason" @click="save">保存授权</el-button></template>

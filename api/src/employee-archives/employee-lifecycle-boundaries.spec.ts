@@ -1,10 +1,11 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { SysRole } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { EmployeeArchivesService } from './employee-archives.service';
 import { selectEmploymentAt } from './employment-timeline';
 
-const operator = { id: 'hr1', sysRole: SysRole.hr } as any;
+const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr1', sysRole: SysRole.hr } as any;
 const resignationRequest = () => ({
   id: 'r1', requestVersion: 1, userId: 'u1', employeeNo: '123', sourceType: 'manual_employment_change', recordStatus: 'submitted',
   profileReviewStatus: 'pending', performanceReviewStatus: 'not_required', validationErrors: [], baseValue: {},
@@ -29,7 +30,7 @@ function reviewFixture(request: any) {
       externalIdentityBinding: { updateMany: async () => { local.disabled = true; return { count: 1 }; } },
       auditLog: { create: async () => ({}) },
     };
-    const result = await callback(tx);
+    const result = await callback(withModuleActors(tx, [operator]));
     persisted = local;
     return result;
   } };
@@ -48,6 +49,7 @@ describe('employee lifecycle business boundaries', () => {
       employeeDataChangeRequest: { findFirst: async () => null, create },
       employmentRecord: { findMany: async () => [] },
     };
+    prisma.$transaction = async (run: any) => run(withModuleActors(prisma, [operator]));
     await expect(new EmployeeArchivesService(prisma).createEmploymentRecord('u1', {
       effectiveFrom: new Date('2026-01-01'), company: 'fuede', deptId: 'd1',
       employeeStatus: 'resigned', employmentType: 'full_time', changeType, leaveDate,
@@ -161,8 +163,8 @@ describe('employee lifecycle business boundaries', () => {
       user: { findUnique: async () => state.user, update: async ({ data }: any) => Object.assign(state.user, data), updateMany: async ({ data }: any) => { Object.assign(state.user, data); return { count: 1 }; } },
       auditLog: { create: async () => ({}) },
     };
-    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(tx) } as any, {} as any, {} as any, {} as any);
-    await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2099-11-01'), employeeStatus: 'active', employmentType: 'full_time' } as any, 'hr1');
+    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(withModuleActors(tx, [operator])) } as any, {} as any, {} as any, {} as any);
+    await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2099-11-01'), employeeStatus: 'active', employmentType: 'full_time' } as any, operator);
     expect(state.records).toHaveLength(0);
     expect(state.user.status).toBe('resigned');
     expect(state.user.name).toBe('later-corrected');
@@ -178,9 +180,9 @@ describe('employee lifecycle business boundaries', () => {
       employmentRecord: { findUnique: async () => state.records[0], deleteMany: async () => { state.records = []; return { count: 1 }; } },
       user: { updateMany: async ({ data }: any) => { Object.assign(state.user, data); return { count: 1 }; } }, auditLog: { create: async () => ({}) },
     };
-    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(tx) } as any,
+    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(withModuleActors(tx, [operator])) } as any,
       { releaseReservation: async () => { state.released = true; } } as any, {} as any, {} as any);
-    await service.cancelReentry('r1', { reason: '取消本次入职' }, 'hr1');
+    await service.cancelReentry('r1', { reason: '取消本次入职' }, operator);
     expect(state.user.status).toBe('resigned');
     expect(state.user.name).toBe('later-approved-name');
     expect(state.user.deptId).toBe('later-approved-dept');
@@ -204,7 +206,7 @@ describe('employee lifecycle business boundaries', () => {
       user: { update: userUpdate },
     };
     const service = new EmployeeOnboardingService({} as any, {} as any, {} as any, {} as any);
-    expect(await service.applyApprovedReentry(tx, 'r1', 'hr1', new Date('2026-09-26'))).toBe('historical');
+    expect(await service.applyApprovedReentry(withModuleActors(tx, [operator]), 'r1', operator, new Date('2026-09-26'))).toBe('historical');
     expect(userUpdate).not.toHaveBeenCalled();
     expect(numbers.status).toBe('historical');
   });
@@ -215,8 +217,8 @@ describe('employee lifecycle business boundaries', () => {
       proposedValue: { employee: { company: 'fuede', effectiveDate: '2026-09-01', employeeStatus: 'active', employmentType: 'full_time' }, performance: { managerId: 'manager-old' } } };
     const tx: any = { employeeDataChangeRequest: { findUnique: async () => request, update: async ({ data }: any) => Object.assign(request, data) },
       user: { findUnique: async () => ({ id: 'manager-new' }) }, auditLog: { create: async () => ({}) } };
-    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(tx) } as any, {} as any, {} as any, {} as any);
-    await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2026-09-01'), employeeStatus: 'active', employmentType: 'full_time', performanceManagerId: 'manager-new' } as any, 'hr1');
+    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(withModuleActors(tx, [operator])) } as any, {} as any, {} as any, {} as any);
+    await service.reviseReentry('r1', { company: 'fuede', effectiveDate: new Date('2026-09-01'), employeeStatus: 'active', employmentType: 'full_time', performanceManagerId: 'manager-new' } as any, operator);
     expect(request.profileReviewStatus).toBe('approved');
     expect(request.profileReviewedById).toBe('hr-before');
     expect(request.performanceReviewStatus).toBe('pending');

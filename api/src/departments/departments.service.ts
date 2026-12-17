@@ -1,3 +1,5 @@
+import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { DepartmentQueryDto } from './dto/department-query.dto';
@@ -604,6 +606,7 @@ export class DepartmentsService {
   async approveChange(requestId: string, operator: AuthUser) {
     this.assertHrAdmin(operator);
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_review');
       const request = await tx.departmentChangeRequest.findUnique({ where: { id: requestId } });
       if (!request) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '部门变更申请不存在' });
@@ -660,6 +663,7 @@ export class DepartmentsService {
       throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '请填写退回原因' });
     }
     return this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_review');
       const request = await tx.departmentChangeRequest.findUnique({ where: { id: requestId } });
       if (!request) {
         throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '部门变更申请不存在' });
@@ -705,6 +709,7 @@ export class DepartmentsService {
   ) {
     try {
       const request = await this.prisma.$transaction(async (tx) => {
+      await assertCurrentModuleCapability(tx, operator, 'organization_edit');
         if (departmentId) {
           const pending = await tx.departmentChangeRequest.findFirst({
             where: { departmentId, status: { in: ['pending', 'applying'] } },
@@ -1017,8 +1022,8 @@ export class DepartmentsService {
   }
 
   private assertHrAdmin(operator: AuthUser) {
-    if (operator.sysRole !== SysRole.hr && operator.sysRole !== SysRole.system_admin) {
-      throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '仅 HR 管理员可审核部门变更' });
+    if (!hasHrCapability(operator, 'organization_review')) {
+      throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '需要组织历史申请审核权限' });
     }
   }
 

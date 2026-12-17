@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 const familyId = '00000000-0000-4000-8000-000000000001';
 const referenceData = () => ({ findMany: async () => [{ id: familyId, kind: 'job_family', name: '人力资源', isActive: true }] });
 
@@ -5,7 +6,7 @@ import { PositionsService } from './positions.service';
 import { ValidationPipe } from '@nestjs/common';
 import { UpdatePositionDto } from './dto/position.dto';
 
-const submitter = {
+const submitter = { authVersion: 0, loginMode: 'formal',
   id: '5b11c0c8-8c8e-4d24-b9d0-5dcbf080e5f1',
   name: '普通HR',
   sysRole: 'hr_user',
@@ -13,12 +14,12 @@ const submitter = {
   hrCapabilities: ['organization_edit'],
 } as any;
 
-const reviewer = {
+const reviewer = { authVersion: 0, loginMode: 'formal',
   id: '229736a7-f40a-4860-a69c-a3e90577e848',
   name: 'HR管理员',
-  sysRole: 'hr',
+  sysRole: 'employee',
   deptId: null,
-  hrCapabilities: ['employee_archive_review'],
+  hrCapabilities: ['organization_review'],
 } as any;
 
 describe('PositionsService', () => {
@@ -42,7 +43,7 @@ describe('PositionsService', () => {
     };
     const prisma = {
       personnelReferenceData: referenceData(),
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [submitter, reviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -82,7 +83,7 @@ describe('PositionsService', () => {
       auditLog: { create: jest.fn() },
     };
     const service = new PositionsService({
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [submitter, reviewer]))),
     } as any);
 
     await expect(service.create({
@@ -132,7 +133,7 @@ describe('PositionsService', () => {
           id: 'position-1', code: 'HRBP', name: 'HRBP', jobFamily: '人力资源', jobFamilyId: familyId, isActive: true,
         }),
       },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [submitter, reviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -177,7 +178,7 @@ describe('PositionsService', () => {
     };
     const prisma = {
       personnelReferenceData: referenceData(),
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [ownReviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -215,7 +216,7 @@ describe('PositionsService', () => {
     };
     const prisma = {
       personnelReferenceData: referenceData(),
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [ownReviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -265,7 +266,7 @@ describe('PositionsService', () => {
     };
     const prisma = {
       personnelReferenceData: referenceData(),
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [submitter, reviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -314,7 +315,7 @@ describe('PositionsService', () => {
     };
     const prisma = {
       personnelReferenceData: referenceData(),
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
+      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(withModuleActors(tx, [submitter, reviewer]))),
     };
     const service = new PositionsService(prisma as any);
 
@@ -346,7 +347,7 @@ describe('explicit position activation stays behind the existing review gate', (
       auditLog: { create: jest.fn() },
     };
     const config = { getReviewMode: jest.fn(async () => 'relaxed') };
-    const service = new PositionsService({ ...tx, $transaction: (run: any) => run(tx) } as any, config as any);
+    const service = new PositionsService({ ...tx, $transaction: (run: any) => run(withModuleActors(tx, [submitter, reviewer])) } as any, config as any);
     return { service, tx, position, config, request: () => request,
       seedUpdate: (proposed: Record<string, unknown>) => {
         request = { id: 'request-owned', positionId: position.id, positionName: position.name,
@@ -437,7 +438,7 @@ describe('explicit position activation stays behind the existing review gate', (
   it('keeps reviewer permissions, pending-claim checks and the current snapshot comparison', async () => {
     const f = setup();
     f.seedUpdate({ activationRequested: true, isActive: true });
-    await expect(f.service.approve('request-owned', submitter)).rejects.toThrow('仅 HR 管理员可审核');
+    await expect(f.service.approve('request-owned', submitter)).rejects.toThrow('需要组织历史申请审核权限');
     expect(f.tx.positionChangeRequest.updateMany).not.toHaveBeenCalled();
     f.tx.positionChangeRequest.updateMany.mockResolvedValueOnce({ count: 0 });
     await expect(f.service.approve('request-owned', reviewer)).rejects.toThrow('正在处理中');

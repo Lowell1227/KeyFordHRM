@@ -4,7 +4,7 @@ import { ConfirmationService } from './confirmation.service';
 import type { AuthUser } from '@/common/types/auth.types';
 
 describe('confirmation HR responsibility across companies', () => {
-  const handler: AuthUser = { id: 'handler', name: '虚构转正经办', sysRole: SysRole.hr_user,
+  const handler: AuthUser = { id: 'handler', name: '虚构转正经办', sysRole: SysRole.employee,
     deptId: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: ['confirmation_manage'] };
 
   function fixture() {
@@ -36,7 +36,7 @@ describe('confirmation HR responsibility across companies', () => {
   it('retains the HR administrator, unauthorized, self and company-approver boundaries', async () => {
     const { service, scope } = fixture();
     expect(await scope.getConfirmationEmployeeFilter({ ...handler, hrCapabilities: [] })).toEqual({ id: { in: [] } });
-    expect(await (service as any).canHandleHr('employee', { ...handler, sysRole: SysRole.hr }, 'company-approver')).toBe(false);
+    expect(await (service as any).canHandleHr('employee', { ...handler, sysRole: SysRole.hr, hrCapabilities: [] }, 'company-approver')).toBe(false);
     expect(await (service as any).canHandleHr(handler.id, handler, 'company-approver')).toBe(false);
     expect(await (service as any).canHandleHr('employee', handler, handler.id)).toBe(false);
   });

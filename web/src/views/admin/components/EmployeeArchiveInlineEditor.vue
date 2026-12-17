@@ -16,6 +16,8 @@ import { archiveFieldPath } from '@/utils/employee-archive-fields';
 import { contractCompany, contractTitle, overlappingContractIds } from '@/utils/employee-contract-presentation';
 import { validateContractDates } from '@/utils/employee-contract-validation';
 import { useContractUploads } from '@/utils/employee-contract-uploads';
+import { useAuthStore } from '@/stores/auth.store';
+import { hasModuleCapability } from '@/utils/module-permissions';
 
 const props = defineProps<{
   editing: boolean;
@@ -30,6 +32,10 @@ const props = defineProps<{
   contractOnly?: boolean;
 }>();
 const maintenanceHint = (field: string, contractId?: string) => archiveMaintenanceHint(props.currentIssues ?? [], field, contractId);
+const auth = useAuthStore();
+const canManageContracts = computed(() => hasModuleCapability(auth.user, 'employee_contract_manage'));
+const canEditArchive = computed(() => hasModuleCapability(auth.user, 'employee_archive_edit'));
+const archiveSections = computed(() => [{ id: 'employment', label: '基本与任职' }, { id: 'personal', label: '个人与教育' }, { id: 'contact', label: '联系与保障' }, ...(canManageContracts.value ? [{ id: 'contracts', label: '合同记录' }] : [])]);
 
 type ArchiveChangePayload = {
   draftId?: string;
@@ -113,7 +119,7 @@ function fieldSnapshot(path: string) {
   if (section && field && `${field}Id` in section) return JSON.stringify([section[field], section[`${field}Id`]]);
   return JSON.stringify(section?.[field ?? '']);
 }
-const contractUploads = useContractUploads(contract => props.editing && form.contracts.some(item => item === contract && !item.__removed));
+const contractUploads = useContractUploads(contract => props.editing && canManageContracts.value && form.contracts.some(item => item === contract && !item.__removed));
 const uploadBlocked = contractUploads.blocked;
 watch([saveBlocked, uploadBlocked], ([save, upload]) => emit('blocked', save || upload));
 const contractErrors = computed(() => ({ ...serverContractErrors, ...Object.fromEntries(form.contracts.flatMap((contract, index) => {
@@ -320,6 +326,7 @@ onBeforeUnmount(() => { generation++; contractUploads.clear(); clearTimeout(auto
 onMounted(async () => { positions.value = await positionsApi.findAll({ includeInactive: true }); });
 
 function addContract(kind: ContractAction = 'create', source?: Record<string, any>) {
+  if (!canManageContracts.value) return;
   const sourceCompany = source ? contractCompany(source) : '';
   form.contracts.push({
     __key: `new-${Date.now()}-${form.contracts.length}`,
@@ -348,9 +355,10 @@ function addContract(kind: ContractAction = 'create', source?: Record<string, an
 }
 
 async function beginContractAction(kind: ContractAction, contractId?: string) {
+  if (!canManageContracts.value) return;
   await nextTick();
   const source = contractId ? form.contracts.find(contract => contract.id === contractId) : undefined;
-  if (draftHasOtherChanges.value) emit('whole-archive');
+  if (draftHasOtherChanges.value && canEditArchive.value) emit('whole-archive');
   contractAction.value = kind;
   if (['create', 'historical', 'renew', 'transfer'].includes(kind)) {
     if (['renew', 'transfer'].includes(kind) && (!source || source.__removed)) {
@@ -371,12 +379,14 @@ async function beginContractAction(kind: ContractAction, contractId?: string) {
 }
 
 function removeContract(contract: typeof form.contracts[number]) {
+  if (!canManageContracts.value) return;
   contractUploads.cancelContract(contract);
   if (contract.id) contract.__removed = true;
   else form.contracts.splice(form.contracts.indexOf(contract), 1);
 }
 
 function restoreContract(contract: typeof form.contracts[number]) {
+  if (!canManageContracts.value) return;
   delete contract.__removed;
 }
 
@@ -601,9 +611,9 @@ defineExpose({ submit, saveDraft, reset, isDirty, focusField, showWriteError, sh
     </div>
     <p v-if="draftHasOtherChanges" class="draft-scope-note" role="status">已恢复未完成的档案草稿，请核对后保存。</p>
     <p v-if="pendingSensitiveFields.length" class="draft-scope-note" role="status">{{ pendingSensitiveFields.join('、') }}有待提交修改，本次保存会一并生效。</p>
-    <div v-if="contractOnly" class="contract-edit-heading"><h3>{{ contractActionLabels[contractAction] }}</h3><el-button link @click="emit('whole-archive')">查看全部档案修改</el-button></div>
-    <nav v-if="!contractOnly" class="archive-editor-nav" aria-label="档案分区"><el-button v-for="section in [{ id: 'employment', label: '基本与任职' }, { id: 'personal', label: '个人与教育' }, { id: 'contact', label: '联系与保障' }, { id: 'contracts', label: '合同记录' }]" :key="section.id" link @click="editorElement?.querySelector(`[data-archive-section='${section.id}']`)?.scrollIntoView({ block: 'start' })">{{ section.label }}</el-button></nav>
-    <section v-if="!contractOnly" class="editor-section" data-archive-section="employment">
+    <div v-if="contractOnly" class="contract-edit-heading"><h3>{{ contractActionLabels[contractAction] }}</h3><el-button v-if="canEditArchive" link @click="emit('whole-archive')">查看全部档案修改</el-button></div>
+    <nav v-if="!contractOnly" class="archive-editor-nav" aria-label="档案分区"><el-button v-for="section in archiveSections" :key="section.id" link @click="editorElement?.querySelector(`[data-archive-section='${section.id}']`)?.scrollIntoView({ block: 'start' })">{{ section.label }}</el-button></nav>
+    <section v-if="!contractOnly && canEditArchive" class="editor-section" data-archive-section="employment">
       <div class="editor-section__head">
         <div><h3>基本与任职</h3><span>员工身份、当前组织和绩效关系</span></div>
       </div>
@@ -638,7 +648,7 @@ defineExpose({ submit, saveDraft, reset, isDirty, focusField, showWriteError, sh
       </el-form>
     </section>
 
-    <section v-if="!contractOnly" class="editor-section" data-archive-section="personal">
+    <section v-if="!contractOnly && canEditArchive" class="editor-section" data-archive-section="personal">
       <div class="editor-section__head"><div><h3>个人与教育</h3><span>基础身份和教育经历</span></div></div>
       <el-form label-position="top" class="archive-editor-grid">
         <el-form-item label="手机号" data-archive-field="profile.phone" :error="serverFieldErrors['profile.phone']"><el-input v-model="form.profile.phone" /></el-form-item>
@@ -659,7 +669,7 @@ defineExpose({ submit, saveDraft, reset, isDirty, focusField, showWriteError, sh
       </el-form>
     </section>
 
-    <section v-if="!contractOnly" class="editor-section" data-archive-section="contact">
+    <section v-if="!contractOnly && canEditArchive" class="editor-section" data-archive-section="contact">
       <div class="editor-section__head"><div><h3>联系与保障</h3><span>敏感号码留空表示保持原值</span></div></div>
       <el-form label-position="top" class="archive-editor-grid">
         <el-form-item label="身份证地址" data-archive-field="profile.idAddress" :error="serverFieldErrors['profile.idAddress']" class="span-2"><el-input v-model="form.profile.idAddress" /></el-form-item>
@@ -678,7 +688,7 @@ defineExpose({ submit, saveDraft, reset, isDirty, focusField, showWriteError, sh
       </el-form>
     </section>
 
-    <section class="editor-section" data-archive-section="contracts">
+    <section v-if="canManageContracts" class="editor-section" data-archive-section="contracts">
       <div v-if="!contractOnly" class="editor-section__head contract-toolbar">
         <div><h3>合同记录</h3><span>选择一份合同编辑，保存后生效</span></div>
         <el-button :icon="Plus" @click="addContract()">录入合同</el-button>

@@ -1,3 +1,4 @@
+import { withModuleActors } from '../../test/helpers/module-actors';
 import { SysRole, UserStatus, CompanyCode, EmploymentType } from '@prisma/client';
 import { EmployeeArchivesService } from './employee-archives.service';
 
@@ -8,7 +9,7 @@ describe('档案提交生效不依赖历史宽松配置或全局自动审核', (
     sysRole: SysRole.hr,
     deptId: null,
     isAssessorOnly: false,
-    canViewAll: true,
+    hrCapabilities: ['employee_archive_edit', 'employee_archive_review'], authVersion: 0, loginMode: 'formal' as const, canViewAll: true,
   };
 
   const buildUser = () => ({
@@ -101,6 +102,7 @@ describe('档案提交生效不依赖历史宽松配置或全局自动审核', (
         create: jest.fn().mockResolvedValue({}),
       },
     };
+    withModuleActors(tx, [operator]);
     const prisma = {
       $transaction: jest.fn((run: (client: unknown) => unknown) => run(tx)),
       auditLog: { create: jest.fn().mockResolvedValue({}) },

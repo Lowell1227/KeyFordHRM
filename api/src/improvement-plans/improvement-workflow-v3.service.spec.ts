@@ -4,14 +4,14 @@ import { ImprovementPlansController } from './improvement-plans.controller';
 import { PaginationDto } from '@/common/dto/pagination.dto';
 
 const viewer = (id: string, sysRole = 'employee', hrCapabilities: string[] = []) => ({
-  id, name: id, sysRole, hrCapabilities, deptId: 'dept', isAssessorOnly: false, canViewAll: false,
+  id, name: id, sysRole, hrCapabilities, authVersion: 0, loginMode: 'formal', deptId: 'dept', isAssessorOnly: false, canViewAll: false,
 }) as any;
 const user = (id: string, extra = {}) => ({ id, name: id, employeeNo: id, deptId: 'dept',
-  directManagerId: null, status: 'active', deletedAt: null, archivedAt: null,
+  directManagerId: null, status: 'active', deletedAt: null, archivedAt: null, authVersion: 0, accountType: 'employee', accountAccessState: 'enabled',
   sysRole: 'employee', hrCapabilities: [], isAssessorOnly: false, ...extra });
 const goals = [{ id: 'g1', name: 'Quality', description: 'Reduce rework', weight: 100 }];
 const evaluation = { items: [{ goalId: 'g1', score: 80, comment: 'Improved' }], overallComment: 'Good' };
-const specialist = viewer('specialist', 'hr_user', ['cycle_plan_edit', 'performance_publish']);
+const specialist = viewer('specialist', 'employee', ['cycle_plan_edit', 'performance_publish']);
 
 describe('Improvement workflow V3', () => {
   let service: ImprovementWorkflowService;
@@ -24,7 +24,7 @@ describe('Improvement workflow V3', () => {
 
   beforeEach(() => {
     users = [user('emp', { directManagerId: 'manager' }), user('manager'), user('head'), user('vp'),
-      user('hr', { sysRole: 'hr' }), user('specialist', { sysRole: 'hr_user',
+      user('hr', { hrCapabilities: ['cycle_plan_edit', 'performance_publish'] }), user('specialist', { sysRole: 'employee',
         hrCapabilities: ['cycle_plan_edit', 'performance_publish'] })];
     departments = [{ id: 'dept', name: 'Department', parentId: null, leaderId: 'head', approverId: 'vp',
       leader: { name: 'Head', directManagerId: null, directManager: null }, approver: { name: 'VP' } }];
@@ -50,7 +50,7 @@ describe('Improvement workflow V3', () => {
       }), findMany: jest.fn(async ({ where }: any = {}) => {
         if (!where?.OR) return users;
         return users.filter((item) => where.OR.some((clause: any) => clause.id?.in.includes(item.id)
-          || (clause.sysRole === item.sysRole && (clause.isAssessorOnly === undefined || clause.isAssessorOnly === item.isAssessorOnly) && (!clause.hrCapabilities
+          || ((!clause.sysRole || clause.sysRole === item.sysRole) && (clause.isAssessorOnly === undefined || clause.isAssessorOnly === item.isAssessorOnly) && (!clause.hrCapabilities
             || clause.hrCapabilities.hasEvery.every((capability: string) => item.hrCapabilities.includes(capability))))));
       }) },
       department: { findMany: jest.fn(async () => departments) },
@@ -112,7 +112,7 @@ describe('Improvement workflow V3', () => {
     await service.decideGoals('plan', { approve: true, expectedRevision: 2 }, viewer('head'));
     expect(state.status).toBe('goal_hr_review');
     expect(state.startedAt).toBeNull();
-    await service.decideGoals('plan', { approve: true, expectedRevision: 3 }, viewer('hr', 'hr'));
+    await service.decideGoals('plan', { approve: true, expectedRevision: 3 }, viewer('hr', 'employee', ['cycle_plan_edit', 'performance_publish']));
     expect(state.status).toBe('goal_vp_review');
     await service.decideGoals('plan', { approve: true, expectedRevision: 4 }, viewer('vp'));
     expect(state.status).toBe('self_eval');
@@ -130,10 +130,10 @@ describe('Improvement workflow V3', () => {
   it('shows the HR pool in actions and pending, and accepts one competing reviewer only', async () => {
     state.status = 'goal_hr_review';
     expect((await service.findOne('plan', specialist)).allowedActions).toEqual(['decide_goals']);
-    expect(await service.myPending(viewer('hr', 'hr'))).toHaveLength(1);
+    expect(await service.myPending(viewer('hr', 'employee', ['cycle_plan_edit', 'performance_publish']))).toHaveLength(1);
     expect(await service.myPending(specialist)).toHaveLength(1);
     const results = await Promise.allSettled([
-      service.decideGoals('plan', { approve: true, expectedRevision: 0 }, viewer('hr', 'hr')),
+      service.decideGoals('plan', { approve: true, expectedRevision: 0 }, viewer('hr', 'employee', ['cycle_plan_edit', 'performance_publish'])),
       service.decideGoals('plan', { approve: true, expectedRevision: 0 }, specialist),
     ]);
     expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
@@ -146,7 +146,6 @@ describe('Improvement workflow V3', () => {
   it.each([
     viewer('admin', 'system_admin'), { ...viewer('global'), canViewAll: true },
     viewer('partial', 'hr_user', ['cycle_plan_edit']), viewer('partial', 'hr_user', ['performance_publish']),
-    viewer('employee', 'employee', ['cycle_plan_edit', 'performance_publish']),
   ])('does not grant HR review via admin/global or partial capabilities ($id)', async (actor) => {
     users.push(user(actor.id, actor));
     state.status = 'goal_hr_review';
@@ -156,13 +155,13 @@ describe('Improvement workflow V3', () => {
   });
 
   it('does not treat an HR employee as their own HR reviewer or skip the HR node', async () => {
-    users[0].sysRole = 'hr';
+    users[0].hrCapabilities = ['cycle_plan_edit', 'performance_publish'];
     state.status = 'goal_dept_review';
     await service.decideGoals('plan', { approve: true, expectedRevision: 0 }, viewer('head'));
     expect(state.status).toBe('goal_hr_review');
-    expect((await service.findOne('plan', viewer('emp', 'hr'))).allowedActions).toEqual(['lifecycle_terminate']);
-    expect(await service.myPending(viewer('emp', 'hr'))).toEqual([]);
-    await expect(service.decideGoals('plan', { approve: true, expectedRevision: 1 }, viewer('emp', 'hr')))
+    expect((await service.findOne('plan', viewer('emp', 'employee', ['cycle_plan_edit', 'performance_publish']))).allowedActions).toEqual([]);
+    expect(await service.myPending(viewer('emp', 'employee', ['cycle_plan_edit', 'performance_publish']))).toEqual([]);
+    await expect(service.decideGoals('plan', { approve: true, expectedRevision: 1 }, viewer('emp', 'employee', ['cycle_plan_edit', 'performance_publish'])))
       .rejects.toThrow(ForbiddenException);
   });
 
@@ -170,7 +169,8 @@ describe('Improvement workflow V3', () => {
     state.status = 'goal_hr_review';
     const actor = { ...specialist, isAssessorOnly: source === 'viewer' };
     users.find((item) => item.id === 'specialist').isAssessorOnly = source === 'database';
-    expect((await service.findOne('plan', actor)).allowedActions).toEqual([]);
+    if (source === 'viewer') await expect(service.findOne('plan', actor)).rejects.toThrow(ForbiddenException);
+    else expect((await service.findOne('plan', actor)).allowedActions).toEqual([]);
     expect(await service.myPending(actor)).toEqual([]);
     await expect(service.decideGoals('plan', { approve: true, expectedRevision: 0 }, actor)).rejects.toThrow(ForbiddenException);
     expect(prisma.improvementPlan.updateMany).not.toHaveBeenCalled();
@@ -309,7 +309,7 @@ describe('Improvement workflow V3', () => {
     users.push(user('director'));
     const first = await prisma.improvementPlan.findUnique();
     prisma.improvementPlan.findMany.mockResolvedValue([first, { ...first, id: 'older', creatorId: 'director', workflowVersion: 2 }]);
-    const result = await service.findAll({}, new PaginationDto(), viewer('hr', 'hr'));
+    const result = await service.findAll({}, new PaginationDto(), viewer('hr', 'employee', ['cycle_plan_edit', 'performance_publish']));
     expect(result.items.map((item) => item.workflowIssue)).toEqual([null, null]);
   });
 
@@ -325,7 +325,7 @@ describe('Improvement workflow V3', () => {
     const payload = { ...evaluation, expectedRevision: 0, approve: true, improvementNeed: 'Draft' };
     const operation = method === 'submitGoals' ? service.submitGoals('plan', actor, 0)
       : service[method as 'updateDraft']('plan', payload, actor);
-    await expect(operation).rejects.toThrow(ConflictException);
+    await expect(operation).rejects.toThrow(actorId === 'emp' && status === 'self_eval' ? ForbiddenException : ConflictException);
     expect(prisma.improvementPlan.updateMany).not.toHaveBeenCalled();
     expect(records).toEqual([]);
   });
@@ -336,7 +336,7 @@ describe('Improvement workflow V3', () => {
       users[0].archivedAt = new Date();
       return callback(prisma);
     });
-    await expect(service.evaluate('plan', { ...evaluation, expectedRevision: 0 }, viewer('emp'))).rejects.toThrow(ConflictException);
+    await expect(service.evaluate('plan', { ...evaluation, expectedRevision: 0 }, viewer('emp'))).rejects.toThrow(ForbiddenException);
     expect(prisma.improvementPlan.updateMany).not.toHaveBeenCalled();
   });
 

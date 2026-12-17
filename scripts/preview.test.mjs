@@ -15,6 +15,18 @@ const valid = () => ({
   DINGTALK_BOT_STREAM_ENABLED: 'false', ARCHIVE_ASSISTANT_PILOT_ENABLED: 'false',
 });
 
+test('a task preview namespace has a separate matching database, bucket and cache without accepting production', () => {
+  const env = { ...valid(), HRM_PREVIEW_NAMESPACE: 'modules20261217',
+    DATABASE_URL: 'postgresql://hrm_preview_modules20261217:fixture@postgres:5432/hrm_preview_modules20261217',
+    REDIS_URL: 'redis://:fixture@redis:6379/10', MINIO_BUCKET: 'hrm-preview-modules20261217' };
+  assert.doesNotThrow(() => validatePreviewConfig(env));
+  for (const change of [{ HRM_PREVIEW_NAMESPACE: '../production' }, { NODE_ENV: 'production' },
+    { DATABASE_URL: valid().DATABASE_URL }, { MINIO_BUCKET: 'hrm-preview' },
+    { REDIS_URL: valid().REDIS_URL }, { DINGTALK_NOTIFICATION_ENABLED: 'true' }]) {
+    assert.throws(() => validatePreviewConfig({ ...env, ...change }));
+  }
+});
+
 test('the container refuses a non-preview environment before running migrations', () => {
   const result = spawnSync(process.execPath, ['api/prisma/preview-guard.cjs'], {
     env: { ...process.env, ...valid(), HRM_PREVIEW: 'false' }, encoding: 'utf8',

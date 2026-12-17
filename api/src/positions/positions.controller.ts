@@ -15,23 +15,24 @@ import { PositionsService } from './positions.service';
 
 @Controller('positions')
 @Roles(SysRole.hr, SysRole.system_admin)
+  @HrCapabilities('organization_edit')
 export class PositionsController {
   constructor(private readonly positions: PositionsService) {}
 
   @Get()
-  @HrCapabilities('organization_edit', 'employee_archive_edit', 'employee_archive_review')
+  @HrCapabilities('organization_edit', 'organization_review', 'employee_archive_view', 'employee_lifecycle_manage', 'recruitment_edit')
   findAll(@Query() query: PositionQueryDto) {
     return this.positions.findAll(query);
   }
 
   @Get('change-requests')
-  @HrCapabilities('employee_archive_review')
+  @HrCapabilities('organization_edit', 'organization_review')
   findChangeRequests(@Query() query: PositionChangeReviewQueryDto) {
     return this.positions.findChangeRequests(query);
   }
 
   @Post('change-requests/:requestId/approve')
-  @HrCapabilities('employee_archive_review')
+  @HrCapabilities('organization_review')
   approve(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @CurrentUser() operator: AuthUser,
@@ -40,7 +41,7 @@ export class PositionsController {
   }
 
   @Post('change-requests/:requestId/reject')
-  @HrCapabilities('employee_archive_review')
+  @HrCapabilities('organization_review')
   reject(
     @Param('requestId', new ParseUUIDPipe()) requestId: string,
     @Body() dto: RejectPositionChangeDto,

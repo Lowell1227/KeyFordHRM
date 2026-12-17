@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AuthUser } from '@/common/types/auth.types';
 import { paginated } from '@/common/dto/pagination.dto';
 import { PrismaService } from '@/prisma/prisma.service';
+import { assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { canManageAppealLedger } from './appeals-access.guard';
 import { AppealQueryDto } from './dto/appeal-query.dto';
 import { CreateAppealDto } from './dto/create-appeal.dto';
@@ -70,6 +71,8 @@ export class AppealsService {
   async create(dto: CreateAppealDto, viewer: AuthUser) {
     this.assertAccess(viewer);
     const id = await this.prisma.$transaction(async tx => {
+      const actor = await assertCurrentModuleSession(tx, viewer);
+      this.assertAccess({ ...viewer, ...actor });
       await this.validateReferences(tx, dto.employeeId, dto.cycleId);
       const item = await tx.hrAppealRecord.create({ data: {
         employeeId: dto.employeeId, cycleId: dto.cycleId ?? null,
@@ -87,6 +90,9 @@ export class AppealsService {
   async update(id: string, dto: UpdateAppealDto, viewer: AuthUser) {
     this.assertAccess(viewer);
     await this.prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT id FROM hr_appeal_records WHERE id = ${id}::uuid FOR UPDATE`;
+      const actor = await assertCurrentModuleSession(tx, viewer);
+      this.assertAccess({ ...viewer, ...actor });
       const before = await tx.hrAppealRecord.findUnique({ where: { id } });
       if (!before) throw new NotFoundException('申诉记录不存在');
       await this.validateReferences(tx, dto.employeeId, dto.cycleId);
@@ -106,7 +112,7 @@ export class AppealsService {
   }
 
   private assertAccess(viewer: AuthUser) {
-    if (!canManageAppealLedger(viewer)) throw new ForbiddenException('仅 HR 管理员或绩效专员可访问申诉记录');
+    if (!canManageAppealLedger(viewer)) throw new ForbiddenException('需要周期方案与绩效发布权限才可访问申诉记录');
   }
 
   private async validateReferences(tx: Prisma.TransactionClient, employeeId?: string, cycleId?: string | null) {

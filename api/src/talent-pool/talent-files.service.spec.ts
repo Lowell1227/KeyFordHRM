@@ -6,7 +6,7 @@ import type { AuthUser } from '@/common/types/auth.types';
 /** 简历附件规则（T3）：白名单类型、talent-resume/ 前缀、每候选人最多 3 个（第 4 个 409）。 */
 
 const HR: AuthUser = {
-  id: 'hr-1', name: 'HR', sysRole: 'hr' as never,
+  id: 'hr-1', name: 'Synthetic recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], authVersion: 0, loginMode: 'formal',
   deptId: null, isAssessorOnly: false, canViewAll: false,
 };
 
@@ -24,7 +24,7 @@ function setup(count: number) {
     deleteFileRecord: jest.fn(),
   };
   const tx = {
-    user: { findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active' }) },
+    user: { findUnique: jest.fn().mockResolvedValue({ ...HR, status: 'active', accountType: 'employee', accountAccessState: 'enabled' }) },
     $queryRaw: jest.fn().mockResolvedValue([{ id: 'cand-1' }]),
     talentCandidate: { findFirst: jest.fn().mockResolvedValue({ id: 'cand-1' }) },
     talentResumeFile: {

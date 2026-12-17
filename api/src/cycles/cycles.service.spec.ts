@@ -11,9 +11,11 @@ describe('CyclesService', () => {
   const companyFinalApproverId = '88888888-8888-4888-8888-888888888888';
   const creator = {
     id: '11111111-1111-4111-8111-111111111111',
-    sysRole: SysRole.hr,
+    sysRole: SysRole.employee, name: 'Synthetic cycle operator', isAssessorOnly: false,
     deptId: null,
     canViewAll: true,
+    hrCapabilities: ['cycle_plan_edit', 'cycle_plan_review', 'performance_global_manage'],
+    authVersion: 0, loginMode: 'formal', status: 'active', accountType: 'employee', accountAccessState: 'enabled',
   } as AuthUser;
   const reviewer = {
     ...creator,
@@ -47,7 +49,7 @@ describe('CyclesService', () => {
       user: {
         findFirst: jest.fn().mockResolvedValue({ id: '99999999-9999-4999-8999-999999999999' }),
         findMany: jest.fn(),
-        findUnique: jest.fn(),
+        findUnique: jest.fn(async ({ where }) => (where.id === creator.id ? { ...creator, archivedAt: null, deletedAt: null } : where.id === reviewer.id ? { ...reviewer, archivedAt: null, deletedAt: null } : null)),
       },
       systemConfig: {
         findUnique: jest.fn().mockResolvedValue({ value: { userId: companyFinalApproverId } }),
@@ -236,36 +238,22 @@ describe('CyclesService', () => {
     });
   });
 
-  it('selects an eligible HR owner when a system administrator creates without one', async () => {
-    const eligibleHrOwnerId = '77777777-7777-4777-8777-777777777777';
+  it('keeps an explicitly authorized editor as owner when no other owner is requested', async () => {
     const systemAdministrator = {
       ...creator,
       id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
       sysRole: SysRole.system_admin,
       hrCapabilities: ['cycle_plan_edit'],
     } as AuthUser;
-    prisma.user.findFirst
-      .mockResolvedValueOnce({ id: eligibleHrOwnerId })
-      .mockResolvedValueOnce({ id: reviewer.id });
+    prisma.user.findUnique.mockResolvedValue({ ...systemAdministrator, archivedAt: null, deletedAt: null });
+    prisma.user.findFirst.mockResolvedValue({ id: reviewer.id });
 
     await service.create(quarterlyCycle(), systemAdministrator);
 
-    expect(prisma.user.findFirst).toHaveBeenNthCalledWith(1, {
-      where: {
-        OR: [
-          { sysRole: SysRole.hr },
-          { sysRole: SysRole.hr_user, hrCapabilities: { has: 'cycle_plan_edit' } },
-        ],
-        deletedAt: null,
-          status: { in: ['active', 'probation'] },
-      },
-      select: { id: true },
-      orderBy: { createdAt: 'asc' },
-    });
     expect(prisma.assessmentCycle.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({
         creator: { connect: { id: systemAdministrator.id } },
-        hrOwner: { connect: { id: eligibleHrOwnerId } },
+        hrOwner: { connect: { id: systemAdministrator.id } },
       }),
     }));
   });
@@ -729,7 +717,7 @@ describe('CyclesService', () => {
 
   it('returns every opened task context for the owner without filtering by cycle name or type', async () => {
     jest.useFakeTimers().setSystemTime(new Date('2026-08-30T08:00:00.000Z'));
-    const owner = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const owner = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
     prisma.assessmentCycle.findMany.mockResolvedValue([
       {
         id: 'monthly-active',
@@ -802,7 +790,7 @@ describe('CyclesService', () => {
     });
 
     expect(prisma.user.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ sysRole: SysRole.hr, status: 'active' }),
+      where: expect.objectContaining({ hrCapabilities: { has: 'cycle_plan_review' }, status: 'active' }),
     }));
     expect(notificationsService.sendCycleReviewReminder).toHaveBeenCalledWith({
       cycleId: 'cycle-1',
@@ -834,7 +822,7 @@ describe('CyclesService', () => {
   });
 
   it('allows an employee to view only the manager frozen in the same opened cycle', async () => {
-    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
     prisma.user.findUnique.mockResolvedValue({ directManagerId: 'new-roster-manager' });
     prisma.assessmentTask.findMany
       .mockResolvedValueOnce([{ cycleId: 'cycle-frozen' }])
@@ -867,7 +855,7 @@ describe('CyclesService', () => {
       status: 'indicator_setting',
       tasks: [{ id: 'task-1', employeeId: 'employee-1', status: 'indicator_drafting', isExempt: false }],
     }]);
-    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
     const visibleCycles = service as unknown as {
       findMine: (viewer: AuthUser) => Promise<unknown[]>;
     };
@@ -901,7 +889,7 @@ describe('CyclesService', () => {
       status: 'indicator_setting',
       tasks: [{ id: 'task-1', employeeId: 'employee-2', status: 'indicator_reviewing', isExempt: false }],
     }]);
-    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager } as AuthUser;
+    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager, hrCapabilities: [] } as AuthUser;
     const visibleCycles = service as unknown as {
       findMine: (viewer: AuthUser) => Promise<unknown[]>;
     };
@@ -937,7 +925,7 @@ describe('CyclesService', () => {
       status: 'approval',
       tasks: [{ id: 'task-1', status: 'approval', isExempt: false }],
     }]);
-    const approver = { ...creator, id: 'approver-1', sysRole: SysRole.employee } as AuthUser;
+    const approver = { ...creator, id: 'approver-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
 
     await expect(service.findMine(approver)).resolves.toHaveLength(1);
     expect(prisma.assessmentCycle.findMany).toHaveBeenCalledWith(expect.objectContaining({
@@ -964,7 +952,7 @@ describe('CyclesService', () => {
     prisma.assessmentTask.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
     prisma.assessmentTask.groupBy.mockResolvedValue([]);
     prisma.assessmentTemplateSnapshot.count.mockResolvedValue(1);
-    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager } as AuthUser;
+    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager, hrCapabilities: [] } as AuthUser;
 
     await expect(service.findOne('cycle-1', manager)).resolves.toEqual(
       expect.objectContaining({ id: 'cycle-1', reviewFrequency: 'cycle' }),
@@ -994,7 +982,7 @@ describe('CyclesService', () => {
   it('scopes the general cycle list to the current employee task', async () => {
     prisma.assessmentCycle.count.mockResolvedValue(1);
     prisma.assessmentCycle.findMany.mockResolvedValue([{ id: 'cycle-1' }]);
-    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
 
     await expect(service.findAll(
       { page: 1, pageSize: 20, skip: 0, take: 20 } as any,
@@ -1018,7 +1006,7 @@ describe('CyclesService', () => {
   it('scopes the general cycle list to the current manager own or direct-team tasks', async () => {
     prisma.assessmentCycle.count.mockResolvedValue(1);
     prisma.assessmentCycle.findMany.mockResolvedValue([]);
-    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager } as AuthUser;
+    const manager = { ...creator, id: 'manager-1', sysRole: SysRole.manager, hrCapabilities: [] } as AuthUser;
 
     await service.findAll({ page: 1, pageSize: 20, skip: 0, take: 20 } as any, manager);
 
@@ -1178,7 +1166,7 @@ describe('CyclesService', () => {
     prisma.assessmentTask.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
     prisma.assessmentTask.groupBy.mockResolvedValue([{ status: 'indicator_drafting', _count: { _all: 1 } }]);
     prisma.assessmentTemplateSnapshot.count.mockResolvedValue(1);
-    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
 
     await service.findOne('cycle-1', employee);
 
@@ -1199,7 +1187,7 @@ describe('CyclesService', () => {
     prisma.assessmentTask.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
     prisma.assessmentTask.groupBy.mockResolvedValue([]);
     prisma.assessmentTemplateSnapshot.count.mockResolvedValue(1);
-    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee } as AuthUser;
+    const employee = { ...creator, id: 'employee-1', sysRole: SysRole.employee, hrCapabilities: [] } as AuthUser;
 
     const result = await service.findOne('cycle-1', employee);
 

@@ -1,10 +1,11 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { Prisma, SysRole } from '@prisma/client';
 import { AuthUser } from '@/common/types/auth.types';
 
 export function buildActionItemVisibilityWhere(
   viewer: AuthUser,
 ): Prisma.ActionItemWhereInput {
-  if (([SysRole.hr, SysRole.system_admin] as SysRole[]).includes(viewer.sysRole)) return {};
+  if (hasHrCapability(viewer, 'performance_lifecycle_view') || hasHrCapability(viewer, 'performance_global_manage')) return {};
 
   return {
     OR: [

@@ -9,7 +9,7 @@ describe('confirmation HR notifications follow explicit responsibility across al
     return { prisma, service: new ConfirmationService(prisma as any, {} as any, {} as any, {} as any) };
   }
 
-  it('notifies authorized active ordinary HR across companies while excluding the employee and company approver', async () => {
+  it('notifies explicitly authorized active employees across companies while excluding the employee and company approver', async () => {
     const { prisma, service } = fixture([
       { userId: 'employee', contractSubjectId: 'company-a' },
       { userId: 'same-company', contractSubjectId: 'company-a' },
@@ -19,7 +19,7 @@ describe('confirmation HR notifications follow explicit responsibility across al
     expect(await (service as any).hrRecipients('employee', 'approver')).toEqual(['same-company', 'other-company', 'legacy-only']);
     expect(prisma.user.findMany).toHaveBeenCalledWith({ where: {
       id: { notIn: ['employee', 'approver'] }, status: 'active', deletedAt: null,
-      sysRole: 'hr_user', hrCapabilities: { has: 'confirmation_manage' },
+      archivedAt: null, isAssessorOnly: false, hrCapabilities: { has: 'confirmation_manage' },
     }, select: { id: true } });
     expect(prisma.employmentRecord.findMany).not.toHaveBeenCalled();
   });

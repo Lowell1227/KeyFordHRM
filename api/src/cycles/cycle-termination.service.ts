@@ -1,3 +1,4 @@
+import { assertCurrentModuleCapability, assertCurrentModuleSession } from '@/auth/current-module-capability';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
@@ -75,11 +76,7 @@ export class CycleTerminationService {
       await tx.$queryRaw`SELECT p.id FROM assessment_periods p JOIN assessment_tasks t ON t.id=p.task_id WHERE t.cycle_id=${id}::uuid ORDER BY p.id FOR UPDATE OF p`;
       await tx.$queryRaw`SELECT id FROM assessment_tasks WHERE cycle_id=${id}::uuid ORDER BY id FOR UPDATE`;
       await tx.$queryRaw`SELECT id FROM assessment_cycles WHERE id=${id}::uuid FOR UPDATE`;
-      await tx.$queryRaw`SELECT id FROM users WHERE id=${viewer.id}::uuid FOR SHARE`;
-      const actor = await tx.user.findUnique({ where: { id: viewer.id }, select: { id: true, sysRole: true, hrCapabilities: true,
-        isAssessorOnly: true, status: true, archivedAt: true, deletedAt: true } });
-      if (!actor || actor.archivedAt || actor.deletedAt || !['active', 'probation'].includes(actor.status)
-        || !hasHrCapability(actor, 'cycle_terminate') || actor.isAssessorOnly) throw new ForbiddenException('当前终止周期权限已失效');
+      const actor = await assertCurrentModuleCapability(tx, viewer, 'cycle_terminate');
       const snapshot = await this.read(tx, id, { ...viewer, ...actor });
       if (snapshot.result.previewHash !== input.expectedPreviewHash) throw new ConflictException('影响范围已经变化，请重新核对清单；已填写的原因保留');
       if (!snapshot.result.canTerminate) throw new ConflictException('当前没有允许终止的未完成任务，既有结果保持不变');

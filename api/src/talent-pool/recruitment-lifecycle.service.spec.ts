@@ -3,8 +3,8 @@ import { BadRequestException, ConflictException, ForbiddenException } from '@nes
 import type { AuthUser } from '@/common/types/auth.types';
 import { RecruitmentLifecycleService } from './recruitment-lifecycle.service';
 
-const actor = { id: 'operator', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'] };
-const user = { id: actor.id } as AuthUser;
+const actor = { id: 'operator', sysRole: 'employee', status: 'active', hrCapabilities: ['recruitment_edit'], accountType: 'employee', accountAccessState: 'enabled', authVersion: 0 };
+const user = { id: actor.id, loginMode: 'formal', authVersion: 0 } as AuthUser;
 function fixture() {
   const order: string[] = [];
   const row = { id: 'demand', revision: 4, trackingState: 'recruiting', trackingChangedAt: null,
@@ -34,7 +34,7 @@ describe('recruitment lifecycle mutations', () => {
   it('logically deletes under the current actor lock and appends an event without changing approval or downstream records', async () => {
     const { service, tx, row, order } = fixture();
     const result = await (service as any).remove('demand', { expectedRevision: 4, reason: '  Synthetic cleanup  ' }, user);
-    expect(order.slice(0, 4)).toEqual(['ledger', 'actor-lock', 'actor', 'demand']);
+    expect(order.slice(0, 5)).toEqual(['ledger', 'actor-lock', 'actor-lock', 'actor', 'demand']);
     expect(result).toMatchObject({ id: 'demand', revision: 5, deletionReason: 'Synthetic cleanup' });
     expect(row).toMatchObject({ sourceState: 'approved', approvedHeadcount: 2, deletedAt: expect.any(Date), deletedById: actor.id });
     expect(Object.keys(tx.recruitmentDemand.update.mock.calls[0][0].data).sort()).toEqual(['deletedAt','deletedById','deletionReason','revision','updatedAt'].sort());
@@ -77,7 +77,7 @@ describe('recruitment lifecycle mutations', () => {
   it('locks the ledger and actor before rechecking qualification and changes only tracking fields with the shared revision', async () => {
     const { service, tx, db, order } = fixture();
     const result = await service.change('demand', { expectedRevision: 4, trackingState: 'paused', reason: '  Synthetic pause  ' }, user);
-    expect(order.slice(0, 4)).toEqual(['ledger', 'actor-lock', 'actor', 'demand']);
+    expect(order.slice(0, 5)).toEqual(['ledger', 'actor-lock', 'actor-lock', 'actor', 'demand']);
     expect(result).toMatchObject({ revision: 5, trackingState: 'paused', trackingReason: 'Synthetic pause', summary: { approvedHeadcount: 2, occupiedCount: 0, inProgressCount: 3 } });
     const data = tx.recruitmentDemand.update.mock.calls[0][0].data;
     expect(Object.keys(data).sort()).toEqual(['revision', 'trackingState', 'trackingChangedAt', 'trackingChangedById', 'trackingReason'].sort());

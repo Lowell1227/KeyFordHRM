@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 import * as policy from './talent-recruitment-policy';
 import { allowedApplicationActions, assertRecruitmentReader, assertRecruitmentWriter, canConfirmTalentHiring, canReadRecruitment, canWriteRecruitment, isFeedbackOpen } from './talent-recruitment-policy';
 
-const hr = { id: 'hr', sysRole: 'hr', status: 'active', archivedAt: null, deletedAt: null, isAssessorOnly: false, hrCapabilities: [] };
+const hr = { id: 'hr', sysRole: 'hr', status: 'active', authVersion: 0, accountType: 'employee', accountAccessState: 'enabled', archivedAt: null, deletedAt: null, isAssessorOnly: false, hrCapabilities: ['recruitment_edit', 'recruitment_manage', 'talent_hiring_confirm'] };
 const application = { stage: 'hiring_review', hiringRequestedById: 'submitter', reviewReturnStage: 'interviewing' };
 
 describe('recruitment policy', () => {
@@ -16,10 +16,10 @@ describe('recruitment policy', () => {
     expect(canReadRecruitment(actor)).toBe(false);
     expect(canConfirmTalentHiring(actor, 'other')).toBe(false);
     const tx = { user: { findUnique: jest.fn().mockResolvedValue(actor) } };
-    await expect((policy as any).assertRecruitmentDemandReader(tx, { id: actor.id })).resolves.toEqual(actor);
-    await expect((policy as any).assertRecruitmentDemandReviewer(tx, { id: actor.id })).resolves.toEqual(actor);
+    await expect((policy as any).assertRecruitmentDemandReader(tx, { id: actor.id, authVersion: 0, loginMode: 'formal' })).resolves.toEqual(actor);
+    await expect((policy as any).assertRecruitmentDemandReviewer(tx, { id: actor.id, authVersion: 0, loginMode: 'formal' })).resolves.toEqual(actor);
     tx.user.findUnique.mockResolvedValue({ ...actor, hrCapabilities: [] });
-    await expect((policy as any).assertRecruitmentDemandReviewer(tx, { id: actor.id })).rejects.toThrow(ForbiddenException);
+    await expect((policy as any).assertRecruitmentDemandReviewer(tx, { id: actor.id, authVersion: 0, loginMode: 'formal' })).rejects.toThrow(ForbiddenException);
   });
   it.each(['hr', 'system_admin', 'hr_user', 'employee'])('does not infer demand approval from %s or other capabilities', sysRole => {
     expect(typeof (policy as any).canReviewRecruitmentDemand).toBe('function');
@@ -84,7 +84,7 @@ describe('recruitment policy', () => {
     for (const change of [{ status: 'resigned' }, { status: 'pending_entry' }, { deletedAt: new Date() }, { archivedAt: new Date() }, { isAssessorOnly: true }]) {
       expect((policy as any).canEditRecruitment({ ...hr, sysRole: 'employee', hrCapabilities: ['recruitment_edit'], ...change })).toBe(false);
     }
-    expect(policy.talentOwnerWhere()).toMatchObject({ isAssessorOnly: false, OR: expect.arrayContaining([{ hrCapabilities: { has: 'recruitment_edit' } }]) });
+    expect(policy.talentOwnerWhere()).toMatchObject({ isAssessorOnly: false, hrCapabilities: { hasSome: ['recruitment_edit', 'recruitment_manage'] } });
   });
   it.each([undefined, null, {}])('rejects missing trusted identity before looking up any account: %j', async user => {
     const tx = { user: { findUnique: jest.fn() } };
@@ -94,11 +94,11 @@ describe('recruitment policy', () => {
   });
   it('uses current database grants instead of the request role and never requires request status', async () => {
     const tx = { user: { findUnique: jest.fn().mockResolvedValue({ ...hr, sysRole: 'employee', hrCapabilities: ['recruitment_view'] }) } };
-    const staleRequest = { id: hr.id, sysRole: 'hr' };
+    const staleRequest = { id: hr.id, sysRole: 'hr', authVersion: 0, loginMode: 'formal' as const };
     await expect(assertRecruitmentReader(tx as never, staleRequest)).resolves.toMatchObject({ sysRole: 'employee' });
     await expect(assertRecruitmentWriter(tx as never, staleRequest)).rejects.toThrow(ForbiddenException);
-    tx.user.findUnique.mockResolvedValue({ ...hr, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] });
-    await expect(assertRecruitmentWriter(tx as never, { id: hr.id })).resolves.toMatchObject({ sysRole: 'hr_user' });
+    tx.user.findUnique.mockResolvedValue({ ...hr, sysRole: 'employee', hrCapabilities: ['recruitment_manage'] });
+    await expect(assertRecruitmentWriter(tx as never, { id: hr.id, authVersion: 0, loginMode: 'formal' })).resolves.toMatchObject({ sysRole: 'employee' });
   });
   it.each(['employee', 'manager', 'dept_head', 'vp', 'hr_user'])('lets explicit %s recruitment readers read without maintenance or hiring confirmation', sysRole => {
     const reader = { ...hr, sysRole, hrCapabilities: ['recruitment_view'] };
@@ -115,7 +115,7 @@ describe('recruitment policy', () => {
   it('requires independent HR or an explicit grant, never administrator or view-all inference', () => {
     expect(canConfirmTalentHiring(hr, 'submitter')).toBe(true);
     expect(canConfirmTalentHiring(hr, hr.id)).toBe(false);
-    expect(canConfirmTalentHiring({ ...hr, sysRole: 'system_admin', canViewAll: true }, 'submitter')).toBe(false);
+    expect(canConfirmTalentHiring({ ...hr, sysRole: 'system_admin', hrCapabilities: [], canViewAll: true }, 'submitter')).toBe(false);
     expect(canConfirmTalentHiring({ ...hr, sysRole: 'system_admin', hrCapabilities: ['talent_hiring_confirm'] }, 'submitter')).toBe(true);
     expect(canConfirmTalentHiring({ ...hr, sysRole: 'hr_user', hrCapabilities: ['employee_archive_review'] }, 'submitter')).toBe(false);
   });
@@ -124,7 +124,7 @@ describe('recruitment policy', () => {
   });
   it('keeps archive read and maintenance boundaries separate from confirmation', () => {
     const reviewer = { ...hr, sysRole: 'hr_user', hrCapabilities: ['employee_archive_review', 'talent_hiring_confirm'] };
-    expect(canReadRecruitment(reviewer)).toBe(true);
+    expect(canReadRecruitment(reviewer)).toBe(false);
     expect(canWriteRecruitment(reviewer)).toBe(false);
     expect(allowedApplicationActions(reviewer, application, false)).toEqual(['approve_hiring', 'return_hiring']);
     expect(canReadRecruitment({ ...hr, sysRole: 'employee', hrCapabilities: ['talent_hiring_confirm'] })).toBe(false);

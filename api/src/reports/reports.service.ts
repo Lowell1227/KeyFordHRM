@@ -1,3 +1,4 @@
+import { hasHrCapability } from '@/auth/hr-capabilities';
 import { PUBLISHED_RESULT_WHERE, isResultPublished, ResultPublicationFact } from '@/tasks/result-publication';
 import { ForbiddenException, Injectable, NotFoundException, StreamableFile } from '@nestjs/common';
 import { AssessmentCycle, PerfGrade, Prisma, SysRole, TaskStatus } from '@prisma/client';
@@ -240,7 +241,7 @@ export class ReportsService {
   // ============================================================================
 
   async getConsecutiveDWarningList(viewer: AuthUser): Promise<ConsecutiveDWarningItem[]> {
-    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer);
+    const scopeFilter = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
 
     // 先取可见员工中最近两条归档都是 D 的人
     const archives = await this.prisma.performanceArchive.findMany({
@@ -394,12 +395,11 @@ export class ReportsService {
     // 数据范围：系统管理员、HR 管理员和全量只读账号可看全量；
     // 其他账号合并当前组织范围与历史任务责任，不依赖旧主管/高管角色。
     const canViewAll =
-      viewer.sysRole === SysRole.hr ||
-      viewer.sysRole === SysRole.system_admin ||
+      hasHrCapability(viewer, 'performance_lifecycle_view') ||
       viewer.canViewAll === true;
 
     if (!canViewAll) {
-      options.employeeWhere = await this.dataScope.getVisibleEmployeeFilter(viewer);
+      options.employeeWhere = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
       options.responsibleUserId = viewer.id;
     }
 
@@ -534,7 +534,7 @@ export class ReportsService {
 
   private async assertCanViewArchive(employeeId: string, viewer: AuthUser): Promise<void> {
     if (viewer.id === employeeId) return;
-    if (viewer.sysRole === SysRole.hr || viewer.sysRole === SysRole.system_admin) return;
+    if (hasHrCapability(viewer, 'performance_lifecycle_view')) return;
 
     const employee = await this.prisma.user.findUnique({
       where: { id: employeeId },

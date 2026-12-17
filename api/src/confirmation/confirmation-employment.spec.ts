@@ -4,12 +4,12 @@ import { EmployeeEffectiveDateService } from '@/employee-archives/employee-effec
 describe('confirmation follows the approved employment', () => {
   const at = new Date('2026-11-16T04:00:00.000Z');
   const regularDate = new Date('2026-11-16T00:00:00.000Z');
-  const viewer = { id: 'employee', sysRole: 'employee' } as any;
-  const approver = { id: 'company-approver', sysRole: 'employee' } as any;
+  const viewer = { id: 'employee', sysRole: 'employee', authVersion: 0, loginMode: 'formal' } as any;
+  const approver = { id: 'company-approver', sysRole: 'employee', authVersion: 0, loginMode: 'formal' } as any;
 
   function fixture() {
     const user: any = { id: viewer.id, name: '虚构员工', employeeNo: 'QA-101', accountType: 'employee',
-      status: 'probation', deletedAt: null, archivedAt: null, deptId: 'department', positionId: null,
+      authVersion: 0, accountAccessState: 'enabled', status: 'probation', deletedAt: null, archivedAt: null, deptId: 'department', positionId: null,
       position: '虚构岗位', directManagerId: 'performance-manager', employmentType: 'full_time',
       entryDate: new Date('2026-09-01T00:00:00.000Z'), plannedRegularDate: regularDate,
       actualRegularDate: null, leaveDate: null };
@@ -39,7 +39,7 @@ describe('confirmation follows the approved employment', () => {
         findMany: jest.fn(async () => [{ ...user }]),
         count: jest.fn(async () => 1),
         findUnique: jest.fn(async ({ where }: any) => where.id === user.id ? { ...user }
-          : { id: where.id, status: 'active', deletedAt: null, archivedAt: null, accountType: 'employee' }),
+          : { id: where.id, sysRole: 'employee', hrCapabilities: where.id === 'hr' ? ['confirmation_manage'] : [], authVersion: 0, accountAccessState: 'enabled', status: 'active', deletedAt: null, archivedAt: null, accountType: 'employee' }),
         updateMany: jest.fn(async ({ where, data }: any) => {
           if (where.id !== user.id || (where.status && where.status !== user.status)
             || (where.employeeNo && where.employeeNo !== user.employeeNo)) return { count: 0 };
@@ -163,8 +163,8 @@ describe('confirmation follows the approved employment', () => {
   it.each(['manager approval', 'HR approval', 'manager return', 'HR return', 'company return', 'company rejection'] as const)(
     'rejects a stale %s after the request was returned and resubmitted', async (action) => {
       const f = fixture();
-      const manager = { id: f.app.managerId, sysRole: 'employee' } as any;
-      const hr = { id: 'hr', sysRole: 'hr_user', hrCapabilities: ['confirmation_manage'] } as any;
+      const manager = { id: f.app.managerId, sysRole: 'employee', authVersion: 0, loginMode: 'formal' } as any;
+      const hr = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['confirmation_manage'] } as any;
       f.app.status = action.startsWith('manager') ? 'submitted' : action.startsWith('HR') ? 'manager_approved' : 'hr_approved';
       f.prisma.confirmationApplication.findUnique.mockImplementationOnce(async () => {
         const snapshot = { ...f.app };
@@ -195,7 +195,7 @@ describe('confirmation follows the approved employment', () => {
     'reports a stale round for %s even after the application has returned to draft', async (action) => {
       const f = fixture();
       Object.assign(f.app, { status: 'draft', submissionVersion: 2 });
-      const hr = { id: 'hr', sysRole: 'hr_user', hrCapabilities: ['confirmation_manage'] } as any;
+      const hr = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['confirmation_manage'] } as any;
       const operation = action === 'approval'
         ? f.service.approve(f.app.id, { submissionVersion: 1, confirmedRegularDate: regularDate }, approver)
         : action === 'return' ? f.service.returnForSupplement(f.app.id, { submissionVersion: 1, reason: '旧轮次意见' }, approver)
@@ -209,7 +209,7 @@ describe('confirmation follows the approved employment', () => {
   it.each(['approval', 'return', 'rejection', 'attachment'] as const)(
     'preserves access denial for an unrelated viewer attempting a stale %s', async (action) => {
       const f = fixture();
-      const unrelated = { id: 'unrelated', sysRole: 'employee' } as any;
+      const unrelated = { id: 'unrelated', sysRole: 'employee', authVersion: 0, loginMode: 'formal' } as any;
       const operation = action === 'approval'
         ? f.service.approve(f.app.id, { submissionVersion: 0, confirmedRegularDate: regularDate }, unrelated)
         : action === 'return' ? f.service.returnForSupplement(f.app.id, { submissionVersion: 0, reason: '无权意见' }, unrelated)
@@ -223,7 +223,7 @@ describe('confirmation follows the approved employment', () => {
   it.each(['draft update', 'meeting date', 'attachment upload'] as const)(
     'rejects a stale in-flight %s when a newer submission already exists', async (action) => {
       const f = fixture();
-      const hr = { id: 'hr', sysRole: 'hr_user', hrCapabilities: ['confirmation_manage'] } as any;
+      const hr = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['confirmation_manage'] } as any;
       f.app.status = action === 'draft update' ? 'draft' : action === 'meeting date' ? 'hr_approved' : 'manager_approved';
       f.prisma.confirmationApplication.findUnique.mockImplementationOnce(async () => {
         const snapshot = { ...f.app };
@@ -244,7 +244,7 @@ describe('confirmation follows the approved employment', () => {
   it.each(['draft update', 'submit', 'meeting date', 'attachment upload'] as const)(
     'rejects %s from a page that opened before the current submission round', async (action) => {
       const f = fixture();
-      const hr = { id: 'hr', sysRole: 'hr_user', hrCapabilities: ['confirmation_manage'] } as any;
+      const hr = { id: 'hr', sysRole: 'employee', authVersion: 0, loginMode: 'formal', hrCapabilities: ['confirmation_manage'] } as any;
       f.app.status = action === 'draft update' || action === 'submit' ? 'draft'
         : action === 'meeting date' ? 'hr_approved' : 'manager_approved';
       const operation = action === 'draft update'
