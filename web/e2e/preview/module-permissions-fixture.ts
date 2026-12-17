@@ -39,6 +39,9 @@ function database(body: string): any {
   })); } catch { throw Error('Module-permissions isolated fixture operation failed; subprocess details withheld'); }
 }
 
+// Task-specific acceptance helpers share the same exact-container and fictional-data fence.
+export function modulePreviewDatabase(body: string): any { return database(body); }
+
 export function createModuleFixture(): ModuleFixture {
   const prefix = `MPA_${randomUUID().slice(0, 8)}`;
   return database(`const fixture=await db.$transaction(async tx=>{

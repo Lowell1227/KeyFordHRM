@@ -33,7 +33,7 @@ async function pageFor(t, options = {}) {
   const account = { state: 'pending', version: 3, personalPasswordConfigured: true, bindingState: 'enabled', events: [
     { id: 'fictional-initialization', action: 'initialize_employee_account_delivery', operatorName: '虚构管理员',
       createdAt: '2026-12-07T01:00:00Z', reason: '虚构初始开通范围核对', fromState: 'enabled', toState: 'pending' },
-  ] };
+  ], ...options.account };
   const archiveRequest = { id: 'dddd1111-1111-4111-8111-111111111111', userId: employee.id,
     employeeName: employee.name, employeeNo: employee.employeeNo, sourceType: 'manual_archive_change', intakeType: null,
     onboardingStatus: null, recordStatus: 'submitted', profileReviewStatus: 'rejected', performanceReviewStatus: 'not_required',
@@ -81,6 +81,14 @@ async function pageFor(t, options = {}) {
     if (p.endsWith('/account-password-reset')) {
       const body = request.postDataJSON(); assert.equal(body.version, account.version);
       account.personalPasswordConfigured = false; account.version++; data = account;
+    }
+    if (p.endsWith('/dingtalk-binding/preview')) data = {
+      proof: 'fictional-proof', expiresAt: new Date(Date.now() + 300000).toISOString(), name: '虚构员工', employeeName: '虚构员工',
+      mobileMasked: '138****0000', phoneComparison: 'matched', nameMatches: true, simulation: true, ...options.bindingPreview,
+    };
+    if (p.endsWith('/dingtalk-binding/confirm')) {
+      account.state = 'enabled'; account.bindingState = 'enabled'; account.version++;
+      data = { state: account.state, version: account.version };
     }
     if (p === '/auth/change-password') data = { token: 'fictional-rotated', expiresIn: 3600, passwordChangeRequired: false,
       user: { ...user, authMethod: 'password', personalPasswordConfigured: true } };
@@ -367,16 +375,54 @@ for (const width of [1440, 1024, 390]) {
   });
 }
 
-test('unbound DingTalk prevents misleading activation and gives the existing binding path', async t => {
+test('unbound DingTalk gives the verified HR binding path without administrator handoff', async t => {
   const { page, account, calls } = await pageFor(t);
   account.bindingState = 'unbound';
   await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
   await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
   const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
-  await expect(dialog.getByRole('button', { name: '开通正式登录', exact: true })).toBeDisabled();
-  await expect(dialog.getByText(/请联系系统管理员核验并关联.*钉钉/)).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '开通正式登录', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '关联钉钉并开通', exact: true })).toBeEnabled();
+  await expect(dialog).not.toContainText('请联系系统管理员');
   assert.equal(calls.filter(c => c.method === 'PATCH').length, 0);
 });
+
+for (const width of [1440, 390]) {
+  test(`verified DingTalk binding ${width}: employee capability, differences, input invalidation and confirmation`, async t => {
+    const { page, calls, errors } = await pageFor(t, { viewport: { width, height: 900 },
+      user: { sysRole: 'employee', hrCapabilities: ['employee_account_manage'] },
+      account: { bindingState: 'unbound' }, bindingPreview: { phoneComparison: 'different' } });
+    await page.getByRole('button', { name: '虚构员工的更多操作', exact: true }).filter({ visible: true }).click();
+    await page.getByRole('button', { name: '人员设置', exact: true }).filter({ visible: true }).click();
+    const dialog = page.getByRole('dialog', { name: '人员设置', exact: true });
+    const panel = dialog.getByRole('region', { name: '员工账号管理', exact: true });
+    await panel.getByRole('button', { name: '关联钉钉并开通', exact: true }).click();
+    const phone = panel.getByRole('textbox', { name: '查找手机号（选填）', exact: true });
+    await panel.getByRole('button', { name: '查找钉钉成员', exact: true }).click();
+    const candidate = panel.getByRole('region', { name: '钉钉核验结果', exact: true });
+    await expect(candidate).toContainText('虚构钉钉核验演示');
+    await expect(candidate).toContainText('138****0000');
+    assert.deepEqual(calls.find(c => c.path.endsWith('/dingtalk-binding/preview')).body, { version: 3 });
+    await phone.fill('13900000000');
+    await expect(candidate).toHaveCount(0);
+    await panel.getByRole('button', { name: '查找钉钉成员', exact: true }).click();
+    await expect(candidate).toBeVisible();
+    await candidate.getByRole('button', { name: '核对并关联开通', exact: true }).click();
+    await expect(candidate).toContainText('请先核对并勾选本人身份');
+    await expect(candidate).toContainText('请填写差异原因');
+    await candidate.locator('label.el-checkbox').filter({ hasText: '已核对为该员工本人' }).click();
+    await expect(candidate.getByRole('checkbox', { name: '已核对为该员工本人', exact: true })).toBeChecked();
+    await candidate.getByRole('textbox', { name: '差异原因（必填）', exact: true }).fill('已当面核对本人新手机号');
+    assert.equal(calls.some(c => c.path.endsWith('/dingtalk-binding/confirm')), false);
+    assert.equal(await dialog.getByRole('dialog').count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
+    await candidate.getByRole('button', { name: '核对并关联开通', exact: true }).click();
+    await expect(panel.getByRole('button', { name: '暂停正式登录', exact: true })).toBeVisible();
+    assert.deepEqual(calls.find(c => c.path.endsWith('/dingtalk-binding/confirm')).body,
+      { proof: 'fictional-proof', confirmed: true, reason: '已当面核对本人新手机号' });
+    assert.deepEqual(errors, []);
+  });
+}
 
 test('HR capability groups remain readable on a short phone; footer stays available while content scrolls', async t => {
   const { page } = await pageFor(t, { viewport: { width: 390, height: 667 }, user: { sysRole: 'system_admin' }, employee: { sysRole: 'hr_user', name: '虚构员工' } });

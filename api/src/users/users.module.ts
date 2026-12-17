@@ -9,11 +9,13 @@ import { EmployeeAccountAccessController } from './employee-account-access.contr
 import { EmployeeAccountSourcesController } from './employee-account-sources.controller';
 import { ModulePermissionsController } from './module-permissions.controller';
 import { ModulePermissionsService } from './module-permissions.service';
+import { EmployeeDingtalkBindingService } from './employee-dingtalk-binding.service';
+import { EmployeeDingtalkBindingController } from './employee-dingtalk-binding.controller';
 
 @Module({
   imports: [PrismaModule, AuthModule],
-  controllers: [UsersController, EmployeeAccountAccessController, EmployeeAccountSourcesController, ModulePermissionsController],
-  providers: [UsersService, RosterSensitiveExportService, EmployeeAccountAccessService, ModulePermissionsService],
+  controllers: [UsersController, EmployeeAccountAccessController, EmployeeAccountSourcesController, ModulePermissionsController, EmployeeDingtalkBindingController],
+  providers: [UsersService, RosterSensitiveExportService, EmployeeAccountAccessService, ModulePermissionsService, EmployeeDingtalkBindingService],
   exports: [UsersService],
 })
 export class UsersModule {}

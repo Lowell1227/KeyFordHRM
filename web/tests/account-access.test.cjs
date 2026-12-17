@@ -8,13 +8,7 @@ const vue = require('vue');
 const { parse, compileScript } = require('@vue/compiler-sfc');
 
 function load(relative, dependencies = {}) {
-  const filename = path.resolve(__dirname, '../src', relative);
-  const loaded = new Module(filename, module);
-  loaded.require = name => name in dependencies ? dependencies[name] : module.require(name);
-  loaded._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
-  }).outputText, filename);
-  return loaded.exports;
+  return require('./module-permissions-loader.cjs').loadSource(relative, dependencies);
 }
 
 function component(t, relative, dependencies, props = {}) {
@@ -87,20 +81,21 @@ test('credential change rotates the whole session with the server response', asy
   } finally { global.localStorage = priorStorage; }
 });
 
-test('account management flag is maintained only for HR; system admins have implicit authority', () => {
+test('account capability is explicitly maintained for every role without implicit grants', () => {
   const { maintainedHrCapabilities } = load('utils/business-permissions.ts');
   for (const role of ['employee', 'hr_user', 'hr', 'system_admin']) {
-    assert.equal(maintainedHrCapabilities(role, ['employee_account_manage']).includes('employee_account_manage'), ['hr', 'hr_user'].includes(role), role);
+    assert.equal(maintainedHrCapabilities(role, ['employee_account_manage']).includes('employee_account_manage'), true, role);
+    assert.deepEqual(maintainedHrCapabilities(role, []), []);
   }
 });
 
 test('dedicated account managers can reach personnel settings without archive permissions', () => {
   const { routes } = load('router/routes.ts');
   const { canAccessRoute } = load('router/navigation.ts');
-  const user = { sysRole: 'hr_user', canViewAll: false, canManageEmployeeAccounts: true, loginMode: 'formal' };
+  const user = { sysRole: 'employee', hrCapabilities: ['employee_account_manage'], canViewAll: false, canManageEmployeeAccounts: true, loginMode: 'formal' };
   assert.equal(canAccessRoute(routes.find(route => route.name === 'Users'), user), true);
   assert.equal(canAccessRoute(routes.find(route => route.name === 'Organization'), user), false);
-  assert.equal(canAccessRoute(routes.find(route => route.name === 'Users'), { ...user, canManageEmployeeAccounts: false }), false);
+  assert.equal(canAccessRoute(routes.find(route => route.name === 'Users'), { ...user, hrCapabilities: [], canManageEmployeeAccounts: false }), false);
 });
 
 function security(t, user, changePassword = async () => {}) {

@@ -1796,69 +1796,8 @@ export class EmployeeArchivesService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
 
-  async bindDingtalkIdentity(userId: string, input: BindDingtalkIdentityInput, operator: AuthUser) {
-    if (!canManageEmployeeAccounts(operator)) throw new ForbiddenException({ code: ERROR_CODE.FORBIDDEN, message: '请使用获授权的正式账号办理身份关联' });
-    const user = await this.prisma.user.findUnique({ where: { id: userId, deletedAt: null } });
-    if (!user) {
-      throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '员工不存在' });
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT id FROM users WHERE id IN (${userId}::uuid, ${operator.id}::uuid) ORDER BY id FOR UPDATE`;
-      const actor = await tx.user.findUnique({ where: { id: operator.id } });
-      const target = await tx.user.findUnique({ where: { id: userId } });
-      if (!actor || actor.authVersion !== operator.authVersion || actor.isAssessorOnly || actor.deletedAt || actor.archivedAt
-        || !CURRENT_WORKER_STATUSES.includes(actor.status) || !canManageEmployeeAccounts({ ...actor, loginMode: operator.loginMode })
-        || (actor.accountType !== 'service' && actor.accountAccessState !== 'enabled')) throw new ForbiddenException('账号管理资格已变更');
-      if (!target || target.accountType === 'service' || target.sysRole === 'system_admin' || target.deletedAt || target.archivedAt) throw new ForbiddenException('该账号不使用员工身份关联流程');
-      const conflict = await tx.externalIdentityBinding.findFirst({
-        where: {
-          provider: ExternalIdentityProvider.dingtalk,
-          endedAt: null,
-          OR: [
-            { userId },
-            { externalUnionId: input.externalUnionId },
-            ...(input.externalUserId ? [{ externalUserId: input.externalUserId }] : []),
-          ],
-        },
-        select: { id: true, userId: true },
-      });
-      if (conflict) {
-        throw new ConflictException({
-          code: ERROR_CODE.CONFLICT,
-          message: conflict.userId === userId ? '该员工已有钉钉关联' : '该钉钉身份已关联其他员工',
-        });
-      }
-
-      const binding = await tx.externalIdentityBinding.create({
-        data: {
-          provider: ExternalIdentityProvider.dingtalk,
-          userId,
-          externalUserId: input.externalUserId,
-          externalUnionId: input.externalUnionId,
-          status: ExternalIdentityStatus.enabled,
-          boundById: operator.id,
-        },
-      });
-
-      await tx.user.update({
-        where: { id: userId },
-        data: {
-          dingtalkId: input.externalUserId,
-          dingtalkUnionId: input.externalUnionId,
-        },
-      });
-      await tx.auditLog.create({
-        data: {
-          userId: operator.id,
-          action: 'bind_dingtalk_identity',
-          entityType: 'external_identity_binding',
-          entityId: binding.id,
-          newValue: { userId, provider: 'dingtalk', status: 'enabled' },
-        },
-      });
-      return binding;
-    });
+  async bindDingtalkIdentity(_userId: string, _input: BindDingtalkIdentityInput, _operator: AuthUser) {
+    throw new BadRequestException('请在人员设置的员工账号中查找钉钉成员，核验后关联并开通；不再接受原始身份编号');
   }
 
   async setDingtalkIdentityEnabled(_userId: string, _enabled: boolean, _reason: string | null, _operator: AuthUser) {

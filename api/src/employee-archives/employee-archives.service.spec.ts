@@ -350,69 +350,16 @@ describe('EmployeeArchivesService', () => {
     });
   });
 
-  it('绑定和停用钉钉只改变身份状态，不改员工组织任职', async () => {
-    const user = {
-      id: '10000000-0000-4000-8000-000000000001',
-      employeeNo: '001',
-      deptId: 'dept-1',
-      position: '项目经理',
-      deletedAt: null, archivedAt: null, accountType: 'employee', sysRole: SysRole.employee,
-    };
-    const binding = {
-      id: 'binding-1',
-      provider: 'dingtalk',
-      userId: user.id,
-      externalUserId: 'ding-user-1',
-      externalUnionId: 'ding-union-1',
-      status: 'enabled',
-      endedAt: null,
-    };
-    const actor = { id: '20000000-0000-4000-8000-000000000001', accountType: 'employee', status: 'active', accountAccessState: 'enabled', authVersion: 0, sysRole: SysRole.employee, hrCapabilities: ['employee_account_manage'] };
-    const tx = {
-      $queryRaw: jest.fn(),
-      externalIdentityBinding: {
-        findFirst: jest.fn().mockResolvedValue(null),
-        create: jest.fn(async ({ data }: any) => ({ ...binding, ...data })),
-        update: jest.fn(async ({ data }: any) => ({ ...binding, ...data })),
-      },
-      user: {
-        findUnique: jest.fn(async ({ where }: any) => where.id === actor.id ? actor : user),
-        update: jest.fn(async ({ data }: any) => ({ ...user, ...data })),
-      },
-      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
-    };
-    const prisma = {
-      user: { findUnique: jest.fn().mockResolvedValue(user) },
-      externalIdentityBinding: { findFirst: jest.fn().mockResolvedValue(binding) },
-      $transaction: jest.fn(async (callback: (client: typeof tx) => unknown) => callback(tx)),
-    };
+  it('旧原始钉钉ID绑定入口拒绝写入并引导人员设置核验', async () => {
+    const prisma = { $transaction: jest.fn(), user: { update: jest.fn() } };
     const service = new EmployeeArchivesService(prisma as any);
-    const operator = {
-      id: '20000000-0000-4000-8000-000000000001',
-      name: 'HR',
-      sysRole: SysRole.employee, loginMode: 'formal' as const, authVersion: 0, hrCapabilities: ['employee_account_manage'],
-      deptId: null,
-      isAssessorOnly: false,
-      canViewAll: true,
-    };
-
-    await service.bindDingtalkIdentity(user.id, {
-      externalUserId: 'ding-user-1',
-      externalUnionId: 'ding-union-1',
-    }, operator);
-    await expect(service.setDingtalkIdentityEnabled(user.id, false, '暂停登录', operator)).rejects.toThrow('账号使用管理');
-
-    expect(tx.externalIdentityBinding.create).toHaveBeenCalledTimes(1);
-    expect(tx.externalIdentityBinding.update).not.toHaveBeenCalled();
-    expect(tx.user.update).toHaveBeenCalledWith({
-      where: { id: user.id },
-      data: { dingtalkId: 'ding-user-1', dingtalkUnionId: 'ding-union-1' },
-    });
-    expect(tx.user.update).not.toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ deptId: expect.anything() }),
-    }));
+    await expect(service.bindDingtalkIdentity('fictional-employee', {
+      externalUserId: 'fictional-id', externalUnionId: 'fictional-union',
+    }, {} as any)).rejects.toThrow('人员设置');
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    await expect(service.setDingtalkIdentityEnabled('fictional-employee', false, '暂停登录', {} as any)).rejects.toThrow('账号使用管理');
   });
-
   it('合同图片超过 5 张时拒绝提交档案审核', async () => {
     const prisma = {
       $transaction: jest.fn(async callback => callback(prisma)),

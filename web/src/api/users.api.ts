@@ -8,6 +8,7 @@ import type {
   UpdateRoleBody,
   SetPasswordBody,
   EmployeeAccountAccess,
+  EmployeeDingtalkBindingPreview,
   AccountAccessState,
 } from '@/types/api.types';
 
@@ -47,6 +48,12 @@ function apiPatch<T>(url: string, data?: unknown): Promise<T> {
 }
 
 export const usersApi = {
+  previewDingtalkBinding(id: string, body: { version: number; mobile?: string }): Promise<EmployeeDingtalkBindingPreview> {
+    return http.post(`/users/${encodeURIComponent(id)}/dingtalk-binding/preview`, body, { skipErrorMessage: true }) as unknown as Promise<EmployeeDingtalkBindingPreview>;
+  },
+  confirmDingtalkBinding(id: string, body: { proof: string; confirmed: true; reason?: string }): Promise<{ state: 'enabled'; version: number }> {
+    return http.post(`/users/${encodeURIComponent(id)}/dingtalk-binding/confirm`, body, { skipErrorMessage: true }) as unknown as Promise<{ state: 'enabled'; version: number }>;
+  },
   getModulePermissions(id: string): Promise<ModulePermissions> {
     return apiGet(`/users/${encodeURIComponent(id)}/module-permissions`);
   },

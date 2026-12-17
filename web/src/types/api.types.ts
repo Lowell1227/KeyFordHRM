@@ -214,6 +214,17 @@ export interface CurrentUser {
 
 export type AccountAccessState = 'pending' | 'enabled' | 'paused';
 
+export interface EmployeeDingtalkBindingPreview {
+  proof: string;
+  expiresAt: string;
+  name: string;
+  mobileMasked: string;
+  employeeName: string;
+  phoneComparison: 'matched' | 'different' | 'missing';
+  nameMatches: boolean;
+  simulation: boolean;
+}
+
 export interface EmployeeAccountAccess {
   state: AccountAccessState | null;
   version: number;

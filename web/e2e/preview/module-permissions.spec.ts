@@ -198,9 +198,9 @@ test('probation accounts: verified identity opens while an unbound identity expl
     await login(page, f.actors.admin!.token);
     let dialog = await settings(page, f, 'probationUnbound');
     const unbound = dialog.getByRole('region', { name: '员工账号管理', exact: true });
-    await expect(unbound.getByRole('button', { name: '开通正式登录', exact: true })).toBeDisabled();
-    await expect(unbound).toContainText('试用期员工也可开通；需先完成钉钉关联');
-    await expect(unbound).toContainText('核验并关联该员工身份');
+    await expect(unbound.getByRole('button', { name: '关联钉钉并开通', exact: true })).toBeEnabled();
+    await expect(unbound).toContainText('试用期员工也可办理');
+    await expect(unbound).toContainText('核对员工本人的钉钉身份');
     const url = `/api/v1/users/${f.actors.probationUnbound!.id}/account-access`;
     const before = await page.request.get(url, { headers: auth(f.actors.admin!.token) });
     expect(before.status()).toBe(200); const account = (await before.json()).data;

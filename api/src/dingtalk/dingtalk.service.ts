@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'crypto';
 import { RuntimeSettingsService } from '@/system-configuration/runtime-settings.service';
@@ -245,6 +245,35 @@ export class DingtalkService {
   private async getUnionIdByUserId(userId: string, token?: string): Promise<string> {
     const user = await this.fetchUserDetail(userId, token);
     return user.unionid;
+  }
+
+  /** Query a single current-enterprise member; never accept client-supplied external IDs. */
+  async findMemberByMobile(mobile: string, identity: Readonly<DingtalkIdentity> = this.getIdentitySnapshot()): Promise<DingtalkUser> {
+    if (this.config.get('HRM_PREVIEW') === 'true') throw new ServiceUnavailableException('隔离预览禁止调用真实钉钉服务');
+    if (!/^1[3-9]\d{9}$/.test(mobile)) throw new BadRequestException('请输入有效的11位手机号');
+    if (!identity.corpId) throw new ServiceUnavailableException('请先配置当前企业钉钉应用');
+    const signal = AbortSignal.timeout(15_000);
+    try {
+      const token = await this.getAccessToken(signal, identity);
+      const response = await this.safeFetch(`https://oapi.dingtalk.com/topapi/v2/user/getbymobile?access_token=${token}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mobile }), signal,
+      });
+      const data = await this.safeJson(response) as { errcode?: number; result?: { userid?: string } };
+      if (data.errcode === 60121) throw new BadRequestException('未查到该手机号的钉钉成员');
+      if (!response.ok || data.errcode !== 0) throw new ServiceUnavailableException('钉钉成员查找失败，请核对应用通讯录权限及连接');
+      if (!data.result || Array.isArray(data.result) || typeof data.result.userid !== 'string' || !data.result.userid.trim()) {
+        throw new BadRequestException('钉钉成员身份不唯一或不完整，请核对后重试');
+      }
+      const member = await this.fetchUserDetail(data.result.userid, token, signal, identity);
+      if (member.userid !== data.result.userid || member.active === false || !member.mobile
+        || member.mobile.replace(/^\+86/, '').replace(/[\s-]/g, '') !== mobile) {
+        throw new BadRequestException('钉钉成员未激活或手机号不一致，请核对后重试');
+      }
+      return member;
+    } catch (error) {
+      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
+      throw new ServiceUnavailableException('钉钉成员核验未完成，请检查应用通讯录权限及连接');
+    }
   }
 
   /** 获取单个用户详情，用于补齐成员列表未返回的直属主管等字段。 */
