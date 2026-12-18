@@ -63,10 +63,27 @@ jobs:
         with:
           node-version: 20
           cache: "npm"
+          cache-dependency-path: |
+            api/package-lock.json
+            web/package-lock.json
 
       - name: Install API dependencies
         working-directory: ./api
         run: npm ci
+
+      # StorageService checks its bucket at startup. Keep this service on the
+      # disposable GitHub runner, with per-job credentials and no host volume.
+      - name: Prepare isolated object storage
+        run: |
+          export MINIO_ROOT_USER="ci-$(openssl rand -hex 8)"
+          export MINIO_ROOT_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$MINIO_ROOT_USER"
+          echo "::add-mask::$MINIO_ROOT_PASSWORD"
+          docker run --rm -d -p 127.0.0.1:39000:9000 -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD \
+            minio/minio@sha256:14cea493d9a34af32f524e538b8346cf79f3321eff8e708c1e2960462bd8936e server /data
+          curl --retry 15 --retry-connrefused --retry-delay 1 --fail --silent --show-error http://127.0.0.1:39000/minio/health/ready
+          echo "MINIO_ACCESS_KEY=$MINIO_ROOT_USER" >> "$GITHUB_ENV"
+          echo "MINIO_SECRET_KEY=$MINIO_ROOT_PASSWORD" >> "$GITHUB_ENV"
 
       - name: Start backend
         working-directory: ./api
@@ -75,16 +92,22 @@ jobs:
           npx prisma db seed
           npm run start:dev &
           for attempt in {1..30}; do
-            if curl --fail --silent http://localhost:3000/api/v1/health > /dev/null; then
+            if curl --fail --silent http://127.0.0.1:33000/api/v1/health > /dev/null; then
               break
             fi
             sleep 2
           done
-          curl --fail http://localhost:3000/api/v1/health
+          curl --fail http://127.0.0.1:33000/api/v1/health
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/hrm_e2e?schema=public
           SEED_ADMIN_PASSWORD: admin123
           JWT_SECRET: ci-test-secret
+          PORT: "33000"
+          API_PREFIX: /api/v1
+          MINIO_ENDPOINT: 127.0.0.1
+          MINIO_PORT: "39000"
+          MINIO_USE_SSL: "false"
+          MINIO_BUCKET: hrm-ci-only
 
       - name: Seed Playwright data
         working-directory: ./api
@@ -99,17 +122,17 @@ jobs:
       - name: Start frontend
         working-directory: ./web
         run: |
-          npm run dev -- --host 0.0.0.0 &
+          npm run dev -- --host 127.0.0.1 --port 35173 --strictPort &
           for attempt in {1..30}; do
-            if curl --fail --silent http://localhost:5173 > /dev/null; then
+            if curl --fail --silent http://127.0.0.1:35173 > /dev/null; then
               break
             fi
             sleep 2
           done
-          curl --fail http://localhost:5173
+          curl --fail http://127.0.0.1:35173
         env:
           VITE_API_BASE_URL: ""
-          VITE_DEV_PROXY_TARGET: http://localhost:3000
+          VITE_DEV_PROXY_TARGET: http://127.0.0.1:33000
 
       - name: Install Playwright browsers
         working-directory: ./web
@@ -119,8 +142,8 @@ jobs:
         working-directory: ./web
         run: npm run test:e2e
         env:
-          PLAYWRIGHT_BASE_URL: http://localhost:5173
-          PLAYWRIGHT_API_BASE_URL: http://localhost:3000/api/v1
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1:35173
+          PLAYWRIGHT_API_BASE_URL: http://127.0.0.1:33000/api/v1
           PLAYWRIGHT_PREPARE_ACCEPTANCE_DATA: "0"
 
       - name: Upload Layer B reports
@@ -128,8 +151,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: layer-b-reports
-          path: |
-            web/playwright-report/**
+          path: web/playwright-report/
 
   summary:
     name: Aggregate E2E Report
@@ -139,31 +161,51 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          node-version: 20
-          cache: "npm"
+          python-version: "3.12"
 
       - name: Download Layer A reports
+        id: download-a
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: layer-a-reports
           path: ./e2e-report/layer-a
 
       - name: Download Layer B reports
+        id: download-b
+        continue-on-error: true
         uses: actions/download-artifact@v4
         with:
           name: layer-b-reports
           path: ./e2e-report/layer-b
 
       - name: Generate summary
+        env:
+          LAYER_A_STATUS: ${{ needs.layer-a.result }}
+          LAYER_B_STATUS: ${{ needs.layer-b.result }}
+          DOWNLOAD_A_STATUS: ${{ steps.download-a.outcome }}
+          DOWNLOAD_B_STATUS: ${{ steps.download-b.outcome }}
         run: |
-          cd api
-          npx ts-node --project tsconfig.json ../scripts/e2e-summary.ts
+          layer_a_report=./e2e-report/layer-a/junit-e2e.xml
+          layer_b_report=./e2e-report/layer-b/results.xml
+          if [ "$DOWNLOAD_A_STATUS" != success ]; then
+            layer_a_report=./e2e-report/unavailable-a.xml
+          fi
+          if [ "$DOWNLOAD_B_STATUS" != success ]; then
+            layer_b_report=./e2e-report/unavailable-b.xml
+          fi
+          python3 scripts/e2e-summary.py \
+            --layer-a-report "$layer_a_report" --layer-a-status "$LAYER_A_STATUS" \
+            --layer-b-report "$layer_b_report" --layer-b-status "$LAYER_B_STATUS" \
+            --output ./e2e-report/summary.md
 
       - name: Upload aggregated report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-summary
           path: ./e2e-report/summary.md
+          if-no-files-found: error

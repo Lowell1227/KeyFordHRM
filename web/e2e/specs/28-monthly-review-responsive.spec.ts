@@ -209,7 +209,6 @@ async function completeRequiredFields(page: Page) {
 }
 
 test.describe('monthly goal review responsive workspace', () => {
-  test.use({ baseURL: 'http://localhost:5173' });
 
   test('uses the shared full-width period workspace at 1440 and sends distinct draft/submit requests', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });

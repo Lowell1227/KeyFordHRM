@@ -23,7 +23,6 @@ const apiResponse = (data: unknown) => ({
 
 test.describe('team performance real API smoke', () => {
   test.use({
-    baseURL: 'http://localhost:5173',
     storageState: 'e2e/auth-state/manager.json',
   });
 
@@ -2220,7 +2219,6 @@ test.describe('team list manager workspace', () => {
 
 test.describe('manager evaluation workspace', () => {
   test.use({
-    baseURL: 'http://localhost:5173',
     storageState: 'e2e/auth-state/manager.json',
   });
 
@@ -2598,7 +2596,6 @@ test.describe('manager evaluation workspace', () => {
 
 test.describe('manager scoring compatibility redirect', () => {
   test.use({
-    baseURL: 'http://localhost:5173',
     storageState: 'e2e/auth-state/manager.json',
   });
 
@@ -2629,7 +2626,6 @@ test.describe('manager scoring compatibility redirect', () => {
 
 test.describe('team list employee visibility', () => {
   test.use({
-    baseURL: 'http://localhost:5173',
     storageState: 'e2e/auth-state/employee.json',
   });
 

@@ -207,7 +207,6 @@ async function mockTaskCycleShell(
 
 test.describe('cycle-first task contracts', () => {
   test.use({
-    baseURL: 'http://localhost:5173',
     storageState: 'e2e/auth-state/manager.json',
   });
 
@@ -671,7 +670,6 @@ async function mockObjectiveCycleShell(
 }
 
 test.describe('cycle-first objective map contracts', () => {
-  test.use({ baseURL: 'http://localhost:5173' });
 
   test('writes the current cycle before requesting the objective tree', async ({ page }) => {
     const treeCycles: Array<string | null> = [];
@@ -783,7 +781,6 @@ async function mockReportCycleShell(
 }
 
 test.describe('cycle-first report contracts', () => {
-  test.use({ baseURL: 'http://localhost:5173' });
 
   test('canonicalizes one report cycle before loading summary data', async ({ page }) => {
     const summaryCycles: string[] = [];
@@ -850,7 +847,7 @@ test('management dashboard uses the nearest eligible result cycle', async ({ pag
     });
   });
 
-  await page.goto('http://localhost:5173/dashboard');
+  await page.goto('/dashboard');
 
   await expect(page.getByTestId('dashboard-result-cycle')).toHaveText('current-result');
   expect(summaryCycles).toEqual(['current-result']);
