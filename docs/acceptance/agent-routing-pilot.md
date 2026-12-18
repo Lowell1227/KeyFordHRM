@@ -26,3 +26,26 @@
 独立全量测试使用 `bash scripts/e2e-full.sh`。默认由脚本创建本轮临时 PostgreSQL。禁止借用正式库或预览库。层 B 需要独立测试对象存储，设置 `E2E_UI_DEPENDENCIES_ISOLATED=1` 和 `E2E_UI_MINIO_` 前缀的 ENDPOINT、PORT、ACCESS_KEY、SECRET_KEY、BUCKET，地址限定 127.0.0.1。需要 Redis 时另给独立的 `E2E_UI_REDIS_URL`。凭据只在进程运行环境提供。层 B 使用 33000 和 35173，缺依赖时汇总为未验证。结果查看 `e2e-report/summary.md`。
 
 真实端到端流程、远端 CI、实际节省量和业务签收均未验证。
+
+## 首次开发试跑 · 模块权限冲突
+
+研发规则已推送。核对时本地和 GitHub main 均为 `dc46929c`。项目经理、人员、招聘、绩效和薪酬五个会话均回复已读，保留各自分支和在办状态。旧工作树仍需按主线读取，已读回执仅证明规则同步。
+
+试跑代码在 `codex/module-permission-feedback` 的 `85663ad0`。本轮按模块验证前端反馈，不改变授权判断、接口或后端。主负责人负责浏览器验证与提交。Luna 定位旧提示，Sol 修正 Vue 组件并补组件测试，Terra 检查首轮三种宽度截图，Astra 找到后台撤权后仍可重试、第二个冲突覆盖第一个提示两项遗漏，返工一轮后独立复核无阻断。没有切换主会话模型。
+
+| 本轮子任务 | 输入 token（含缓存） | 其中缓存命中 | 输出 token |
+| --- | ---: | ---: | ---: |
+| Luna 检索 | 572,459 | 509,278 | 2,349 |
+| Sol 实现及补测 | 1,728,113 | 1,659,633 | 10,731 |
+| Terra 截图检查 | 142,766 | 113,656 | 600 |
+| Astra 独立复核 | 601,317 | 530,272 | 1,165 |
+| 合计 | 3,044,655 | 2,812,839 | 14,845 |
+
+按本次四个独立子会话各自最后一次累计用量统计，未命中缓存的输入为 231,816 token。主会话、五个接收通知的会话和其他任务不计入。没有同一任务的单模型对照或账单，不能据此推算节省比例。小范围修复优先由主负责人直接定位和验证，权限相关改动保留独立审核。下一次用同类任务比较耗时、未缓存输入、输出和返工次数。
+
+### 复验记录
+
+- 首次浏览器检查等待页面超时。重跑进入人员设置，确认 409 后当前模块缺少恢复按钮。第二轮复现加载期间返回 403 仍提示重试。组件测试两轮分别复现 3 项和 4 项缺陷。
+- Web 目录执行 `node --test tests/module-permissions-panel.test.cjs tests/module-permissions.test.cjs tests/personnel-reference-permissions.test.cjs tests/recruitment-demand-permissions.test.cjs tests/recruitment-view-permissions.test.cjs tests/user-recruitment-viewing.test.cjs`，最终 68 项通过，含面板 24 项。旧招聘测试曾因加载器不支持相对 TS 引用而中止，已改用共享加载器及服务端能力目录，按已确认的模块授权设计验证仅有 HR 角色不能查看招聘需求。
+- 在 Web 目录运行 `npx playwright test --config playwright.three-module-ux.config.ts three-module-permissions.ui.spec.ts --timeout 60000`。1440、1024、390 三种宽度覆盖模块内恢复、折叠重开、503 重试、按新版本核对差异、手动保存并清理提示，另有手机撤权案例，共 4 项通过。真实 Vue 页面使用虚构接口响应，截图保留在本地 `test-results/permission-feedback-final`。Web 类型检查和构建通过，仍有大包警告。
+- 试跑改动仅在本地分支，未上线。5173 和 5174 均归其他工作树，未变更现有预览。下一步由模块负责人在归属明确的隔离环境中验证双管理员冲突、撤权与恢复，再安排业务验收。未改真实授权和工资数据。
