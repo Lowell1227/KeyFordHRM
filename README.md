@@ -123,14 +123,8 @@ curl http://localhost:3000/api/v1/health
 
 ## 实现进度
 
+从 [HRM 项目总览](docs/project-memory.md) 按模块查看功能、业务决定、验收与待办。开发和交接按 [AGENTS.md](AGENTS.md) 执行。
+
 ## 真实演示数据
 
-尚未上线的本机 Docker `hrm` 环境可按[真实演示数据运行手册](docs/operations/realistic-demo-data.md)执行预览、受控写入、验证、密码轮换与清理。共享验收密码必须在运行时安全提供，不得写入仓库。
-
-- [x] Step 1 monorepo 骨架（api/web 目录、配置、Dockerfile）
-- [x] Step 2 Docker compose（postgres/redis/minio/api/web）
-- [x] Step 3 Prisma schema（对照 DDL）+ seed + 约束补充 SQL
-- [x] 后端基座：统一响应/异常、JWT 守卫、角色守卫、health
-- [ ] Step 4 业务模块：auth → users/departments → indicators/templates → cycles → tasks → calibration → approval → publish → appeals → reports → notifications/scheduler
-- [ ] 前端：完整路由 + 任务详情 / 校准 / 审批 / 看板 / 报表
-```
+本机 Docker `hrm` 预览只使用虚构资料。先按[预览指引](docs/development-preview.md)核实占用和隔离，再查[演示数据运行手册](docs/operations/realistic-demo-data.md)。共享验收密码必须在运行时安全提供，不得写入仓库。
