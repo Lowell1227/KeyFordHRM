@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import { assertGrantsTarget } from '../../../scripts/preview.mjs';
 
 test.use({ trace: 'off', video: 'off', actionTimeout: 10000, navigationTimeout: 20000 });
 const origin = process.env.HRM_PREVIEW_URL ?? 'http://localhost:5173';
@@ -17,6 +18,8 @@ async function login(page: import('@playwright/test').Page, employeeNo: string) 
 
 test('administrator maintains grants and audit; revocation removes salary access', async ({ page, browser }, info) => {
   test.setTimeout(120000);
+  expect(info.project.use.baseURL).toBe(origin);
+  assertGrantsTarget(origin, process.env.PAYROLL_VERIFY_CONTAINER);
   const fixture = JSON.parse(execFileSync(process.execPath, [path.resolve('../scripts/prepare-payroll-grants-preview.cjs'), info.project.name], { encoding: 'utf8', timeout: 30000 }));
   await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await login(page, 'ADMIN');

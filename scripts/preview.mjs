@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import previewGuard from '../api/prisma/preview-guard.cjs';
@@ -63,10 +63,124 @@ if(-not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or $rules[0].Ide
 }
 
 export function assertDevContainer(container, service) {
-  const labels = container.Config.Labels;
+  const labels = container?.Config?.Labels ?? {};
   if (labels['com.docker.compose.project'] !== 'hrm' || labels['com.docker.compose.service'] !== service) {
     throw new Error(`Refusing non-development ${service} container`);
   }
+}
+
+// Docker Desktop reports Windows bind paths in either host or VM notation.
+function normalizeMountPath(path) {
+  if (process.platform !== 'win32') return path.replace(/\/$/, '');
+  return path.replaceAll('\\', '/')
+    .replace(/^\/(?:run\/desktop\/mnt\/host|host_mnt)\/([a-z])\//i, '$1:/')
+    .replace(/\/$/, '').toLowerCase();
+}
+
+export function assertPreviewSource(container, service, workspace) {
+  assertDevContainer(container, service);
+  const source = container.Mounts?.filter(item => item.Destination === '/app') ?? [];
+  const expected = normalizeMountPath(resolve(workspace, service));
+  if (source.length !== 1 || source[0].Type !== 'bind' || typeof source[0].Source !== 'string'
+      || normalizeMountPath(source[0].Source) !== expected) {
+    throw new Error(`Shared preview ${service} belongs to a different or unverified worktree; refusing to replace it`);
+  }
+}
+
+export function assertPreviewSources(containers, workspace) {
+  for (const service of ['api', 'web']) assertPreviewSource(containers[service], service, workspace);
+}
+
+export function resolvePreviewOrigin(value = 'http://localhost:5173') {
+  if (!['http://localhost:5173', 'http://localhost:5174'].includes(value)) {
+    throw new Error('Preview verification requires an explicitly supported local-only URL');
+  }
+  return value;
+}
+
+// A different browser origin cannot redirect a fixture's docker exec. Limit
+// discovery on the alternate stack to suites that support independent fixtures.
+export function previewSpecScope(origin) {
+  if (resolvePreviewOrigin(origin) === 'http://localhost:5173') {
+    return { testIgnore: /[\\/](?:hr-dingtalk-binding|module-permissions|payroll-october-reconciliation)\.spec\.ts$/ };
+  }
+  return { testMatch: /[\\/](?:hr-dingtalk-binding|module-permissions|cycle-termination-real|payroll-grants|payroll-october-(?:monthly|reconciliation|role-entry))\.spec\.ts$/ };
+}
+
+export function assertGrantsTarget(origin, container = 'hrm-api-1') {
+  const expected = resolvePreviewOrigin(origin) === 'http://localhost:5173'
+    ? 'hrm-api-1' : 'hrm-payroll-verify-payrollverifyapi-1';
+  if (container !== expected) throw new Error('PAYROLL_VERIFY_CONTAINER must match the selected grants preview');
+}
+
+export function assertFixedPreviewOrigin(baseURL) {
+  if (baseURL !== 'http://localhost:5173') {
+    throw new Error('This fixed fixture uses hrm-api-1; select http://localhost:5173 from its owning worktree');
+  }
+}
+
+// These fixtures access the fixed container directly. Prove the browser connects
+// to that same API, rather than merely checking that the URL uses a loopback port.
+export function assertFixedPreviewTarget(containers, workspace, baseURL) {
+  assertFixedPreviewOrigin(baseURL);
+  assertPreviewSources(containers, workspace);
+  const { api, web } = containers;
+  if (!api.State?.Running || !web.State?.Running) throw new Error('Both owned preview services must be running');
+  const bindings = web.NetworkSettings?.Ports?.['5173/tcp'] ?? [];
+  const apiNetworks = Object.keys(api.NetworkSettings?.Networks ?? {});
+  const webEnv = containerEnv(web);
+  if (bindings.length !== 1 || bindings[0].HostIp !== '127.0.0.1' || bindings[0].HostPort !== '5173'
+      || apiNetworks.length !== 1 || apiNetworks[0] !== 'hrm_internal'
+      || !web.NetworkSettings?.Networks?.hrm_internal
+      || Object.values(api.NetworkSettings?.Ports ?? {}).some(ports => ports?.length)
+      || webEnv.VITE_PREVIEW_MODE !== 'true' || webEnv.VITE_API_BASE_URL !== ''
+      || webEnv.VITE_DEV_PROXY_TARGET !== 'http://api:3000') {
+    throw new Error('Refusing a fixed fixture with an unverified preview network or Web proxy');
+  }
+  try {
+    const env = containerEnv(api);
+    validatePreviewConfig(env);
+    if (env.HRM_PREVIEW_NAMESPACE) throw new Error('Wrong preview namespace');
+  } catch {
+    // URL parsing errors may include credentials.
+    throw new Error('Refusing a non-isolated fixed preview environment');
+  }
+}
+
+export function previewLockPath(workspace) {
+  const result = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], {
+    cwd: workspace, encoding: 'utf8', timeout: 10000,
+  });
+  if (result.status !== 0 || !result.stdout?.trim()) throw new Error('Cannot resolve the shared Git directory for preview locking');
+  return resolve(realpathSync(result.stdout.trim()), 'hrm-preview-start.lock.local');
+}
+
+export function acquirePreviewLock(workspace) {
+  const lock = previewLockPath(workspace);
+  let descriptor;
+  try {
+    descriptor = openSync(lock, 'wx', 0o600);
+  } catch {
+    throw new Error('Shared preview is locked. Wait for the owning run; inspect a stale lock before removing it.');
+  }
+  const owner = JSON.stringify({ pid: process.pid, workspace, startedAt: new Date().toISOString() });
+  try {
+    writeFileSync(descriptor, owner);
+  } catch (error) {
+    closeSync(descriptor);
+    unlinkSync(lock);
+    throw error;
+  }
+  return () => {
+    closeSync(descriptor);
+    if (existsSync(lock) && readFileSync(lock, 'utf8') === owner) unlinkSync(lock);
+  };
+}
+
+export async function withPreviewLock(workspace, operation) {
+  const release = acquirePreviewLock(workspace);
+  try { return await operation(); }
+  finally { release(); }
 }
 
 function docker(args, input) {
@@ -85,13 +199,44 @@ const containerEnv = (container) => Object.fromEntries(container.Config.Env.map(
 const productionIds = () => docker(['ps', '-aq', '--filter', 'label=com.docker.compose.project=kayford-deploy']).split(/\r?\n/).sort().join(',');
 const hex = () => randomBytes(32).toString('hex');
 
-async function startPreview() {
+export function inspectFixedPreview(workspace, baseURL) {
+  // Refuse a mismatched selected URL before even inspecting Docker.
+  assertFixedPreviewOrigin(baseURL);
+  const containers = { api: inspect('hrm-api-1'), web: inspect('hrm-web-1') };
+  assertFixedPreviewTarget(containers, workspace, baseURL);
+  return { apiId: containers.api.Id, webId: containers.web.Id };
+}
+
+export function acquireFixedPreviewFixture(workspace, baseURL) {
+  assertFixedPreviewOrigin(baseURL);
+  const release = acquirePreviewLock(workspace);
+  try {
+    const initial = inspectFixedPreview(workspace, baseURL);
+    return {
+      release,
+      assertCurrent() {
+        const current = inspectFixedPreview(workspace, baseURL);
+        if (current.apiId !== initial.apiId || current.webId !== initial.webId) {
+          throw new Error('Fixed preview services changed during verification; refusing to use stale fixture data');
+        }
+        return current;
+      },
+    };
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
+
+// The entrypoint and recruitment wrapper both hold the shared lock for this operation.
+export async function startPreviewUnderLock() {
   const before = productionIds();
   const containers = Object.fromEntries(['api', 'web', 'postgres', 'redis', 'minio'].map((service) => {
     const item = inspect(`hrm-${service}-1`);
     assertDevContainer(item, service);
     return [service, item];
   }));
+  assertPreviewSources(containers, root);
   const network = JSON.parse(docker(['network', 'inspect', 'hrm_internal']))[0];
   if (!network.Internal) throw new Error('Preview backend requires an internal-only network');
   const pgEnv = containerEnv(containers.postgres);
@@ -173,8 +318,18 @@ async function startPreview() {
   }
   console.log('Starting isolated preview API/Web; keeping existing infrastructure and production unchanged.');
   const compose = ['compose', '--env-file', '.env.preview.local', '-f', 'docker-compose.preview.yml', '-p', 'hrm'];
+  // Refuse an unexpected ownership change before recreating either service.
+  const current = { api: inspect('hrm-api-1'), web: inspect('hrm-web-1') };
+  assertPreviewSources(current, root);
+  if (current.api.Id !== containers.api.Id || current.web.Id !== containers.web.Id) {
+    throw new Error('Shared preview services changed independently during startup; refusing to recreate them');
+  }
   docker([...compose, 'up', '-d', '--no-build', '--no-deps', '--force-recreate', 'api']);
+  const webBeforeUpdate = inspect('hrm-web-1');
+  assertPreviewSource(webBeforeUpdate, 'web', root);
+  if (webBeforeUpdate.Id !== containers.web.Id) throw new Error('Shared preview Web changed independently; refusing to recreate it');
   docker([...compose, 'up', '-d', '--no-build', '--no-deps', 'web']);
+  assertPreviewSources({ api: inspect('hrm-api-1'), web: inspect('hrm-web-1') }, root);
   const deadline = Date.now() + 240000;
   let ready = false;
   while (Date.now() < deadline) {
@@ -187,19 +342,11 @@ async function startPreview() {
   }
   if (productionIds() !== before) throw new Error('Production container inventory changed during preview setup; investigate before continuing');
   if (!ready) throw new Error('Preview not healthy yet. Check hrm-api-1 logs; production was not restarted.');
+  inspectFixedPreview(root, 'http://localhost:5173');
   console.log('Preview ready: http://localhost:5173 (fictional data, local-only). Production container IDs unchanged.');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const lock = resolve(root, '.preview-start.lock.local');
-  let descriptor;
-  try {
-    descriptor = openSync(lock, 'wx', 0o600);
-  } catch {
-    console.error('Preview startup is locked. Wait for the existing run; inspect a stale lock before removing it.');
-    process.exit(1);
-  }
-  const keepAlive = setInterval(() => {}, 1000);
-  startPreview().catch((error) => { console.error(error.message); process.exitCode = 1; })
-    .finally(() => { clearInterval(keepAlive); closeSync(descriptor); unlinkSync(lock); });
+  withPreviewLock(root, startPreviewUnderLock)
+    .catch(error => { console.error(error.message); process.exitCode = 1; });
 }

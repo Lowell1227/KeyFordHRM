@@ -13,7 +13,7 @@ const env = {
 };
 function container(changes = {}) {
   return { Config: { Labels: { 'com.docker.compose.project': 'hrm', 'com.docker.compose.service': 'api' },
-    Env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, Mounts: [{ Destination: '/app', Source: resolve(root, 'api') }], ...changes };
+    Env: Object.entries(env).map(([key, value]) => `${key}=${value}`) }, Mounts: [{ Type: 'bind', Destination: '/app', Source: resolve(root, 'api') }], ...changes };
 }
 test('fixture launcher requires its scoped validation entrypoint', () => assert.equal(typeof preview?.assertRecruitmentPreviewTarget, 'function'));
 test('allows only guarded fictional preview source', () => preview.assertRecruitmentPreviewTarget(container(), root));
@@ -22,11 +22,18 @@ test('rejects production project even with fictional-looking environment', () =>
   assert.throws(() => preview.assertRecruitmentPreviewTarget(row, root));
 });
 test('rejects another worktree source rather than replacing its preview', () => {
-  assert.throws(() => preview.assertRecruitmentPreviewTarget(container({ Mounts: [{ Destination: '/app', Source: resolve(root, '../other/api') }] }), root));
+  assert.throws(() => preview.assertRecruitmentPreviewTarget(container({ Mounts: [{ Type: 'bind', Destination: '/app', Source: resolve(root, '../other/api') }] }), root));
 });
 test('rejects external credentials and notification configuration', () => {
   for (const value of ['DINGTALK_APP_KEY=fictional-nonempty', 'DINGTALK_INTERVIEW_CALENDAR_ENABLED=true']) {
     const row = container(); row.Config.Env.push(value);
     assert.throws(() => preview.assertRecruitmentPreviewTarget(row, root));
   }
+});
+
+test('rejects missing or volume-backed source even if its name matches the checkout', () => {
+  const row = container();
+  row.Mounts[0].Type = 'volume';
+  assert.throws(() => preview.assertRecruitmentPreviewTarget(row, root), /worktree/);
+  assert.throws(() => preview.assertRecruitmentPreviewTarget(container({ Mounts: [] }), root), /worktree/);
 });

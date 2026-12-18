@@ -54,8 +54,8 @@
 # 仓库根目录。首次初始化，或后端源码变化后更新预览。
 node scripts/preview.mjs
 
-# 配置保护测试
-node --test scripts/preview.test.mjs
+# 配置、工作树归属及共享锁保护测试
+node --test scripts/preview.test.mjs scripts/preview-recruitment-demands.test.mjs
 
 # 真实预览后端浏览器回归，无普通 global-setup，无 mock
 cd web
@@ -67,7 +67,11 @@ npx playwright test --config playwright.preview.config.ts
 - 首次生成 `.env.preview.local`，包含本机预览密钥，已被 `*.local` 忽略并限制文件 ACL。不要打印、提交或发送此文件。
 - 不要用旧的 base + dev Compose 命令覆盖预览 API/Web。它会重新引入根目录 `.env`。也不要把 preview 文件与生产 Compose 合并。
 - 新增依赖后需单独更新对应开发依赖卷；启动器不自动安装依赖或访问包源。缺少既有镜像/卷时停止排查，不静默改用生产镜像。
-- 启动器用 `.preview-start.lock.local` 防止并发初始化，密钥先在空文件上设置私有权限，再写入并原子替换。异常中断留下锁时，先确认没有启动进程，再处理残留；不要自动删除未知锁或重建数据库。
+- 5173 是共享固定预览。通用启动器在生成配置、准备数据库或重建容器前，校验 `hrm-api-1` 和 `hrm-web-1` 的 Compose 项目、服务与 `/app` 源码绑定目录。两个绑定都必须属于当前工作树（含首次从既有开发栈初始化）。缺失、归属不一致或属于另一工作树时停止，当前预览由原归属工作树继续维护。不同任务需要接手时，先协调已有预览的使用者并核定目标工作树；启动器没有自动接管选项，`--reuse-verified-preview` 也受此保护。
+- 通用启动器、招聘测试 bootstrap 启动器和下述两份固定夹具测试共用 Git common-dir 下的 `hrm-preview-start.lock.local`（`git rev-parse --path-format=absolute --git-common-dir` 可定位）。从初始化到健康检查、或固定夹具创建到清理期间持有原子锁；其他已采用该规则的 worktree 在锁释放前拒绝操作。锁记录 PID、工作树与开始时间。异常中断后仅在核实持锁进程及现场服务后处理残留；不会自动删除未知锁。未更新的旧脚本和手工 Compose 不遵守这把锁，使用 5173 的会话须共同沿用受守卫入口。独立 5174 预览的启动、停止和隔离验证另按其原任务的管理入口，通用启动器不创建、不停止它。
+- 浏览器预览配置仅接受 `http://localhost:5173` 和 `http://localhost:5174`。在 web 目录设置 `HRM_PREVIEW_URL` 后先执行 `npx playwright test --config playwright.preview.config.ts --list`，再指定与现场隔离环境匹配的用例文件。5174 只选取 `previewSpecScope` 列出的七份用例，不要整组运行。薪酬授权测试还会核对 `PAYROLL_VERIFY_CONTAINER` 是否与端口对应。
+- `ia-alignment.spec.ts` 和 `payroll-deductions.spec.ts` 只在 5173 选取。两份用例使用固定 API 虚构数据，读写前核验当前工作树挂载、回环端口、Web 代理和 API 隔离配置，并锁定容器身份。绕过筛选传入其他地址也会在操作前停止。
+- 密钥仍先在空文件上设置私有权限，再写入并原子替换。不要重建数据库。
 
 ## 隔离边界
 

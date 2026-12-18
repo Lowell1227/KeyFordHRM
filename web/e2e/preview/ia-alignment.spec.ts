@@ -1,14 +1,20 @@
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { acquireFixedPreviewFixture } from '../../../scripts/preview.mjs';
 
 test.setTimeout(240000);
 test.use({ actionTimeout: 15000 });
 type Actor = { id: string; token: string; talent: boolean; hiring: boolean; admin: boolean };
 type Fixture = { actors: Record<string, Actor>; deptId: string; candidateId: string; candidateName: string; pendingCandidateName: string; interviewId: string; applicationId: string; share: string };
 let fixture: Fixture;
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+let target: ReturnType<typeof acquireFixedPreviewFixture>;
+let origin: string;
 function database(body: string) {
-  const output = execFileSync('docker', ['exec', '-i', 'hrm-api-1', 'node'], {
+  const { apiId } = target.assertCurrent();
+  const output = execFileSync('docker', ['exec', '-i', apiId, 'node'], {
     encoding: 'utf8', timeout: 30000, stdio: ['pipe', 'pipe', 'pipe'], input: `
     require('./prisma/preview-guard.cjs').assertPreviewEnvironment(process.env);
     const {PrismaClient}=require('@prisma/client');const {JwtService}=require('@nestjs/jwt');const db=new PrismaClient();
@@ -33,7 +39,9 @@ async function noOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
 }
 
-test.beforeAll(() => {
+test.beforeAll(({}, info) => {
+  target = acquireFixedPreviewFixture(root, info.project.use.baseURL);
+  origin = info.project.use.baseURL!;
   const prefix = `IA_${randomUUID().slice(0, 6)}`, share = randomBytes(32).toString('hex');
   fixture = database(`
     const dept=await db.department.create({data:{name:'虚构${prefix}部门'}}), actors={};
@@ -60,15 +68,18 @@ test.beforeAll(() => {
     console.log(JSON.stringify({actors,deptId:dept.id,candidateId:candidates[0].id,candidateName:candidates[0].name,pendingCandidateName:candidates[1].name,interviewId:interview.id,applicationId:accepted.id,share:'${share}'}));
   `);
 });
+test.beforeEach(() => { target.assertCurrent(); });
 test.afterAll(() => {
-  if (!fixture) return;
-  database(`
+  try {
+    if (!fixture) return;
+    database(`
     await db.talentShare.updateMany({where:{token:'${fixture.share}'},data:{revokedAt:new Date()}});
     await db.talentApplication.updateMany({where:{createdById:{in:${JSON.stringify(Object.values(fixture.actors).map(actor => actor.id))}}},data:{stage:'withdrawn'}});
     await db.talentCandidate.updateMany({where:{createdById:{in:${JSON.stringify(Object.values(fixture.actors).map(actor => actor.id))}}},data:{deletedAt:new Date()}});
     await db.user.updateMany({where:{id:{in:${JSON.stringify(Object.values(fixture.actors).map(actor => actor.id))}}},data:{archivedAt:new Date()}});
     await db.department.update({where:{id:'${fixture.deptId}'},data:{isActive:false,approverId:null}});console.log('{}');
-  `);
+    `);
+  } finally { target?.release(); }
 });
 
 test('real role matrix: menus, real recruitment defaults, URLs and backend permissions', async ({ page }) => {
@@ -183,7 +194,7 @@ test('three-size navigation, collapse/reload, real queues, notification/share an
   const anonymous = await context.browser()!.newContext({ viewport: page.viewportSize()! });
   try {
     const shared = await anonymous.newPage();
-    await shared.goto(`http://localhost:5173/talents/s/${fixture.share}`);
+    await shared.goto(`${origin}/talents/s/${fixture.share}`);
     await expect(shared.getByText(fixture.candidateName, { exact: true })).toBeVisible();
     await expect(shared.getByTestId('nav-module-recruitment')).toHaveCount(0);
     expect(new URL(shared.url()).pathname).not.toBe('/login');

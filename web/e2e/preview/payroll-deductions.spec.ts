@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { acquireFixedPreviewFixture } from '../../../scripts/preview.mjs';
 
 test.skip(process.env.HRM_PAYROLL_DEDUCTIONS_ACCEPTANCE !== '1', 'Requires the owner-prepared isolated deductions fixture');
 test.use({ trace: 'off', video: 'off', actionTimeout: 15000 });
@@ -9,7 +10,16 @@ test.setTimeout(120000);
 type Fixture = { fictional: boolean; month: string; payMonth: string; baseline: string; approvedBatchId: string;
   actors: Record<string, string>; subjects: Array<{ id: string; name: string; batchId: string }> };
 const root = fileURLToPath(new URL('../../../', import.meta.url));
+let target: ReturnType<typeof acquireFixedPreviewFixture>;
+let origin: string;
+test.beforeAll(({}, info) => {
+  target = acquireFixedPreviewFixture(root, info.project.use.baseURL);
+  origin = info.project.use.baseURL!;
+});
+test.afterAll(() => { target?.release(); });
+
 function fixture(): Fixture {
+  target.assertCurrent();
   return JSON.parse(execFileSync(process.execPath, ['-e', 'console.log(JSON.stringify(require("./scripts/verify-payroll-deductions-preview.cjs").inspectFixture()))'],
     { cwd: root, encoding: 'utf8', timeout: 45000, stdio: ['pipe', 'pipe', 'pipe'] }));
 }
@@ -35,7 +45,7 @@ async function runFlow(page: Page, width: number, screenshot: string) {
   const data = fixture();
   expect(data.fictional).toBe(true);
   // No mocked business responses: all payroll results come from the isolated backend.
-  await page.route('**/*', route => new URL(route.request().url()).origin === 'http://localhost:5173' ? route.continue() : route.abort());
+  await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
   await login(page, 'HR001', data);
   await page.goto(batchUrl(data, 0));
   const panel = page.getByTestId('payroll-deductions-preview');
