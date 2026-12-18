@@ -8,7 +8,7 @@
 - 使用 [任务卡](docs/templates/ai-development-task-card.md) 记录目标/边界、当前步骤、下一动作和负责人、阻断及证据。已有计划或验收记录直接补齐，不重复建表；简单任务可在回复中记录。用户要求只读时，不为填写任务卡写入仓库。
 - 开工简述任务类型、风险档位和下一步；完成时分别报告已实现、已提交、已上线和业务验收。低风险清晰事项直接推进，不额外增加确认、全量测试或发布步骤。
 - 旧分支/worktree先核对主线规则入口；无法安全同步时，可用 `git show main:AGENTS.md` 及其中引用的主线文档只读获取规范，记下来源提交，不为更新规范强合业务代码、切换他人工作树或覆盖未提交改动。实时远端未核实须说明，不能声称旧会话已自动同步。
-- 保留[首轮试跑记录](docs/acceptance/2026-11-28-ai-development-workflow-pilot.md)。模型选择、任务交接及历史记录均不新增授权。
+- 参考[首轮试跑](docs/acceptance/2026-11-28-ai-development-workflow-pilot.md)和[分派与验证记录](docs/acceptance/agent-routing-pilot.md)。模型选择、任务交接及历史记录均不新增授权。
 
 ### 按任务分派
 
