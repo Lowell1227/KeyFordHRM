@@ -11,7 +11,8 @@ const canManage = computed(() => auth.user?.sysRole === 'system_admin' && auth.u
 const projection = ref<ModulePermissions | null>(null);
 const drafts = ref<Record<string, string[]>>({});
 const errors = ref<Record<string, string>>({});
-const notices = ref<Record<string, string>>({});
+const reviewKeys = ref<string[]>([]), savedKey = ref('');
+const moduleAccessDenied = ref(false);
 const loading = ref(false), savingKey = ref(''), loadError = ref('');
 const payrollDirty = ref(false), payrollBusy = ref(false);
 const expandedModules = ref<string[]>([]);
@@ -21,7 +22,7 @@ const isExpanded = (key: string) => expandedModules.value.includes(key);
 function toggleModule(key: string) {
   expandedModules.value = isExpanded(key) ? expandedModules.value.filter(value => value !== key) : [...expandedModules.value, key];
 }
-const conflict = ref(false);
+const conflictKey = ref('');
 const placeholders: PermissionModule[] = [
   { key: 'archives', label: '档案与合同', scope: '', options: [] },
   { key: 'lifecycle', label: '入离职与转正', scope: '', options: [] },
@@ -42,20 +43,45 @@ function message(cause: unknown): string {
   return Array.isArray(value) ? value.join('；') : value || '权限未保存，请稍后重试。本次输入已保留。';
 }
 function receive(next: ModulePermissions, preserve: boolean, savedKey?: string) {
-  const retained = new Set(preserve ? modules.value.filter(module => changed(module.key) && module.key !== savedKey).map(module => module.key) : []);
+  const retained = new Set(preserve ? modules.value.filter(module => (changed(module.key) || module.key === conflictKey.value) && module.key !== savedKey).map(module => module.key) : []);
   projection.value = next;
   for (const module of modules.value) if (!retained.has(module.key)) drafts.value[module.key] = [...baseline(module.key)];
+  reviewKeys.value = reviewKeys.value.filter(key => key !== savedKey && changed(key));
+}
+function clearModuleData() {
+  projection.value = null;
+  drafts.value = {};
+  errors.value = {};
+  reviewKeys.value = [];
+  savedKey.value = '';
+  conflictKey.value = '';
+  loadError.value = '';
+}
+function denyModuleAccess() {
+  clearModuleData();
+  moduleAccessDenied.value = true;
+  expandedModules.value = expandedModules.value.filter(key => key === 'payroll');
 }
 async function load(preserve = false) {
-  if (!props.userId || !canManage.value || busy.value) return;
+  if (!props.userId || !canManage.value || moduleAccessDenied.value || busy.value || loading.value) return;
   const request = ++generation, id = props.userId, token = auth.token;
+  const recoveringKey = conflictKey.value;
   loading.value = true; loadError.value = '';
   try {
     const next = await usersApi.getModulePermissions(id);
     if (request !== generation || id !== props.userId || token !== auth.token) return;
-    receive(next, preserve); conflict.value = false;
-    if (preserve) notices.value.refresh = '已加载最新授权，未保存输入已保留；请核对差异后再次保存。';
-  } catch (cause) { if (request === generation) loadError.value = message(cause); }
+    receive(next, preserve);
+    if (recoveringKey) {
+      delete errors.value[recoveringKey];
+      conflictKey.value = '';
+      if (changed(recoveringKey) && !reviewKeys.value.includes(recoveringKey)) reviewKeys.value.push(recoveringKey);
+    }
+  } catch (cause) {
+    if (request !== generation || id !== props.userId || token !== auth.token) return;
+    if ((cause as { response?: { status?: number } }).response?.status === 403) denyModuleAccess();
+    else if (recoveringKey) errors.value[recoveringKey] = '加载失败，输入已保留。请重试。';
+    else loadError.value = '当前授权加载失败，请重试。';
+  }
   finally { if (request === generation) loading.value = false; }
 }
 async function refreshKeepingDrafts() { await load(true); }
@@ -64,23 +90,27 @@ function difference(module: PermissionModule) {
   return { added: module.options.filter(option => next.includes(option.value) && !old.includes(option.value)), removed: module.options.filter(option => old.includes(option.value) && !next.includes(option.value)) };
 }
 async function saveModule(key: PermissionModule['key']) {
-  if (!canManage.value || !projection.value || busy.value || loading.value || conflict.value || !changed(key)) return;
+  if (!canManage.value || moduleAccessDenied.value || !projection.value || busy.value || loading.value || conflictKey.value || !changed(key)) return;
   const id = props.userId, request = generation, token = auth.token;
-  savingKey.value = key; errors.value[key] = ''; notices.value[key] = '';
+  savingKey.value = key; errors.value[key] = ''; savedKey.value = '';
   try {
     const next = await usersApi.updateModulePermissions(id, key, { capabilities: [...(drafts.value[key] ?? [])], version: projection.value.version });
     if (request !== generation || id !== props.userId || token !== auth.token) return;
-    receive(next, true, key); notices.value[key] = '本模块权限已保存，其他模块未保存输入已保留。'; emit('changed');
+    receive(next, true, key);
+    savedKey.value = key; emit('changed');
   } catch (cause) {
     if (request !== generation || id !== props.userId || token !== auth.token) return;
-    if ((cause as { response?: { status?: number } }).response?.status === 409) {
-      conflict.value = true;
-      errors.value[key] = '权限已被其他管理员更新。本次输入已保留，请先加载最新授权，再核对差异并保存。';
+    const status = (cause as { response?: { status?: number } }).response?.status;
+    if (status === 403) denyModuleAccess();
+    else if (status === 409) {
+      conflictKey.value = key;
+      reviewKeys.value = reviewKeys.value.filter(value => value !== key);
+      errors.value[key] = '权限已被其他管理员更新。输入已保留，请加载最新授权。';
     } else errors.value[key] = message(cause);
   } finally { if (request === generation) savingKey.value = ''; }
 }
 watch([() => props.userId, () => auth.token, () => auth.user?.id, canManage], () => {
-  generation++; expandedModules.value = []; payrollSummary.value = { ready: false, loading: true, grantedCompanies: 0 }; projection.value = null; drafts.value = {}; errors.value = {}; notices.value = {}; conflict.value = false; savingKey.value = ''; loading.value = false;
+  generation++; expandedModules.value = []; payrollSummary.value = { ready: false, loading: true, grantedCompanies: 0 }; clearModuleData(); moduleAccessDenied.value = false; savingKey.value = ''; loading.value = false;
   void load();
 }, { immediate: true });
 watch(dirty, value => emit('dirty', value), { immediate: true });
@@ -92,11 +122,11 @@ onBeforeUnmount(() => { generation++; });
   <div class="module-permissions-panel">
     <p class="permission-hint">按模块直接配置员工可执行的操作，无需先调整 HR 角色。主管、审批人等业务关系沿用当前业务记录。</p>
     <p v-if="!canManage" class="permission-error" role="alert">仅正式登录的系统管理员可分配模块权限。</p>
-    <div v-if="loadError || conflict" class="permission-feedback" role="alert">
-      <p>{{ loadError || '存在并发更新，请先加载最新授权。' }}</p>
-      <el-button :disabled="busy || loading" @click="refreshKeepingDrafts">加载最新授权并保留输入</el-button>
+    <p v-if="moduleAccessDenied" class="permission-error" role="alert">没有模块授权管理权限，请重新登录后再试。</p>
+    <div v-if="loadError" class="permission-feedback" role="alert">
+      <p>{{ loadError }}</p>
+      <el-button :disabled="!canManage || busy || loading" @click="refreshKeepingDrafts">重新加载授权</el-button>
     </div>
-    <p v-if="notices.refresh" class="permission-hint" role="status">{{ notices.refresh }}</p>
     <template v-for="module in modules" :key="module.key">
       <section v-if="module.key === 'accounts'" class="permission-module" data-testid="module-permissions-payroll" aria-label="考勤与薪酬权限">
         <h3><button type="button" class="permission-toggle" data-testid="module-permissions-toggle-payroll" :aria-expanded="isExpanded('payroll')" :aria-controls="panelId('payroll')" :aria-label="`${isExpanded('payroll') ? '收起' : '展开'}考勤与薪酬权限`" @click="toggleModule('payroll')">
@@ -110,13 +140,17 @@ onBeforeUnmount(() => { generation++; });
         </div>
       </section>
       <section class="permission-module" :data-testid="`module-permissions-${module.key}`" :aria-label="`${module.label}权限`" :aria-busy="loading">
-        <h3><button type="button" class="permission-toggle" :data-testid="`module-permissions-toggle-${module.key}`" :aria-expanded="isExpanded(module.key)" :aria-controls="panelId(module.key)" :aria-label="`${isExpanded(module.key) ? '收起' : '展开'}${module.label}权限`" @click="toggleModule(module.key)">
+        <h3><button type="button" class="permission-toggle" :data-testid="`module-permissions-toggle-${module.key}`" :disabled="moduleAccessDenied" :aria-expanded="isExpanded(module.key)" :aria-controls="panelId(module.key)" :aria-label="`${isExpanded(module.key) ? '收起' : '展开'}${module.label}权限`" @click="toggleModule(module.key)">
           <span class="permission-title">{{ module.label }}</span>
-          <span class="permission-count">{{ projection ? `已授权 ${baseline(module.key).length} 项` : loading ? '读取中' : '暂未读取' }}</span>
+          <span class="permission-count">{{ moduleAccessDenied ? '无权限' : projection ? `已授权 ${baseline(module.key).length} 项` : loading ? '读取中' : '暂未读取' }}</span>
           <span v-if="savingKey === module.key || changed(module.key)" class="permission-state">{{ savingKey === module.key ? '保存中' : '未保存' }}</span>
           <span class="permission-toggle-label" aria-hidden="true">{{ isExpanded(module.key) ? '收起' : '展开' }}</span>
         </button></h3>
-        <div v-show="isExpanded(module.key)" :id="panelId(module.key)" class="permission-content" :data-testid="`module-permissions-body-${module.key}`">
+        <div v-if="conflictKey === module.key && !isExpanded(module.key)" class="permission-feedback" role="alert">
+          <p>{{ errors[module.key] }}</p>
+          <el-button size="small" :disabled="!canManage || busy || loading" @click="refreshKeepingDrafts">加载最新授权</el-button>
+        </div>
+        <div v-show="isExpanded(module.key) && !moduleAccessDenied" :id="panelId(module.key)" class="permission-content" :data-testid="`module-permissions-body-${module.key}`">
         <p class="permission-hint">范围：{{ module.scope || '正在加载范围说明' }} · 来源：员工模块授权</p>
         <el-checkbox-group v-model="drafts[module.key]" class="permission-options" :disabled="!canManage || !projection || loading || busy">
           <el-checkbox v-for="option in module.options" :key="option.value" :value="option.value">
@@ -131,8 +165,10 @@ onBeforeUnmount(() => { generation++; });
           <p v-if="difference(module).removed.length">取消：{{ difference(module).removed.map(item => item.label).join('、') }}</p>
         </div>
         <p v-if="errors[module.key]" class="permission-error" role="alert">{{ errors[module.key] }}</p>
-        <p v-if="notices[module.key]" class="permission-hint" role="status">{{ notices[module.key] }}</p>
-        <el-button type="primary" size="small" :loading="savingKey === module.key" :disabled="!canManage || !projection || busy || loading || conflict || !changed(module.key)" @click="saveModule(module.key)">保存{{ module.label }}权限</el-button>
+        <el-button v-if="conflictKey === module.key && isExpanded(module.key)" size="small" :disabled="!canManage || busy || loading" @click="refreshKeepingDrafts">加载最新授权</el-button>
+        <p v-if="reviewKeys.includes(module.key) && changed(module.key)" class="permission-hint" role="status">已加载最新授权，请核对差异后再次保存。</p>
+        <p v-if="savedKey === module.key && !changed(module.key)" class="permission-hint" role="status">本模块权限已保存。</p>
+        <el-button type="primary" size="small" :loading="savingKey === module.key" :disabled="!canManage || !projection || busy || loading || !!conflictKey || !changed(module.key)" @click="saveModule(module.key)">保存{{ module.label }}权限</el-button>
         </div>
       </section>
     </template>

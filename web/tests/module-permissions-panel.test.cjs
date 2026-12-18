@@ -34,7 +34,10 @@ function component(t, name, api, props = { userId: 'target' }) {
   const descendants = node => Array.isArray(node) ? node.flatMap(descendants) : node && typeof node === 'object' ? [node, ...descendants(node.children?.default ? node.children.default() : node.children)] : [];
   const header = key => descendants(render()).find(node => node.props?.['data-testid'] === `module-permissions-toggle-${key}`);
   const panel = key => descendants(render()).find(node => node.props?.['data-testid'] === `module-permissions-body-${key}`);
-  return { state, auth, props: liveProps, events, render, header, panel, hidden, text: () => text(render()) };
+  const visibleDescendants = node => Array.isArray(node) ? node.flatMap(visibleDescendants) : node && typeof node === 'object' && !hidden(node) ? [node, ...visibleDescendants(node.children?.default ? node.children.default() : node.children)] : [];
+  const section = key => descendants(render()).find(node => node.props?.['data-testid'] === `module-permissions-${key}`);
+  const buttons = node => visibleDescendants(node).filter(node => node.type === 'button' || node.type?.name === 'el-button');
+  return { state, auth, props: liveProps, events, render, header, panel, hidden, text: (node = render()) => text(node), section, buttons };
 }
 const modules = ['archives', 'lifecycle', 'organization', 'recruitment', 'performance', 'accounts'].map((key, i) => ({ key, label: ['档案与合同', '入离职与转正', '组织基础', '招聘', '绩效', '员工账号'][i], scope: '按现有数据范围', options: [{ value: key + '_cap', label: key + '操作', description: '虚构能力说明' }] }));
 const projection = (version = 1, capabilities = []) => ({ version, capabilities, modules });
@@ -61,6 +64,213 @@ test('409 keeps module input and requires explicit refresh preserving draft befo
   assert.deepEqual(view.state.drafts.value.archives, ['archives_cap']); assert.ok(view.state.errors.value.archives.includes('已保留'));
   await view.state.refreshKeepingDrafts(); assert.deepEqual(view.state.drafts.value.archives, ['archives_cap']);
   await view.state.saveModule('archives'); assert.equal(calls[1][2].version, 2);
+});
+test('409 recovery stays at the affected module, including when folded', async t => {
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => projection(),
+    updateModulePermissions: async () => { throw { response: { status: 409 } }; },
+  });
+  await flush();
+  view.header('archives').props.onClick();
+  view.state.drafts.value.archives = ['archives_cap'];
+  await view.state.saveModule('archives');
+  const recovery = node => view.buttons(node).filter(button => view.text(button) === '加载最新授权');
+  assert.equal(recovery(view.panel('archives')).length, 1, 'expanded recovery is near the failed save');
+  assert.equal(recovery(view.render()).length, 1, 'no duplicate remote recovery');
+  assert.match(view.text(view.panel('archives')), /输入已保留/);
+  view.header('archives').props.onClick();
+  assert.equal(recovery(view.section('archives')).length, 1, 'folded module still exposes recovery');
+  assert.match(view.text(view.section('archives')), /输入已保留/);
+});
+test('conflict recovery failure and success preserve drafts, independent errors and new baseline until manual save', async t => {
+  let reads = 0;
+  const calls = [];
+  const latest = projection(2, ['archives_remote_cap']);
+  latest.modules = modules.map(module => module.key === 'archives'
+    ? { ...module, options: [...module.options, { value: 'archives_remote_cap', label: '并发新增权限' }] }
+    : module);
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => {
+      reads++;
+      if (reads === 2) throw { response: { status: 503 } };
+      return reads === 1 ? projection() : latest;
+    },
+    updateModulePermissions: async (...args) => {
+      calls.push(args);
+      if (args[1] === 'recruitment') throw { response: { data: { message: '招聘独立错误' } } };
+      if (args[2].version === 1) throw { response: { status: 409 } };
+      return projection(3, ['archives_cap']);
+    },
+  });
+  await flush();
+  for (const key of ['archives', 'recruitment']) {
+    view.header(key).props.onClick();
+    view.state.drafts.value[key] = [key + '_cap'];
+  }
+  await view.state.saveModule('recruitment');
+  await view.state.saveModule('archives');
+  const recovery = () => view.buttons(view.panel('archives')).find(button => view.text(button) === '加载最新授权');
+  assert.ok(recovery());
+  await recovery().props.onClick();
+  assert.match(view.text(view.panel('archives')), /加载.*失败/);
+  assert.match(view.text(view.panel('archives')), /输入已保留/);
+  assert.ok(recovery());
+  await view.state.saveModule('archives');
+  assert.equal(calls.length, 2, 'cannot save before successful reload');
+  assert.deepEqual(view.state.drafts.value.archives, ['archives_cap']);
+  await recovery().props.onClick();
+  assert.equal(recovery(), undefined);
+  assert.doesNotMatch(view.text(view.panel('archives')), /其他管理员|加载.*失败/);
+  assert.match(view.text(view.panel('archives')), /新增：archives操作/);
+  assert.match(view.text(view.panel('archives')), /取消：并发新增权限/);
+  assert.match(view.text(view.panel('archives')), /再次保存/);
+  assert.match(view.text(view.panel('recruitment')), /招聘独立错误/);
+  assert.deepEqual(view.state.drafts.value.recruitment, ['recruitment_cap']);
+  assert.equal(calls.length, 2, 'reload does not save automatically');
+  await view.state.saveModule('archives');
+  assert.equal(calls[2][2].version, 2);
+  assert.doesNotMatch(view.text(), /再次保存|其他管理员|加载.*失败/);
+  assert.match(view.text(view.panel('archives')), /已保存/);
+});
+test('initial read failure can be retried and losing administrator access clears old failure and recovery state', async t => {
+  let reads = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => {
+      if (++reads === 1) throw { response: { status: 503 } };
+      return projection();
+    },
+    updateModulePermissions: async () => { throw { response: { status: 409 } }; },
+  });
+  await flush();
+  assert.match(view.text(), /当前授权加载失败/);
+  const retry = view.buttons(view.render()).find(button => view.text(button) === '重新加载授权');
+  assert.ok(retry);
+  await retry.props.onClick();
+  assert.doesNotMatch(view.text(), /当前授权加载失败|重新加载授权/);
+  view.state.drafts.value.archives = ['archives_cap'];
+  await view.state.saveModule('archives');
+  assert.match(view.text(), /输入已保留/);
+  view.auth.user.sysRole = 'employee';
+  await flush();
+  assert.match(view.text(), /仅正式登录的系统管理员/);
+  assert.doesNotMatch(view.text(), /输入已保留|加载最新授权|再次保存|已保存/);
+  assert.equal(view.state.changed('archives'), false);
+});
+test('switching employee during conflict recovery discards delayed former employee response', async t => {
+  let completeRecovery;
+  let reads = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async id => {
+      if (id === 'other-target') return projection(3, ['recruitment_cap']);
+      if (++reads === 1) return projection();
+      return new Promise(resolve => { completeRecovery = resolve; });
+    },
+    updateModulePermissions: async () => { throw { response: { status: 409 } }; },
+  });
+  await flush();
+  view.state.drafts.value.archives = ['archives_cap'];
+  await view.state.saveModule('archives');
+  const recovery = view.state.refreshKeepingDrafts();
+  await flush();
+  view.props.userId = 'other-target';
+  await flush();
+  completeRecovery(projection(2, ['archives_cap']));
+  await recovery;
+  assert.deepEqual(view.state.projection.value.capabilities, ['recruitment_cap']);
+  assert.deepEqual(view.state.drafts.value.archives, []);
+  assert.doesNotMatch(view.text(), /输入已保留|加载最新授权|再次保存/);
+});
+for (const phase of ['initial read', 'conflict refresh', 'save']) {
+  test(`ordinary module ${phase} 403 removes stale authorization and blocks further requests without affecting payroll`, async t => {
+    let reads = 0, writes = 0;
+    const denied = { response: { status: 403 } };
+    const view = component(t, 'ModulePermissionsPanel.vue', {
+      getModulePermissions: async id => {
+        reads++;
+        if (id === 'other-target') return projection(3, ['recruitment_cap']);
+        if (phase === 'initial read' || (phase === 'conflict refresh' && reads > 1)) throw denied;
+        return projection(1, ['performance_cap']);
+      },
+      updateModulePermissions: async () => {
+        writes++;
+        throw phase === 'save' ? denied : { response: { status: 409 } };
+      },
+    });
+    await flush();
+    view.header('payroll').props.onClick();
+    const payrollChild = () => view.panel('payroll').children.find(node => node.type?.name === 'EmployeePayrollPermissions');
+    payrollChild().props.onSummary({ ready: true, loading: false, grantedCompanies: 2 });
+    payrollChild().props.onDirty(true);
+    if (phase !== 'initial read') {
+      view.header('archives').props.onClick();
+      view.state.drafts.value.archives = ['archives_cap'];
+      view.state.drafts.value.recruitment = ['recruitment_cap'];
+      await view.state.saveModule('archives');
+      if (phase === 'conflict refresh') await view.state.refreshKeepingDrafts();
+    }
+    assert.match(view.text(), /没有模块授权管理权限，请重新登录后再试/);
+    assert.doesNotMatch(view.text(), /输入已保留|加载最新授权|重新加载授权|再次保存/);
+    assert.doesNotMatch(view.text(), /已授权 1 项|保存档案与合同权限/);
+    assert.equal(view.header('archives').props.disabled, true);
+    assert.equal(view.state.projection.value, null);
+    assert.deepEqual(view.state.drafts.value, {});
+    assert.deepEqual(view.state.errors.value, {});
+    assert.equal(view.state.canManage.value, true, 'ordinary module rejection must not redefine login identity');
+    assert.equal(view.state.payrollDirty.value, true);
+    assert.ok(payrollChild(), 'payroll remains mounted');
+    assert.equal(view.header('payroll').props['aria-expanded'], true);
+    assert.match(view.text(), /已授权 2 家公司/);
+    const beforeRetry = { reads, writes };
+    await view.state.refreshKeepingDrafts();
+    await view.state.saveModule('archives');
+    assert.deepEqual({ reads, writes }, beforeRetry, '403 is not retryable within the current ordinary-module session');
+    view.props.userId = 'other-target';
+    await flush();
+    assert.equal(reads, beforeRetry.reads + 1);
+    assert.deepEqual(view.state.projection.value.capabilities, ['recruitment_cap']);
+    assert.doesNotMatch(view.text(), /没有模块授权管理权限/);
+  });
+}
+test('each refreshed conflict with remaining differences keeps its own review prompt through another conflict', async t => {
+  let version = 0;
+  const conflicts = new Set(['archives', 'recruitment']);
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => projection(++version),
+    updateModulePermissions: async (_id, key, body) => {
+      if (conflicts.delete(key)) throw { response: { status: 409 } };
+      return projection(++version, body.capabilities);
+    },
+  });
+  await flush();
+  for (const key of ['archives', 'recruitment']) {
+    view.header(key).props.onClick();
+    view.state.drafts.value[key] = [key + '_cap'];
+    await view.state.saveModule(key);
+    await view.state.refreshKeepingDrafts();
+    assert.match(view.text(view.panel(key)), /再次保存/);
+  }
+  assert.match(view.text(view.panel('archives')), /再次保存/);
+  assert.match(view.text(view.panel('recruitment')), /再次保存/);
+  await view.state.saveModule('recruitment');
+  assert.match(view.text(view.panel('archives')), /再次保存/);
+  assert.doesNotMatch(view.text(view.panel('recruitment')), /再次保存/);
+});
+test('reload that agrees with retained input removes conflict without asking for a duplicate save', async t => {
+  let count = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => ++count === 1 ? projection() : projection(2, ['archives_cap']),
+    updateModulePermissions: async () => { throw { response: { status: 409 } }; },
+  });
+  await flush();
+  view.header('archives').props.onClick();
+  view.state.drafts.value.archives = ['archives_cap'];
+  await view.state.saveModule('archives');
+  await view.state.refreshKeepingDrafts();
+  assert.equal(view.state.changed('archives'), false);
+  assert.doesNotMatch(view.text(), /再次保存|其他管理员|存在并发更新/);
+  view.props.userId = 'other-target';
+  await flush();
+  assert.doesNotMatch(view.text(), /输入已保留|再次保存|其他管理员/);
 });
 test('failed module save preserves input; test login and stale identity cannot submit', async t => {
   let calls = 0; const view = component(t, 'ModulePermissionsPanel.vue', { getModulePermissions: async () => projection(), updateModulePermissions: async () => { calls++; throw Error('offline'); } }); await flush();
