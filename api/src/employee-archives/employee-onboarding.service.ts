@@ -1,5 +1,6 @@
 import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { normalizeEmployeePosition } from './employee-position-reference';
+import { canOmitPerformanceManager } from './employee-archive-validation';
 import { validatePersonnelReferences } from '@/personnel-reference-data/personnel-reference-validation';
 import { assertSubmittedEmployeeCompany, normalizeContractSubject, validateContractSubject } from '@/contract-subjects/contract-subject-reference';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
@@ -368,18 +369,42 @@ export class EmployeeOnboardingService {
 
   async reviseReentry(requestId: string, input: ReviseEmployeeReentryDto, operator: AuthUser) {
     const operatorId = operator.id;
-    return this.prisma.$transaction(async (tx) => {
+    return this.arrivalTransaction(async (tx) => {
       await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
       const request = await tx.employeeDataChangeRequest.findUnique({ where: { id: requestId } });
       if (!request || !request.intakeType) throw new NotFoundException('入职申请不存在');
+      const isNewHire = request.intakeType === OnboardingIntakeType.new_hire;
+      if (request.archivedAt || request.cancelledAt || ['archived', 'cancelled'].includes(request.recordStatus)
+        || (isNewHire && request.recordStatus !== 'submitted')) {
+        throw new ConflictException('该申请已失效，请返回核对原申请');
+      }
+      if ((isNewHire || input.expectedRequestVersion !== undefined)
+        && (!Number.isSafeInteger(input.expectedRequestVersion) || input.expectedRequestVersion !== request.requestVersion)) {
+        throw new ConflictException('申请版本已变化，请刷新后核对原申请');
+      }
       const performanceOnly = request.profileReviewStatus === 'approved' && request.performanceReviewStatus === 'rejected'
         && [OnboardingStatus.pending_entry, OnboardingStatus.effective].includes(request.onboardingStatus as any)
-        && (request.intakeType === OnboardingIntakeType.new_hire || request.onboardingStatus === OnboardingStatus.effective || input.performanceOnly === true);
-      if ((input.performanceOnly || request.intakeType === OnboardingIntakeType.new_hire) && !performanceOnly) {
+        && (isNewHire || request.onboardingStatus === OnboardingStatus.effective || input.performanceOnly === true);
+      if ((input.performanceOnly || isNewHire) && !performanceOnly) {
         throw new ConflictException('该申请不属于可重提的退回绩效关系');
       }
       if (!unfinishedStatuses.includes(request.onboardingStatus!) && !performanceOnly) throw new ConflictException('该申请当前不能修订');
-      if (!request.userId) throw new ConflictException('再入职申请缺少员工标识');
+      if (!request.userId) throw new ConflictException('入职申请缺少员工标识，请核对原申请');
+      if (isNewHire) {
+        const current = await tx.employeeDataChangeRequest.findFirst({
+          ...this.currentReentryQuery(request.userId), select: { id: true },
+        });
+        if (current?.id !== requestId || await EmployeeOnboardingService.supersededFirstHire(tx, request)) {
+          throw new ConflictException('当前入职申请已变化，请返回核对原申请');
+        }
+        if (!input.performanceManagerId) {
+          const subject = await tx.user.findUnique({ where: { id: request.userId },
+            select: { dept: { select: { parentId: true, leaderId: true } } } });
+          if (!canOmitPerformanceManager(request.userId, subject?.dept)) {
+            throw new BadRequestException('只有组织最高负责人可以不设置绩效直属上级');
+          }
+        }
+      }
       await resolveTalentSource(tx, input.talentCandidateId, request, request.userId);
       if (input.talentApplicationId !== undefined && input.talentApplicationId !== request.talentApplicationId) {
         throw new ConflictException('申请来源应聘不能更换，请保留原来源');
@@ -429,7 +454,12 @@ export class EmployeeOnboardingService {
         await this.undoPendingProjection(tx, request);
       }
       const updated = await tx.employeeDataChangeRequest.update({
-        where: { id: requestId },
+        where: {
+          id: requestId, userId: request.userId, requestVersion: request.requestVersion,
+          archivedAt: null, cancelledAt: null, recordStatus: request.recordStatus,
+          intakeType: request.intakeType, onboardingStatus: request.onboardingStatus,
+          profileReviewStatus: request.profileReviewStatus, performanceReviewStatus: request.performanceReviewStatus,
+        },
         include: { talentCandidate: { select: talentSourceSelect } },
         data: {
           ...(input.talentCandidateId ? { talentCandidateId: input.talentCandidateId } : {}),
@@ -460,7 +490,7 @@ export class EmployeeOnboardingService {
         newValue: this.json({ requestVersion: updated.requestVersion, effectiveDate: input.effectiveDate }),
       } });
       return this.toView(updated);
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    });
   }
 
   async cancelReentry(requestId: string, input: CancelEmployeeReentryDto, operator: AuthUser) {
@@ -530,11 +560,38 @@ export class EmployeeOnboardingService {
     return { ...this.toView(request), cancelledAt: request.cancelledAt };
   }
 
-  async getCurrentReentry(userId: string, talentApplicationId?: string): Promise<OnboardingRequestView | null> {
-    if (talentApplicationId) return this.arrivalTransaction(tx => this.recoverableTalentFirstHire(tx, userId, talentApplicationId));
-    const request = await this.prisma.employeeDataChangeRequest.findFirst({
-      include: { talentCandidate: { select: talentSourceSelect } },
-      where: { archivedAt: null, cancelledAt: null, AND: [{ OR: [
+  static async supersededFirstHire(db: Pick<Prisma.TransactionClient, 'employeeDataChangeRequest'>, request: EmployeeDataChangeRequest) {
+    if (request.intakeType !== 'new_hire' || request.onboardingStatus !== 'effective'
+      || !['rejected', 'pending'].includes(request.performanceReviewStatus) || !request.userId) return false;
+    const today = shanghaiBusinessDate();
+    // Completed reentries leave the open queue. A historical backfill can also be "effective" without replacing this hire.
+    const successor = await db.employeeDataChangeRequest.findFirst({
+      where: {
+        userId: request.userId, id: { not: request.id },
+        AND: [{ OR: [
+          { createdAt: { gt: request.createdAt } },
+          ...(request.arrivalDate ? [{ arrivalDate: { gt: request.arrivalDate } }] : []),
+        ] }],
+        intakeType: { in: ['new_hire', 'reentry'] }, profileReviewStatus: 'approved', onboardingStatus: 'effective',
+        recordStatus: 'submitted', archivedAt: null, cancelledAt: null,
+        OR: [
+          { requiresArrivalConfirmation: true, arrivalConfirmedAt: { not: null }, arrivalDate: { lte: today } },
+          { requiresArrivalConfirmation: false, employmentRecords: { some: {
+            userId: request.userId, effectiveFrom: { lte: today }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: today } }],
+          } } },
+          { requiresArrivalConfirmation: false, employeeNumbers: { some: {
+            userId: request.userId, status: EmployeeNumberStatus.current, releasedAt: null,
+          } } },
+        ],
+      },
+      select: { id: true },
+    });
+    return !!successor;
+  }
+
+  private currentReentryQuery(userId: string) {
+    return {
+      where: { archivedAt: null, cancelledAt: null, recordStatus: { in: ['draft', 'submitted'] }, AND: [{ OR: [
         { userId },
         // Before profile approval a later offer points to the retained identity only through its snapshot.
         { userId: null, intakeType: OnboardingIntakeType.new_hire, sourceType: 'manual_employee_create',
@@ -546,9 +603,16 @@ export class EmployeeOnboardingService {
         { intakeType: OnboardingIntakeType.reentry, onboardingStatus: OnboardingStatus.effective, performanceReviewStatus: { in: ['pending', 'rejected'] } },
         { intakeType: OnboardingIntakeType.new_hire, profileReviewStatus: 'approved', performanceReviewStatus: { in: ['pending', 'rejected'] }, onboardingStatus: { in: [OnboardingStatus.pending_entry, OnboardingStatus.effective] } },
       ] },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    } satisfies Prisma.EmployeeDataChangeRequestFindFirstArgs;
+  }
+
+  async getCurrentReentry(userId: string, talentApplicationId?: string): Promise<OnboardingRequestView | null> {
+    if (talentApplicationId) return this.arrivalTransaction(tx => this.recoverableTalentFirstHire(tx, userId, talentApplicationId));
+    const request = await this.prisma.employeeDataChangeRequest.findFirst({
+      ...this.currentReentryQuery(userId), include: { talentCandidate: { select: talentSourceSelect } },
     });
-    if (request) return this.toView(request);
+    if (request) return await EmployeeOnboardingService.supersededFirstHire(this.prisma, request) ? null : this.toView(request);
     return this.arrivalTransaction(async tx => {
       const cancelled = await tx.employeeDataChangeRequest.findFirst({ where: { userId,
         intakeType: OnboardingIntakeType.new_hire, requiresArrivalConfirmation: true,

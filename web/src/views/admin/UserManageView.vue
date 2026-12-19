@@ -48,6 +48,8 @@ import EmploymentRecordDrawer from './components/EmploymentRecordDrawer.vue';
 import { employmentChangeLabels } from './components/employment-presentation';
 import EmployeeIntakeCancelDialog from './components/EmployeeIntakeCancelDialog.vue';
 import EmployeeApplicationDetail from './components/EmployeeApplicationDetail.vue';
+import ReturnedPerformanceEditor from './components/ReturnedPerformanceEditor.vue';
+import DepartmentAssignmentDialog from './components/DepartmentAssignmentDialog.vue';
 import EmployeeArrivalConfirmation from './components/EmployeeArrivalConfirmation.vue';
 import EmployeeChangeHistory from './components/EmployeeChangeHistory.vue';
 import PersonnelPendingReviews from './components/PersonnelPendingReviews.vue';
@@ -255,9 +257,15 @@ const unassignedMemberTotal = ref(0);
 const orgMemberLoading = ref(false);
 const orgMemberPage = ref(1);
 const selectedOrgMembers = ref<ManagedUser[]>([]);
-const assignmentDialog = ref({ visible: false, targetDepartmentId: '' as string, saving: false });
+const assignmentDialog = ref({ visible: false, targetDepartmentId: '', userIds: [] as string[] });
+const assignmentMessage = ref('');
+const assignmentNeedsRefresh = ref(false);
+const assignmentRefreshing = ref(false);
+let memberRequest = 0;
 const draggedUserIds = ref<string[]>([]);
 const selectedOrgIsUnassigned = computed(() => selectedDeptId.value === UNASSIGNED_DEPARTMENT_ID);
+const canAssignMembers = computed(() => canEditArchive.value && selectedOrgIsUnassigned.value && !assignmentNeedsRefresh.value && !assignmentRefreshing.value);
+const assignmentMembers = computed(() => orgMembers.value.filter(row => assignmentDialog.value.userIds.includes(row.id)));
 
 const userList = ref<ManagedUser[]>([]);
 const userTotal = ref(0);
@@ -426,8 +434,10 @@ async function loadDepartments() {
     if (!selectedDeptId.value && flattenedDepartments.value.length > 0) {
       selectedDeptId.value = flattenedDepartments.value[0].id;
     }
+    return true;
   } catch {
     departments.value = [];
+    return false;
   } finally {
     deptLoading.value = false;
   }
@@ -442,11 +452,13 @@ async function loadUnassignedMemberTotal() {
   }
 }
 
-async function loadOrgMembers() {
+async function loadOrgMembers(): Promise<boolean> {
+  const current = ++memberRequest;
   if (!selectedDeptId.value) {
     orgMembers.value = [];
     orgMemberTotal.value = 0;
-    return;
+    orgMemberLoading.value = false;
+    return false;
   }
   orgMemberLoading.value = true;
   try {
@@ -456,14 +468,22 @@ async function loadOrgMembers() {
       deptId: selectedOrgIsUnassigned.value ? undefined : selectedDeptId.value,
       unassigned: selectedOrgIsUnassigned.value || undefined,
     });
+    if (current !== memberRequest) return false;
+    if (!res.items.length && orgMemberPage.value > 1 && res.total <= (orgMemberPage.value - 1) * 8) {
+      orgMemberPage.value = Math.max(1, Math.ceil(res.total / 8));
+      return await loadOrgMembers();
+    }
     orgMembers.value = res.items;
     orgMemberTotal.value = res.total;
     if (selectedOrgIsUnassigned.value) unassignedMemberTotal.value = res.total;
+    return true;
   } catch {
+    if (current !== memberRequest) return false;
     orgMembers.value = [];
     orgMemberTotal.value = 0;
+    return false;
   } finally {
-    orgMemberLoading.value = false;
+    if (current === memberRequest) orgMemberLoading.value = false;
   }
 }
 
@@ -992,6 +1012,7 @@ async function beforeCloseEmployeeArchive(done: () => void) {
 async function preparePersonnelLeave() {
   if (!await preparePersonSettingsLeave()) return false;
   if (applicationSaving.value) return false;
+  if (performanceEditor.value && !await performanceEditor.value.prepareToLeave()) return false;
   if (employeeArchiveDrawer.value.visible && !await prepareArchiveLeave()) return false;
   if (employeeCreateDrawerVisible.value && !await employeeCreateRef.value?.prepareToLeave()) return false;
   if (employeeReentryDrawerVisible.value && !await employeeReentryRef.value?.prepareToLeave()) return false;
@@ -1002,6 +1023,7 @@ onBeforeRouteLeave(preparePersonnelLeave);
 onBeforeRouteUpdate(async (to, from) => {
   if (applicationSaving.value || accountSaving.value) return false;
   if (to.path !== from.path || to.query.talentId !== from.query.talentId || to.query.employeeId !== from.query.employeeId
+    || (performanceEditor.value && to.query.requestId !== from.query.requestId)
     || (employmentRecordDrawerVisible.value && to.fullPath !== from.fullPath)) {
     if (!await preparePersonnelLeave()) return false;
     employeeCreateDrawerVisible.value = false;
@@ -1023,56 +1045,47 @@ function selectUnassignedPeople() {
 }
 
 function openBatchAssignment() {
-  if (!selectedOrgMembers.value.length) return;
-  assignmentDialog.value = { visible: true, targetDepartmentId: '', saving: false };
+  openAssignment(selectedOrgMembers.value.map(item => item.id));
+}
+
+function openAssignment(userIds: string[], targetDepartmentId = '') {
+  if (!canAssignMembers.value || orgMemberLoading.value || assignmentDialog.value.visible || !userIds.length
+    || userIds.some(id => !orgMembers.value.some(item => item.id === id))) return;
+  assignmentMessage.value = '';
+  assignmentDialog.value = { visible: true, userIds, targetDepartmentId };
 }
 
 function startPersonDrag(row: ManagedUser, event: DragEvent) {
-  const selectedIds = selectedOrgMembers.value.some((item) => item.id === row.id)
-    ? selectedOrgMembers.value.map((item) => item.id)
-    : [row.id];
-  draggedUserIds.value = selectedIds;
-  event.dataTransfer?.setData('application/x-kayford-personnel', selectedIds.join(','));
+  if (!canAssignMembers.value || orgMemberLoading.value) { event.preventDefault(); return; }
+  const ids = selectedOrgMembers.value.some(item => item.id === row.id)
+    ? selectedOrgMembers.value.map(item => item.id) : [row.id];
+  draggedUserIds.value = ids;
+  event.dataTransfer?.setData('application/x-kayford-personnel', ids.join(','));
   if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
 }
 
-async function assignUsersToDepartment(userIds: string[], department: Department) {
-  if (!userIds.length || department.id === UNASSIGNED_DEPARTMENT_ID) return;
-  try {
-    await ElMessageBox.confirm(
-      `将 ${userIds.length} 名员工归属到“${department.name}”？提交后立即更新人员归属。`,
-      '调整人员归属',
-      { confirmButtonText: '提交', cancelButtonText: '取消', type: 'warning' },
-    );
-    const result = await employeeArchivesApi.submitDepartmentAssignments(userIds, department.id);
-    if (result.submitted > 0) {
-      ElMessage.success(`已更新 ${result.submitted} 名员工的部门归属`);
-    } else {
-      ElMessage.info('所选人员已归属该部门，无需重复提交');
-    }
-    selectedOrgMembers.value = [];
-    await Promise.all([loadDepartments(), loadOrgMembers(), loadUsers()]);
-  } catch (error) {
-    if (error !== 'cancel' && error !== 'close') throw error;
-  } finally {
-    draggedUserIds.value = [];
-  }
-}
-
 function dropPeopleOnDepartment(event: DragEvent, department: Department) {
-  const raw = event.dataTransfer?.getData('application/x-kayford-personnel') ?? '';
-  const userIds = raw.split(',').filter(Boolean);
-  if (userIds.length) void assignUsersToDepartment(userIds, department);
+  const ids = draggedUserIds.value;
+  draggedUserIds.value = [];
+  if (!ids.length || event.dataTransfer?.getData('application/x-kayford-personnel') !== ids.join(',')) return;
+  openAssignment(ids, department.id);
 }
 
-async function confirmBatchAssignment() {
-  const department = flattenedDepartments.value.find((item) => item.id === assignmentDialog.value.targetDepartmentId);
-  if (!department) {
-    ElMessage.warning('请选择目标部门');
-    return;
+async function refreshAssignment(message: string) {
+  if (assignmentRefreshing.value) return;
+  selectedOrgMembers.value = [];
+  assignmentMessage.value = message;
+  assignmentRefreshing.value = true;
+  try {
+    const [tree, members] = await Promise.all([loadDepartments(), loadOrgMembers()]);
+    assignmentNeedsRefresh.value = !tree || !members;
+  } finally {
+    assignmentRefreshing.value = false;
   }
-  assignmentDialog.value.visible = false;
-  await assignUsersToDepartment(selectedOrgMembers.value.map((item) => item.id), department);
+}
+
+function assignmentSaved({ submitted }: { submitted: number }) {
+  void refreshAssignment(submitted ? `已更新 ${submitted} 人的部门归属。` : '人员已在目标部门，无需重复更新。');
 }
 
 const departmentEditDrawer = ref({ visible: false, department: null as Department | null, saving: false });
@@ -1116,6 +1129,41 @@ const applicationDetailVisible = ref(false);
 const applicationSaving = ref(false);
 const lifecycleAction = ref({ visible: false, kind: 'resignation' as 'resignation' | 'reentry', userId: undefined as string | undefined, loading: false, error: '' });
 const applicationOpenedFromList = ref(false);
+const performanceEditor = ref<InstanceType<typeof ReturnedPerformanceEditor>>();
+const performanceReread = ref(0);
+const submittedPerformance = ref<string>();
+const fromPersonnelWorkbench = computed(() => !!route.query.requestId
+  && window.history.state?.personnelRequest === route.query.requestId
+  && window.history.state?.back?.split('?')[0] === '/dashboard');
+
+function editablePerformanceReturn(request: EmployeeDataReview) {
+  return canManageLifecycle.value && request.canResume && request.intakeType === 'new_hire'
+    && request.profileReviewStatus === 'approved' && request.performanceReviewStatus === 'rejected'
+    && !request.archivedAt && !request.cancelledAt
+    && (request.onboardingStatus === 'pending_entry' || request.onboardingStatus === 'effective');
+}
+const correctingPerformance = computed(() => applicationDetail.value && editablePerformanceReturn(applicationDetail.value));
+
+function afterPerformanceSubmitted(result: EmployeeDataReview) {
+  if (applicationDetail.value?.id !== result.id) return;
+  submittedPerformance.value = result.id;
+  applicationDetail.value = { ...applicationDetail.value, ...result, canResume: false, canCancel: false };
+  void openApplication(result.id, () => applicationDetailVisible.value && applicationDetail.value?.id === result.id, false)
+    .catch(() => ElMessage.warning('绩效关系已提交，详情刷新失败，请重新打开原单核对。'));
+  void loadApplications();
+}
+
+async function rereadApplication() {
+  const id = applicationDetail.value?.id;
+  if (!id || applicationSaving.value) return;
+  applicationSaving.value = true;
+  try {
+    await openApplication(id, () => applicationDetailVisible.value && applicationDetail.value?.id === id, false);
+    performanceReread.value++;
+  } catch {
+    ElMessage.error('原单暂不可用，请返回列表核对记录和权限。');
+  } finally { applicationSaving.value = false; }
+}
 let applicationLoadGeneration = 0;
 let reentryOpenGeneration = 0;
 watch([
@@ -1163,6 +1211,7 @@ function applicationEffectiveDate(request: EmployeeDataReview) {
 }
 
 function applicationActionLabel(request: EmployeeDataReview) {
+  if (editablePerformanceReturn(request)) return '修改绩效关系';
   return canManageLifecycle.value && isPendingArrival(request) ? '确认到岗' : '查看办理详情';
 }
 
@@ -1179,6 +1228,8 @@ async function openApplication(requestId: string, isCurrent = () => true, syncRo
   const generation = ++applicationLoadGeneration;
   const result = loaded ?? await employeeArchivesApi.getApplication(requestId);
   if (!isCurrent() || generation !== applicationLoadGeneration) return;
+  if (result.id !== requestId) throw new Error('原单不匹配');
+  if (!applicationDetailVisible.value || result.id !== applicationDetail.value?.id) submittedPerformance.value = undefined;
   applicationDetail.value = result;
   applicationDetailVisible.value = true;
   if (syncRoute && route.query.requestId !== requestId) {
@@ -1200,13 +1251,13 @@ async function openReviewApplication(requestId: string) {
 
 function closeApplication() {
   if (applicationSaving.value) return;
-  applicationDetailVisible.value = false;
-  applicationLoadGeneration++;
-  if (applicationOpenedFromList.value) {
-    applicationOpenedFromList.value = false;
+  if (fromPersonnelWorkbench.value || applicationOpenedFromList.value) {
     router.back();
   } else if (route.query.requestId || route.query.applicationId || route.query.assistantRequestId) {
     void router.replace({ query: { ...route.query, requestId: undefined, applicationId: undefined, assistantRequestId: undefined } });
+  } else {
+    applicationDetailVisible.value = false;
+    applicationLoadGeneration++;
   }
 }
 
@@ -1249,12 +1300,12 @@ function canEditApplication(request: EmployeeDataReview) {
 
 async function resumeApplication(request: EmployeeDataReview) {
   if (!canEditApplication(request) || applicationSaving.value) return;
-  if (canReviseArrivalDate(request) && (request.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(request))) {
+  if (editablePerformanceReturn(request) || (canReviseArrivalDate(request) && (request.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(request)))) {
     await openApplication(request.id);
     return;
   }
   applicationDetailVisible.value = false;
-  if (request.userId && (request.intakeType === 'reentry' || (request.intakeType === 'new_hire' && request.profileReviewStatus === 'approved' && request.performanceReviewStatus === 'rejected'))) { await openEmployeeReentryById(request.userId); return; }
+  if (request.userId && request.intakeType === 'reentry') { await openEmployeeReentryById(request.userId); return; }
   if (request.sourceType === 'manual_employee_create' && request.profileReviewStatus === 'approved' && request.userId) {
     await openExistingEmployeeById(request.userId);
     return;
@@ -2104,16 +2155,17 @@ async function confirmApprover() {
   }
 }
 
-watch(() => [route.query.requestId || route.query.applicationId || route.query.assistantRequestId, canViewArchive.value, route.query.category] as const, ([id, allowed, category], _previous, onCleanup) => {
+watch(() => [route.query.requestId || route.query.applicationId || route.query.assistantRequestId, canViewArchive.value || (props.mode === 'processing' && canManageLifecycle.value), route.query.category] as const, ([id, allowed, category], _previous, onCleanup) => {
   let current = true;
   onCleanup(() => { current = false; });
-  if (!id || (route.query.tab === 'reviews' && ['department', 'position'].includes(String(category)))) {
+  if (!allowed || !id || (route.query.tab === 'reviews' && ['department', 'position'].includes(String(category)))) {
     applicationLoadGeneration++;
     applicationDetailVisible.value = false;
     applicationOpenedFromList.value = false;
     return;
   }
-  if (allowed && typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
+  if (applicationDetail.value?.id !== id) applicationDetailVisible.value = false;
+  if (typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))
     void openApplication(id, () => current, false).then(() => {
       if (!current || !applicationDetail.value || props.mode !== 'processing' || route.query.tab === 'reviews' || isPersonnelLifecycleRequest(applicationDetail.value)) return;
       void router.replace({ path: '/users', query: { ...route.query, tab: 'changes', requestId: id } });
@@ -2279,7 +2331,7 @@ onBeforeUnmount(() => {
             </template>
           </el-tree>
           <button
-            v-if="unassignedMemberTotal > 0"
+            v-if="unassignedMemberTotal > 0 || selectedOrgIsUnassigned"
             type="button"
             :class="['unassigned-node', { active: selectedOrgIsUnassigned }]"
             @click="selectUnassignedPeople"
@@ -2294,7 +2346,7 @@ onBeforeUnmount(() => {
             <div>
               <span class="eyebrow">当前部门</span>
               <h3>{{ selectedDept.name }}</h3>
-              <div v-if="selectedDeptIssueBadges.length" class="dept-summary__chips">
+              <div v-if="!selectedOrgIsUnassigned && selectedDeptIssueBadges.length" class="dept-summary__chips">
                 <span
                   v-for="badge in selectedDeptIssueBadges"
                   :key="badge.label"
@@ -2313,7 +2365,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="relation-grid">
+          <div v-if="!selectedOrgIsUnassigned" class="relation-grid">
             <div class="relation-card">
               <span class="relation-card__label">部门人数</span>
               <strong>{{ orgMemberTotal }} 人</strong>
@@ -2336,14 +2388,21 @@ onBeforeUnmount(() => {
 
           <div class="section-head">
             <div><h3>{{ selectedOrgIsUnassigned ? '未分配人员' : '部门人员' }}</h3><span>{{ selectedOrgIsUnassigned ? '尚未归属有效部门的人员' : '含当前部门及下级部门' }}</span></div>
-            <el-button v-if="selectedOrgIsUnassigned && selectedOrgMembers.length" type="primary" @click="openBatchAssignment">批量归属部门（{{ selectedOrgMembers.length }}）</el-button>
+            <el-button v-if="canAssignMembers && selectedOrgMembers.length" type="primary" @click="openBatchAssignment">批量归属部门（{{ selectedOrgMembers.length }}）</el-button>
           </div>
+          <el-alert v-if="assignmentMessage && (selectedOrgIsUnassigned || assignmentNeedsRefresh)"
+            :type="assignmentNeedsRefresh ? 'warning' : 'info'" :closable="false">
+            {{ assignmentMessage }}
+            <template v-if="assignmentNeedsRefresh">列表刷新失败，请勿重复更新。
+              <el-button link type="primary" :loading="assignmentRefreshing" @click="refreshAssignment(assignmentMessage)">重新读取列表</el-button>
+            </template>
+          </el-alert>
           <div class="desktop-result-table">
           <el-table v-loading="orgMemberLoading" :data="orgMembers" row-key="id" class="app-table compact-table" @selection-change="selectedOrgMembers = $event">
-            <el-table-column v-if="selectedOrgIsUnassigned" type="selection" width="48" />
+            <el-table-column v-if="canAssignMembers" type="selection" width="48" />
             <el-table-column label="人员" min-width="180">
               <template #default="{ row }">
-                <div class="person-cell" :draggable="selectedOrgIsUnassigned" @dragstart="startPersonDrag(row as ManagedUser, $event)">
+                <div class="person-cell" :draggable="canAssignMembers" @dragstart="startPersonDrag(row as ManagedUser, $event)" @dragend="draggedUserIds = []">
                   <span class="avatar">{{ (row as ManagedUser).name.slice(0, 1) }}</span>
                   <div>
                     <strong>{{ (row as ManagedUser).name }}</strong>
@@ -2387,7 +2446,7 @@ onBeforeUnmount(() => {
           <div v-loading="orgMemberLoading" class="mobile-result-list org-member-mobile-list">
             <MobileResultCard v-for="item in orgMembers" :key="item.id">
               <template #title>
-                <el-checkbox v-if="selectedOrgIsUnassigned" :model-value="selectedOrgMembers.some((row) => row.id === item.id)" @change="toggleOrgMemberSelection(item, Boolean($event))">{{ item.name }} · {{ directoryEmployeeNo(item) }}</el-checkbox>
+                <el-checkbox v-if="canAssignMembers" :model-value="selectedOrgMembers.some((row) => row.id === item.id)" @change="toggleOrgMemberSelection(item, Boolean($event))">{{ item.name }} · {{ directoryEmployeeNo(item) }}</el-checkbox>
                 <span v-else>{{ item.name }} · {{ directoryEmployeeNo(item) }}</span>
               </template>
               <template #status><el-tag :type="item.cancelledOnboardingId ? 'info' : statusTagType[item.status]" size="small">{{ directoryStatus(item) }}</el-tag></template>
@@ -3019,40 +3078,57 @@ onBeforeUnmount(() => {
 
     <BusinessDetailDrawer
       :model-value="applicationDetailVisible"
-      :title="applicationDetail ? `${applicationType(applicationDetail)}办理详情` : '办理详情'"
+      :title="correctingPerformance ? '修改绩效关系' : applicationDetail ? `${applicationType(applicationDetail)}办理详情` : '办理详情'"
       variant="workflow"
       :saving="applicationSaving"
+      :before-close="closeApplication"
       @update:model-value="!$event && closeApplication()"
     >
       <template v-if="applicationDetail" #summary>
         <div class="application-detail-summary">
           <strong>{{ applicationDetail.employeeName }}<span v-if="applicationDetail.employeeNo"> · 工号 {{ applicationDetail.employeeNo }}</span></strong>
           <el-tag size="small" effect="plain">{{ applicationProgress(applicationDetail) }}</el-tag>
-          <span v-if="applicationEffectiveDate(applicationDetail)">{{ applicationDetail.onboardingStatus === 'cancelled' ? '原拟到岗' : '预计生效' }}：{{ applicationEffectiveDate(applicationDetail) }}</span>
+          <span v-if="applicationEffectiveDate(applicationDetail)">{{ applicationDetail.onboardingStatus === 'cancelled' ? '原拟到岗' : applicationDetail.onboardingStatus === 'effective' ? '生效日期' : '预计生效' }}：{{ applicationEffectiveDate(applicationDetail) }}</span>
         </div>
       </template>
       <EmployeeIntakeCancelDialog
         v-if="applicationDetail && cancellingIntakeId === applicationDetail.id" :busy="applicationSaving"
         @close="cancellingIntakeId = null" @submit="cancelApplication(applicationDetail, $event)"
       />
-      <EmployeeApplicationDetail v-if="applicationDetail" :request="applicationDetail">
+      <ReturnedPerformanceEditor v-if="applicationDetailVisible && applicationDetail && correctingPerformance"
+        :key="applicationDetail.id + ':' + applicationDetail.requestVersion + ':' + performanceReread"
+        ref="performanceEditor" :request="applicationDetail" :busy="applicationSaving"
+        @busy="applicationSaving = $event" @submitted="afterPerformanceSubmitted" @reload="rereadApplication" />
+      <el-alert v-if="applicationDetail && submittedPerformance === applicationDetail.id && applicationDetail.performanceReviewStatus === 'pending'"
+        type="success" title="绩效关系已重新提交，等待档案审核人员审核。" :closable="false" />
+      <component :is="correctingPerformance ? 'details' : 'div'" v-if="applicationDetail">
+        <summary v-if="correctingPerformance" class="approved-summary">已通过的入职资料与办理记录</summary>
+        <EmployeeApplicationDetail :request="applicationDetail">
         <template #arrival-action>
           <div v-if="applicationDetail.reopenBlock" class="archive-pending-record" role="status">
             <span>{{ applicationDetail.reopenBlock.message }}</span>
             <el-button v-if="applicationDetail.reopenBlock.requestId" link type="primary" @click="openApplication(applicationDetail.reopenBlock.requestId)">处理待办</el-button>
             <small v-if="applicationDetail.reopenBlock.requestId">核对后可继续编辑，或撤回不再使用的修改，再返回本次入职。</small>
           </div>
-          <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canManageLifecycle" :can-edit="canManageLifecycle" :busy="applicationSaving" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
+          <EmployeeArrivalConfirmation v-else :key="applicationDetail.id" :request="applicationDetail" :can-confirm="canManageLifecycle" :can-edit="canManageLifecycle" :busy="applicationSaving || !!performanceEditor?.dirty" @confirmed="afterArrivalConfirmed" @busy="applicationSaving = $event" @refresh="openApplication(applicationDetail.id, undefined, false)" />
         </template>
-      </EmployeeApplicationDetail>
+        </EmployeeApplicationDetail>
+        <template v-if="correctingPerformance">
+          <el-button v-if="canViewArchive && applicationDetail.userId && applicationDetail.onboardingStatus === 'effective'" :disabled="applicationSaving" @click="router.push({ path: '/users', query: { employeeId: applicationDetail.userId } })">查看员工档案</el-button>
+          <el-button v-if="applicationDetail.canCancel" :disabled="applicationSaving || performanceEditor?.dirty" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button>
+        </template>
+      </component>
       <template #footer>
-        <el-button :disabled="applicationSaving" @click="closeApplication">关闭</el-button>
+        <el-button :disabled="applicationSaving" @click="closeApplication">{{ fromPersonnelWorkbench ? '返回工作台' : '关闭' }}</el-button>
+        <el-button v-if="correctingPerformance" type="primary" :disabled="!performanceEditor?.ready" :loading="applicationSaving" @click="performanceEditor?.submit()">重新提交绩效关系</el-button>
+        <template v-else>
         <el-button v-if="canViewArchive && applicationDetail?.userId && applicationDetail.onboardingStatus === 'effective'" :disabled="applicationSaving" @click="router.push({ path: '/users', query: { employeeId: applicationDetail.userId } })">查看员工档案</el-button>
         <template v-if="canReviewArchive && applicationDetail && applicationReviewPending(applicationDetail)">
           <el-button :loading="applicationSaving" @click="reviewApplicationFromDetail('reject')">退回</el-button>
           <el-button type="primary" :loading="applicationSaving" @click="reviewApplicationFromDetail('approve')">通过</el-button>
         </template>
         <el-button v-if="applicationDetail?.canCancel && canEditApplication(applicationDetail)" :loading="applicationSaving" @click="cancelApplication(applicationDetail)">{{ cancelApplicationLabel(applicationDetail) }}</el-button><el-button v-if="applicationDetail?.canResume && canEditApplication(applicationDetail) && !(canReviseArrivalDate(applicationDetail) && (applicationDetail.profileReviewStatus === 'rejected' || isCancelledNewHireArrival(applicationDetail)))" type="primary" @click="resumeApplication(applicationDetail)">{{ (applicationDetail.recordStatus === 'draft' && applicationDetail.profileReviewStatus !== 'rejected' && applicationDetail.performanceReviewStatus !== 'rejected') || applicationDetail.sourceType === 'manual_archive_change' ? '继续编辑' : '修改后重新提交' }}</el-button>
+        </template>
       </template>
     </BusinessDetailDrawer>
 
@@ -3142,20 +3218,10 @@ onBeforeUnmount(() => {
       <template #footer><el-button @click="departmentMergeDialog.visible = false">取消</el-button><el-button type="primary" :loading="departmentMergeDialog.saving" @click="confirmDepartmentMerge">提交审核</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="assignmentDialog.visible" title="批量归属部门" width="480px" :close-on-click-modal="false">
-      <p>已选择 <strong>{{ selectedOrgMembers.length }}</strong> 名未分配人员。</p>
-      <el-tree-select
-        v-model="assignmentDialog.targetDepartmentId"
-        :data="departments"
-        node-key="id"
-        :props="{ label: 'name', children: 'children' }"
-        check-strictly
-        filterable
-        placeholder="请选择目标部门"
-        style="width: 100%"
-      />
-      <template #footer><el-button @click="assignmentDialog.visible = false">取消</el-button><el-button type="primary" @click="confirmBatchAssignment">提交</el-button></template>
-    </el-dialog>
+    <DepartmentAssignmentDialog v-model="assignmentDialog.visible" :members="assignmentMembers"
+      :departments="departments" :initial-department-id="assignmentDialog.targetDepartmentId"
+      :can-assign="canAssignMembers && assignmentMembers.length === assignmentDialog.userIds.length"
+      @saved="assignmentSaved" @recheck="refreshAssignment('请核对员工当前部门和办理权限。')" />
 
     <div
       v-if="departmentContextMenu.visible && departmentContextMenu.department"
@@ -3333,6 +3399,7 @@ onBeforeUnmount(() => {
 .person-settings__role-tip { width: 100%; margin: 4px 0 0; }
 .user-manage-view :deep(.pending-review-workspace) { margin-top: 0; padding: 0; border: 0; border-radius: 0; }
 .application-detail-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.approved-summary { margin: 18px 0 12px; cursor: pointer; color: var(--el-color-primary); font-weight: 600; }
 .application-detail-summary > span { color: var(--el-text-color-secondary); font-size: 13px; }
 .application-detail-summary strong span { color: var(--el-text-color-regular); font-weight: 600; }
 .page-title__actions {

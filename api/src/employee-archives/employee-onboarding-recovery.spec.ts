@@ -18,6 +18,7 @@ function matches(row: any, where: any): boolean {
     if (key === 'AND') return value.every((part: any) => matches(row, part));
     if (value && typeof value === 'object' && !(value instanceof Date)) {
       if (Array.isArray(value.path)) return value.path.reduce((item: any, field: string) => item?.[field], row[key]) === value.equals;
+      if (value.some) return row[key]?.some((item: any) => matches(item, value.some)) ?? false;
       return (!('not' in value) || row[key] !== value.not)
         && (!('in' in value) || value.in.includes(row[key]))
         && (!('lte' in value) || row[key] <= value.lte)
@@ -129,6 +130,67 @@ function setup(intakeType: 'new_hire' | 'reentry' = 'new_hire') {
 }
 
 describe('onboarding revision and cancelled-arrival recovery', () => {
+  function returnedFirstHire() {
+    const f = setup();
+    Object.assign(f.request, { onboardingStatus: 'effective', performanceReviewStatus: 'rejected',
+      createdAt: new Date('2020-01-01'), arrivalDate: new Date('2020-01-02'), arrivalConfirmedAt: new Date('2020-01-02') });
+    const later = { id: 'r2', userId: 'u1', intakeType: 'reentry', onboardingStatus: 'effective',
+      profileReviewStatus: 'approved', performanceReviewStatus: 'approved', createdAt: new Date('2021-01-01'),
+      archivedAt: null, cancelledAt: null, recordStatus: 'submitted', requiresArrivalConfirmation: false };
+    const revise = (performanceManagerId: string | null = 'm2') => f.onboarding.reviseReentry('r1',
+      { performanceOnly: true, performanceManagerId, expectedRequestVersion: 2 } as any, editor);
+    return { ...f, later, revise };
+  }
+
+  it.each([
+    { createdAt: new Date('2020-01-01'), requiresArrivalConfirmation: true,
+      arrivalConfirmedAt: new Date('2021-01-02'), arrivalDate: new Date('2021-01-02') },
+    { employmentRecords: [{ userId: 'u1', effectiveFrom: new Date('2021-01-02'), effectiveTo: null }] },
+    { employeeNumbers: [{ userId: 'u1', status: 'current', releasedAt: null }] },
+  ])('does not resurrect a rejected first hire after a completed reentry: %j', async evidence => {
+    const f = returnedFirstHire();
+    await expect(f.onboarding.getCurrentReentry('u1')).resolves.toMatchObject({ id: 'r1' });
+    f.otherRequests.push({ ...f.later, ...evidence });
+    await expect(f.onboarding.getCurrentReentry('u1')).resolves.toBeNull();
+    await expect(f.revise()).rejects.toThrow(ConflictException);
+    expect(f.tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+    expect(f.audit).toHaveLength(0);
+  });
+
+  it('checks for an effective successor again when reviewing the resubmitted performance relationship', async () => {
+    const f = returnedFirstHire();
+    await f.revise();
+    f.otherRequests.push({ ...f.later, employeeNumbers: [{ userId: 'u1', status: 'current', releasedAt: null }] });
+    const result = await f.reviews.approveBatch({
+      requestIds: ['r1'], scopes: ['performance'], requestVersions: { r1: f.request.requestVersion },
+    }, reviewer);
+    expect(result.failed).toEqual([expect.objectContaining({ reason: expect.stringContaining('后续生效') })]);
+    expect(f.tx.user.update).not.toHaveBeenCalled();
+    expect(f.request.performanceReviewStatus).toBe('pending');
+  });
+
+  it('does not treat unsourced history, a backfill or a different employee as a replacement', async () => {
+    const f = returnedFirstHire();
+    f.records.push({ userId: 'u1', sourceRequestId: null, effectiveFrom: new Date('2022-01-01'), effectiveTo: null });
+    f.otherRequests.push({ ...f.later, employmentRecords: [
+      { userId: 'u1', effectiveFrom: new Date('2018-01-01'), effectiveTo: new Date('2019-12-31') },
+    ] }, { ...f.later, id: 'r3', userId: 'u2', requiresArrivalConfirmation: true,
+      arrivalDate: new Date('2021-01-02'), arrivalConfirmedAt: new Date('2021-01-02') });
+    await expect(f.onboarding.getCurrentReentry('u1')).resolves.toMatchObject({ id: 'r1' });
+    await expect(f.revise()).resolves.toMatchObject({ id: 'r1', performanceReviewStatus: 'pending' });
+  });
+
+  it('uses the approval exception for an empty manager only for the root department leader', async () => {
+    const f = returnedFirstHire();
+    f.user.dept = { parentId: 'parent', leaderId: f.user.id };
+    await expect(f.revise(null)).rejects.toThrow('只有组织最高负责人');
+    f.user.dept = { parentId: null, leaderId: 'someone-else' };
+    await expect(f.revise(null)).rejects.toThrow('只有组织最高负责人');
+    expect(f.tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+    f.user.dept.leaderId = f.user.id;
+    await expect(f.revise(null)).resolves.toMatchObject({ performanceReviewStatus: 'pending', proposedValue: { performance: { managerId: null } } });
+  });
+
   beforeEach(() => jest.useFakeTimers().setSystemTime(new Date('2026-11-12T03:00:00Z')));
   afterEach(() => jest.useRealTimers());
 

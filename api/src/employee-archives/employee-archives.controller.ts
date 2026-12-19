@@ -323,7 +323,7 @@ export class EmployeeArchivesController {
     @Body() dto: SubmitDepartmentAssignmentsDto,
     @CurrentUser() operator: AuthUser,
   ) {
-    return this.archives.submitDepartmentAssignments(dto.userIds, dto.departmentId, operator);
+    return this.archives.submitDepartmentAssignments(dto.userIds, dto.departmentId, operator, dto.expectUnassigned);
   }
 
   @Post(':id/employments')

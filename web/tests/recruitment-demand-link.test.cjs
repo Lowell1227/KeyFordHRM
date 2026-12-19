@@ -553,9 +553,47 @@ test('local API uses dedicated encoded endpoints and preserves the caller reques
   for (const call of calls) { assert.equal(call.args.at(-1).skipErrorMessage, true); assert.equal(call.args.at(-1).timeout, undefined); }
 });
 
+const readySource = { status: async () => ({ configured: true, missing: [], readOnly: true }) };
+
+test('mapping checks source eligibility both before editing and before saving retained input', async t => {
+  const view = await ledger(t, true, readySource);
+  const row = demand({ sourceKind: 'dingtalk', usable: false, issues: ['来源版本尚未完成人工核对'] });
+  view.state.current.value = row;
+  await view.state.beginMapping();
+  assert.equal(view.state.mappingOpen.value, true);
+  view.state.mapping.reason = 'Fictional verification';
+  for (const change of [
+    { sourceState: 'pending' }, { sourceState: 'unknown' }, { sourceState: 'rejected' }, { sourceState: 'withdrawn' },
+    { deletedAt: '2037-01-03T00:00:00Z' }, { mergedIntoId: 'virtual-main' }, { instanceId: null },
+    { issues: ['需求已由更正单替代'] }, { issues: ['需求不属于当前已配置的组织和表单'] },
+    { issues: ['来源同步未完成或失败，待重新同步核对'] },
+  ]) {
+    view.state.current.value = { ...row, ...change };
+    await view.state.saveMapping();
+    view.state.mappingOpen.value = false;
+    await view.state.beginMapping();
+    assert.equal(view.state.mappingOpen.value, false);
+    view.state.mappingOpen.value = true;
+  }
+  view.state.current.value = row;
+  view.state.connection.value = { configured: false, missing: ['processCode'], readOnly: true };
+  await view.state.saveMapping();
+  assert.deepEqual(view.calls, []);
+});
+
+test('next step respects returned HRM actions and keeps merged and deleted records historical', () => {
+  const { demandNextStep } = load(path.join(root, 'views/recruitment/demand-presentation.ts'), {});
+  const returned = allowedActions => localDemand({ sourceState: 'rejected', allowedActions });
+  assert.equal(demandNextStep(returned(['edit', 'submit_approve'])), '修改后提交并通过');
+  assert.equal(demandNextStep(returned(['edit'])), '按退回意见修改需求');
+  assert.equal(demandNextStep({ ...returned(['edit']), submissionIssue: '请由其他经办提交' }), '请由其他经办提交');
+  assert.equal(demandNextStep(demand({ mergedIntoId: 'virtual-main' })), '查看归并主单');
+  assert.match(demandNextStep(demand({ deletedAt: '2037-01-03T00:00:00Z' })), /仅查看历史/);
+});
+
 test('ledger mapping sends the displayed revision, separate from upstream approval', async t => {
   let reads = 0;
-  const view = await ledger(t, true, { detail: async () => demand({ revision: reads++ ? 4 : 3 }) });
+  const view = await ledger(t, true, { ...readySource, detail: async () => demand({ revision: reads++ ? 4 : 3 }) });
   await view.state.openDetail(demand()); await view.state.beginMapping();
   Object.assign(view.state.mapping, { deptId: 'dept-A', positionId: 'job-A', approvedHeadcount: 2, reason: 'Confirmed fictional mapping' });
   await view.state.saveMapping();
@@ -567,7 +605,7 @@ test('ledger mapping sends the displayed revision, separate from upstream approv
 
 test('successful mapping reloads authoritative timeline without repeating the write', async t => {
   let reads = 0;
-  const view = await ledger(t, true, { detail: async () => demand({ revision: reads++ ? 4 : 3,
+  const view = await ledger(t, true, { ...readySource, detail: async () => demand({ revision: reads++ ? 4 : 3,
     events: reads > 1 ? [{ id: 'event-map', action: 'map', revision: 4, actorName: 'Fictional operator' }] : [] }) });
   await view.state.openDetail(demand()); await view.state.beginMapping();
   Object.assign(view.state.mapping, { deptId: 'dept-A', positionId: 'job-A', approvedHeadcount: 2, reason: 'Fictional source verified' });
@@ -579,7 +617,7 @@ test('successful mapping reloads authoritative timeline without repeating the wr
 
 test('a failed timeline read does not misreport a committed mapping or repeat its write', async t => {
   let reads = 0;
-  const view = await ledger(t, true, { detail: async () => { if (reads++) throw new Error('Fictional read failure'); return demand(); } });
+  const view = await ledger(t, true, { ...readySource, detail: async () => { if (reads++) throw new Error('Fictional read failure'); return demand(); } });
   await view.state.openDetail(demand()); await view.state.beginMapping();
   Object.assign(view.state.mapping, { deptId: 'dept-A', positionId: 'job-A', approvedHeadcount: 2, reason: 'Fictional source verified' });
   await view.state.saveMapping();
@@ -624,7 +662,6 @@ test('sync range uses China business dates even in an overseas browser timezone'
   } finally { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; }
 });
 
-const readySource = { status: async () => ({ configured: true, missing: [], readOnly: true }) };
 const completedSync = { synced: 2, failed: 0, remaining: 0, complete: true, cursor: null, limit: 500 };
 
 test('unknown sync response preserves requestId and intent; manual recovery sends the exact same request', async t => {
@@ -714,7 +751,7 @@ test('an old actor response cannot replace the new actor recovery state or mark 
 
 test('mapping 409 retains local mapping and reason until an explicit read, never retries the write', async t => {
   let attempts = 0;
-  const view = await ledger(t, true, { mapping: async () => { attempts++; throw { response: { status: 409, data: { message: '版本已变更' } } }; } });
+  const view = await ledger(t, true, { ...readySource, mapping: async () => { attempts++; throw { response: { status: 409, data: { message: '版本已变更' } } }; } });
   await view.state.openDetail(demand()); await view.state.beginMapping();
   Object.assign(view.state.mapping, { deptId: 'dept-A', positionId: 'job-A', approvedHeadcount: 2, reason: 'Keep this evidence' });
   await view.state.saveMapping(); await view.state.saveMapping();
@@ -761,7 +798,7 @@ function nestedNodes(node) {
 test('mapping controls mount only after directories are ready, preserving local input', async t => {
   let finishDirectories;
   const directories = new Promise(resolve => { finishDirectories = resolve; });
-  const view = await ledger(t, true, { directories: () => directories });
+  const view = await ledger(t, true, { ...readySource, directories: () => directories });
   await view.state.openDetail(demand());
   const opening = view.state.beginMapping();
   view.state.mapping.reason = 'Preserve fictional verification';

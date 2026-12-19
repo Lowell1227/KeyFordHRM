@@ -55,12 +55,13 @@ async function mount(t, name, input, api = {}) {
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
   const calls = [], queries = [], events = [];
   const component = load(filename, {
+    '@/stores/auth.store': { useAuthStore: () => ({ user: { sysRole: 'employee', hrCapabilities: ['employee_archive_edit', 'employee_contract_manage'] } }) },
     '@/api/upload.api': { uploadApi: {} },
     '@/api/positions.api': { positionsApi: { findAll: async params => {
       queries.push(params); return positions.filter(row => params?.includeInactive || row.isActive);
     } } },
     '@/api/employee-archives.api': { employeeArchivesApi: {
-      getCurrentReentry: async () => null, getArchive: async () => archive('resigned'),
+      getCurrentReentry: async () => null, getLifecycleProfile: async () => archive('resigned'),
       saveArchiveDraft: async () => null,
       createReentry: async (id, body) => { calls.push(body); return review(); },
       reviseReentry: async (id, body) => { calls.push(body); return review(); },
@@ -170,7 +171,7 @@ test('F04 unchanged inactive history submits but changed or cleared history requ
 });
 
 test('F04 missing historical position remains human-readable and cannot submit', async t => {
-  const { state, calls } = await reentry(t, { getArchive: async () => archive('resigned', 'missing-position') });
+  const { state, calls } = await reentry(t, { getLifecycleProfile: async () => archive('resigned', 'missing-position') });
   assert.match(state.positionOptions.value.find(row => row.id === 'missing-position').name, /Historical position/);
   assert.ok(state.positionError.value);
   fillReentry(state);
@@ -193,12 +194,51 @@ test('F04 explicit cleared request position does not resurrect historical ID', a
 
 test('F04 performance-only revision does not revalidate approved inactive position', async t => {
   const { state, calls } = await reentry(t, { getCurrentReentry: async () => review({
-    intakeType: 'reentry', onboardingStatus: 'effective', performanceReviewStatus: 'rejected',
+    intakeType: 'reentry', onboardingStatus: 'effective', performanceReviewStatus: 'rejected', requestVersion: 3,
     proposedValue: { employee: { positionId: 'old-position' }, performance: { managerId: null } },
   }) });
   state.form.performanceManagerId = 'fictional-manager';
   await state.submit();
-  assert.deepEqual(calls, [{ performanceOnly: true, performanceManagerId: 'fictional-manager' }]);
+  assert.deepEqual(calls, [{ performanceOnly: true, performanceManagerId: 'fictional-manager', expectedRequestVersion: 3 }]);
+});
+
+const returnedHire = () => review({
+  userId: 'fixture', intakeType: 'new_hire', onboardingStatus: 'pending_entry',
+  requestVersion: 4, performanceReviewStatus: 'rejected', proposedValue: { performance: { managerId: 'old' } },
+});
+for (const changed of [null, { id: 'later' }, { userId: 'other' }, { requestVersion: 5 },
+  { archivedAt: 'today' }, { recordStatus: 'cancelled' }, { performanceReviewStatus: 'pending' }]) {
+  test('first hire blocks missing or changed current request: ' + JSON.stringify(changed), async t => {
+    const { state, calls } = await mount(t, 'ReturnedPerformanceEditor.vue', { request: returnedHire(), busy: false }, {
+      getCurrentReentry: async () => changed && { ...returnedHire(), ...changed },
+    });
+    await state.submit();
+    assert.equal(calls.length, 0);
+    assert.equal(state.state.value, 'blocked');
+  });
+}
+test('first hire rechecks uncertain save, keeps changes, and submits only the original version and manager', async t => {
+  const writes = [];
+  const { state, events } = await mount(t, 'ReturnedPerformanceEditor.vue', { request: returnedHire(), busy: false }, {
+    getCurrentReentry: async () => returnedHire(),
+    reviseReentry: async (id, body) => {
+      writes.push({ id, body });
+      if (writes.length === 1) throw { response: { status: 503 } };
+      return { ...returnedHire(), performanceReviewStatus: 'pending' };
+    },
+  });
+  state.manager.value = 'new';
+  await state.submit();
+  await state.submit();
+  assert.equal(writes.length, 1);
+  await state.recheck();
+  await Promise.all([state.submit(), state.submit()]);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], { id: 'fixture-request', body: {
+    performanceOnly: true, expectedRequestVersion: 4, performanceManagerId: 'new',
+  } });
+  assert.equal(state.error.value, '');
+  assert.equal(events.filter(([name]) => name === 'submitted').length, 1);
 });
 
 test('F10 past planned resignation without appliedAt remains waiting', async t => {
@@ -290,7 +330,7 @@ for (const name of names) {
     const historical = archive('active', 'active-position');
     const { state } = name === names[0]
       ? await mount(t, name, { editing: true, archive: historical, departments: [] })
-      : name === names[1] ? await reentry(t, { getArchive: async () => historical })
+      : name === names[1] ? await reentry(t, { getLifecycleProfile: async () => historical })
         : await employment(t, { archive: historical });
     const form = name === names[0] ? state.form.employee : state.form;
     form.workLocation = 'Unrelated edit';
@@ -318,7 +358,7 @@ for (const name of names) {
     const historical = archive('active', null);
     const { state } = name === names[0]
       ? await mount(t, name, { editing: true, archive: historical, departments: [] })
-      : name === names[1] ? await reentry(t, { getArchive: async () => historical })
+      : name === names[1] ? await reentry(t, { getLifecycleProfile: async () => historical })
         : await employment(t, { archive: historical });
     const body = name === names[0] ? state.changePayload().employee : name === names[1] ? state.body() : state.form;
     assert.equal(body.position, 'Historical position');

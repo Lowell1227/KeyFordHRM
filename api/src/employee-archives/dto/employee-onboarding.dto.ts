@@ -58,6 +58,7 @@ export class CreateEmployeeReentryDto extends EmployeeReentryFieldsDto {
 
 export class ReviseEmployeeReentryDto extends EmployeeReentryFieldsDto {
   @IsOptional() @IsBoolean() performanceOnly?: boolean;
+  @ValidateIf((_, value) => value !== undefined) @IsInt() @Min(1) expectedRequestVersion?: number;
   @ValidateIf((input) => input.performanceOnly !== true && input.company != null) company?: CompanyCode | null;
   @ValidateIf((input) => input.performanceOnly !== true) effectiveDate!: Date;
   @ValidateIf((input) => input.performanceOnly !== true) employeeStatus!: UserStatus;

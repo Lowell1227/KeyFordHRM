@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { ElMessage } from 'element-plus';
+import { useReportRead } from './useReportRead';
+import ReportReadError from './ReportReadError.vue';
 import { reportsApi } from '@/api/reports.api';
 import { cyclesApi } from '@/api/cycles.api';
 import { departmentsApi } from '@/api/departments.api';
@@ -56,7 +57,6 @@ const NODE_LABELS: Record<string, string> = {
 const activeTab = ref('result');
 const cycles = ref<AssessmentCycle[]>([]);
 const selectedCycleId = ref<string>('');
-const loading = ref(false);
 
 // 汇总
 const summary = ref<ReportSummary | null>(null);
@@ -78,15 +78,19 @@ const consecutiveDData = ref<ConsecutiveDWarningItem[] | null>(null);
 
 // 员工档案
 const archiveEmployeeId = ref<string>('');
-const archiveLoading = ref(false);
 const archiveData = ref<EmployeeArchiveItem[]>([]);
 const userOptions = ref<User[]>([]);
 let userSearchTimer: number | undefined;
 let reportsReady = false;
-let reportCycleSyncing = false;
 
 const isAdminLike = computed(() => hasModuleCapability(auth.user, 'performance_lifecycle_view'));
+const canViewReports = computed(() => Boolean(auth.user?.businessCapabilities?.canViewReports));
 const canViewAdminTabs = computed(() => isAdminLike.value);
+const analysisScope = computed(() => {
+  if (!isAdminLike.value) return '授权范围';
+  if (!deptFilter.value) return '全公司';
+  return departments.value.find(item => item.id === deptFilter.value)?.name || '已选部门';
+});
 
 const selectedCycle = computed(() =>
   cycles.value.find((c) => c.id === selectedCycleId.value),
@@ -123,6 +127,7 @@ const qualifiedRate = computed(() => (
 
 const summaryInsight = computed(() => {
   if (!summary.value) return '';
+  if (summary.value.stats.total === 0) return '当前范围没有应参评人员。';
   const dCount = gradeCounts.value.D;
   if (pendingCount.value > 0) {
     return `本周期还有 ${pendingCount.value} 人未出结果；D 级 ${dCount} 人。点击指标可查看对应人员与部门。`;
@@ -216,103 +221,45 @@ function formatDate(date: string | Date | null | undefined): string {
   return dayjs(date).format('YYYY-MM-DD');
 }
 
+const cycleRead = useReportRead('考核周期', cycles, []);
+const departmentRead = useReportRead('部门列表', departments, []);
+const summaryRead = useReportRead('结果概览', summary, null);
+const progressRead = useReportRead('流程进度', progress, null);
+const gradeRead = useReportRead('本周期等级名单', gradeList, null);
+const warningRead = useReportRead('跨周期关注名单', consecutiveDData, null);
+const searchRead = useReportRead('员工列表', userOptions, []);
+const archiveRead = useReportRead('员工趋势', archiveData, []);
+
 async function loadCycles() {
-  try {
-    cycles.value = await cyclesApi.findAllOptions({ recordScope: 'all' });
-  } catch {
-    cycles.value = [];
-  }
+  reportsReady = false;
+  if (!await cycleRead.load(() => cyclesApi.findAllOptions({ recordScope: 'all' }))) return;
+  reportsReady = true;
+  syncCycle();
 }
 
-async function normalizeReportCycle() {
-  const requestedCycleId = typeof route.query.cycleId === 'string'
-    ? route.query.cycleId
-    : undefined;
-  const resolved = resolvePerformanceCycle(cycles.value, requestedCycleId);
-  cycles.value = resolved.orderedCycles;
-  selectedCycleId.value = resolved.selectedCycle?.id ?? '';
-
-  if (selectedCycleId.value && requestedCycleId !== selectedCycleId.value) {
-    await router.replace({ query: { ...route.query, cycleId: selectedCycleId.value } });
-  } else if (!selectedCycleId.value && requestedCycleId) {
-    const query = { ...route.query };
-    delete query.cycleId;
-    await router.replace({ query });
-  }
+function loadDepartments() {
+  if (isAdminLike.value) void departmentRead.load(() => departmentsApi.findAll({ pageSize: 1000 }));
 }
 
-async function loadDepartments() {
-  if (!isAdminLike.value) return;
-  try {
-    departments.value = await departmentsApi.findAll({ pageSize: 1000 });
-  } catch {
-    departments.value = [];
-  }
+function loadSummary() {
+  const id = selectedCycleId.value;
+  if (!id) return;
+  const query = deptFilter.value ? { deptId: deptFilter.value } : undefined;
+  void summaryRead.load(() => reportsApi.getCycleSummary(id, query));
 }
 
-async function loadSummary() {
-  if (!selectedCycleId.value) {
-    summary.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    const query = deptFilter.value ? { deptId: deptFilter.value } : undefined;
-    summary.value = await reportsApi.getCycleSummary(selectedCycleId.value, query);
-  } catch {
-    summary.value = null;
-  } finally {
-    loading.value = false;
-  }
+function loadProgress() {
+  const id = selectedCycleId.value;
+  if (id && canViewAdminTabs.value) void progressRead.load(() => reportsApi.getCycleProgress(id));
 }
 
-async function loadProgress() {
-  if (!selectedCycleId.value) {
-    progress.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    progress.value = await reportsApi.getCycleProgress(selectedCycleId.value);
-  } catch {
-    progress.value = null;
-  } finally {
-    loading.value = false;
-  }
+function loadGradeList() {
+  const id = selectedCycleId.value;
+  if (id && canViewAdminTabs.value) void gradeRead.load(() => reportsApi.getCycleGradeList(id));
 }
 
-async function loadGradeList() {
-  if (!selectedCycleId.value) {
-    gradeList.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    gradeList.value = await reportsApi.getCycleGradeList(selectedCycleId.value);
-  } catch {
-    gradeList.value = null;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadConsecutiveDWarning() {
-  if (!isAdminLike.value) {
-    consecutiveDData.value = null;
-    return;
-  }
-  loading.value = true;
-  try {
-    consecutiveDData.value = await reportsApi.getConsecutiveDWarningList();
-  } catch {
-    consecutiveDData.value = null;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadFocusReport() {
-  await Promise.all([loadGradeList(), loadConsecutiveDWarning()]);
+function loadConsecutiveDWarning() {
+  if (canViewAdminTabs.value) void warningRead.load(() => reportsApi.getConsecutiveDWarningList());
 }
 
 async function handleExport() {
@@ -323,48 +270,33 @@ async function handleExport() {
   await downloadExport(() => reportsApi.exportCycle(selectedCycleId.value), filename);
 }
 
-async function searchEmployees(keyword: string) {
+let searchKeyword = '';
+function loadEmployees() {
+  if (!searchKeyword || !canViewAdminTabs.value) return;
+  void searchRead.load(async () => (await usersApi.findAll({ keyword: searchKeyword, page: 1, pageSize: 20 })).items);
+}
+
+function searchEmployees(keyword: string) {
   window.clearTimeout(userSearchTimer);
-  if (!keyword.trim()) {
-    userOptions.value = [];
-    return;
-  }
-  userSearchTimer = window.setTimeout(async () => {
-    try {
-      const res = await usersApi.findAll({ keyword: keyword.trim(), page: 1, pageSize: 20 });
-      userOptions.value = res.items;
-    } catch {
-      userOptions.value = [];
-    }
-  }, 300);
+  searchRead.clear();
+  searchKeyword = keyword.trim();
+  if (searchKeyword) userSearchTimer = window.setTimeout(loadEmployees, 300);
 }
 
-async function loadArchive() {
-  if (!archiveEmployeeId.value) {
-    archiveData.value = [];
-    return;
-  }
-  archiveLoading.value = true;
-  try {
-    archiveData.value = await reportsApi.getEmployeeArchive(archiveEmployeeId.value);
-  } catch (e) {
-    archiveData.value = [];
-    ElMessage.error(e instanceof Error ? e.message : '获取员工档案失败');
-  } finally {
-    archiveLoading.value = false;
-  }
+function loadArchive() {
+  const id = archiveEmployeeId.value;
+  if (!id || !canViewAdminTabs.value) return archiveRead.clear();
+  void archiveRead.load(() => reportsApi.getEmployeeArchive(id));
 }
 
-function onArchiveEmployeeChange(val: string) {
-  archiveEmployeeId.value = val;
-  loadArchive();
-}
-
-async function loadActiveReport() {
+function loadActiveReport() {
   if (!selectedCycleId.value) return;
-  if (activeTab.value === 'result') await loadSummary();
-  else if (activeTab.value === 'progress') await loadProgress();
-  else if (activeTab.value === 'focus') await loadFocusReport();
+  if (activeTab.value === 'result') loadSummary();
+  else if (activeTab.value === 'progress') loadProgress();
+  else if (activeTab.value === 'focus') {
+    loadGradeList();
+    loadConsecutiveDWarning();
+  }
 }
 
 async function selectReportCycle(cycleId: string) {
@@ -372,74 +304,73 @@ async function selectReportCycle(cycleId: string) {
   await router.push({ query: { ...route.query, cycleId } });
 }
 
-watch(
-  () => route.query.cycleId,
-  async (cycleId) => {
-    if (!reportsReady) return;
-    const requestedCycleId = typeof cycleId === 'string' ? cycleId : undefined;
-    const resolved = resolvePerformanceCycle(cycles.value, requestedCycleId);
-    const canonicalCycleId = resolved.selectedCycle?.id ?? '';
-    if (canonicalCycleId && requestedCycleId !== canonicalCycleId) {
-      await router.replace({ query: { ...route.query, cycleId: canonicalCycleId } });
-      return;
-    }
-    if (!canonicalCycleId && requestedCycleId) {
-      const query = { ...route.query };
-      delete query.cycleId;
-      await router.replace({ query });
-      return;
-    }
-    if (selectedCycleId.value === canonicalCycleId) return;
-    reportCycleSyncing = true;
-    selectedCycleId.value = canonicalCycleId;
-    deptFilter.value = '';
-    archiveEmployeeId.value = '';
-    archiveData.value = [];
-    reportCycleSyncing = false;
-    summary.value = null;
-    progress.value = null;
-    gradeList.value = null;
-    await loadActiveReport();
-  },
-);
+function clearCycle() {
+  selectedCycleId.value = '';
+  deptFilter.value = '';
+  detailPage.value = 1;
+  summaryRead.clear();
+  progressRead.clear();
+  gradeRead.clear();
+}
 
-watch(activeTab, (tab) => {
-  if (!reportsReady || !selectedCycleId.value) return;
-  if (tab === 'result') loadSummary();
-  if (tab === 'progress') loadProgress();
-  if (tab === 'focus') loadFocusReport();
-});
+function syncCycle() {
+  if (!reportsReady || route.name !== 'Reports') return;
+  const requested = typeof route.query.cycleId === 'string' ? route.query.cycleId : undefined;
+  const resolved = resolvePerformanceCycle(cycles.value, requested);
+  cycles.value = resolved.orderedCycles;
+  const id = resolved.selectedCycle?.id ?? '';
+  if (id && requested !== id) {
+    void router.replace({ query: { ...route.query, cycleId: id } });
+    return;
+  }
+  if (id === selectedCycleId.value) return;
+  clearCycle();
+  selectedCycleId.value = id;
+  loadActiveReport();
+}
 
+watch(() => route.query.cycleId, syncCycle);
+watch(activeTab, loadActiveReport);
+watch(archiveEmployeeId, loadArchive, { flush: 'sync' });
 watch(deptFilter, () => {
-  if (!reportsReady || reportCycleSyncing) return;
-  loadSummary();
-});
+  detailPage.value = 1;
+  if (activeTab.value === 'result') loadSummary();
+}, { flush: 'sync' });
 
 watch([detailKeyword, detailGrade], () => {
   detailPage.value = 1;
 });
 
-onMounted(async () => {
-  await Promise.all([loadCycles(), loadDepartments()]);
-  await normalizeReportCycle();
-  reportsReady = true;
-  summary.value = null;
-  progress.value = null;
-  gradeList.value = null;
-  await loadActiveReport();
-});
+watch([() => auth.user?.id, () => auth.token, canViewAdminTabs, canViewReports], () => {
+  reportsReady = false;
+  clearCycle();
+  cycleRead.clear();
+  departmentRead.clear();
+  warningRead.clear();
+  archiveEmployeeId.value = '';
+  archiveRead.clear();
+  searchEmployees('');
+  activeTab.value = 'result';
+  if (canViewReports.value) {
+    loadDepartments();
+    void loadCycles();
+  }
+}, { immediate: true });
+
+onBeforeUnmount(() => window.clearTimeout(userSearchTimer));
 </script>
 
 <template>
-  <div class="reports-view page-stack">
+  <p v-if="!canViewReports" role="alert">无权查看绩效报表</p>
+  <div v-else class="reports-view page-stack">
     <ChartCard class="header-card">
       <template #extra>
         <div class="header-tools">
           <el-select
             :model-value="selectedCycleId"
             data-testid="report-cycle-select"
-            :placeholder="cycles.length ? '选择考核周期' : '暂无考核周期'"
-            :loading="loading"
+            :placeholder="cycleRead.loading ? '正在读取考核周期' : cycles.length || cycleRead.error ? '选择考核周期' : '暂无考核周期'"
+            :loading="cycleRead.loading"
             :disabled="cycles.length === 0"
             @change="selectReportCycle"
           >
@@ -452,7 +383,7 @@ onMounted(async () => {
             />
           </el-select>
           <el-button
-            v-if="canViewAdminTabs"
+            v-if="canViewAdminTabs && selectedCycle"
             data-testid="report-export"
             type="primary"
             :loading="exporting"
@@ -463,8 +394,10 @@ onMounted(async () => {
         </div>
       </template>
 
+      <ReportReadError :state="cycleRead" @retry="loadCycles" />
+      <ReportReadError :state="departmentRead" @retry="loadDepartments" />
       <div v-if="selectedCycle" class="report-context" data-testid="report-context">
-        <span><b>分析范围</b>{{ isAdminLike ? '全公司' : '授权范围' }}</span>
+        <span><b>分析范围</b>{{ activeTab === 'result' ? analysisScope : isAdminLike ? '全公司' : '授权范围' }}</span>
         <span><b>周期</b>{{ selectedCycle.name }}</span>
         <span><b>状态</b>{{ cycleBusinessState(selectedCycle).label }}</span>
         <span><b>日期</b>{{ formatDate(selectedCycle.startDate) }} 至 {{ formatDate(selectedCycle.endDate) }}</span>
@@ -481,10 +414,21 @@ onMounted(async () => {
       </el-button>
     </div>
 
-    <el-tabs v-model="activeTab" class="report-tabs">
+    <el-tabs v-if="!cycleRead.error && !cycleRead.loading" v-model="activeTab" class="report-tabs">
       <el-tab-pane label="结果概览" name="result">
-        <div v-loading="loading" class="tab-panel">
-          <div v-if="summary" class="summary-section">
+        <div class="tab-panel">
+          <div v-if="canViewAdminTabs && selectedCycle && !departmentRead.error" class="report-department-filter" data-testid="report-department-filter">
+            <DeptTree
+              v-model="deptFilter"
+              :departments="departments"
+              :disabled="departmentRead.loading"
+              :placeholder="departmentRead.loading ? '正在读取部门' : '筛选部门'"
+              clearable
+            />
+          </div>
+          <p v-if="summaryRead.loading" role="status">正在读取结果概览…</p>
+          <ReportReadError v-if="summaryRead.error" :state="summaryRead" @retry="loadSummary" />
+          <div v-else-if="summary" class="summary-section">
             <div class="business-stats">
               <div class="business-stat" data-testid="report-stats-total">
                 <span>应参评</span><strong>{{ summary.stats.total }}</strong><small>全部考核任务</small>
@@ -511,15 +455,6 @@ onMounted(async () => {
               <el-col :xs="24" :md="14">
                 <ChartCard>
                   <template #title>部门差异</template>
-                  <template #extra>
-                    <DeptTree
-                      v-if="canViewAdminTabs"
-                      v-model="deptFilter"
-                      :departments="departments"
-                      placeholder="筛选部门"
-                      clearable
-                    />
-                  </template>
                   <el-table data-testid="report-department-table" :data="deptStats" size="small" max-height="320">
                     <el-table-column prop="deptName" label="部门" min-width="140" show-overflow-tooltip />
                     <el-table-column prop="count" label="应参评" width="78" />
@@ -582,13 +517,15 @@ onMounted(async () => {
               />
             </ChartCard>
           </div>
-          <EmptyState v-else description="选择考核周期后查看结果概览" />
+          <EmptyState v-else-if="!summaryRead.loading" description="选择考核周期后查看结果概览" />
         </div>
       </el-tab-pane>
 
       <el-tab-pane v-if="canViewAdminTabs" label="流程进度" name="progress" lazy>
-        <div v-loading="loading" class="tab-panel">
-          <div v-if="progress" class="progress-section">
+        <div class="tab-panel">
+          <p v-if="progressRead.loading" role="status">正在读取流程进度…</p>
+          <ReportReadError v-if="progressRead.error" :state="progressRead" @retry="loadProgress" />
+          <div v-else-if="progress" class="progress-section">
             <el-row :gutter="16">
               <el-col :xs="24" :md="12">
                 <ChartCard>
@@ -609,12 +546,14 @@ onMounted(async () => {
               </el-col>
             </el-row>
           </div>
-          <EmptyState v-else description="选择考核周期后查看流程进度" />
+          <EmptyState v-else-if="!progressRead.loading" description="选择考核周期后查看流程进度" />
         </div>
       </el-tab-pane>
 
       <el-tab-pane v-if="canViewAdminTabs" label="重点关注" name="focus" lazy>
-        <div v-loading="loading" class="tab-panel focus-section">
+        <div class="tab-panel focus-section">
+          <ReportReadError :state="gradeRead" @retry="loadGradeList" />
+          <p v-if="gradeRead.loading" role="status">正在读取本周期等级名单…</p>
           <div v-if="gradeList" class="grade-list-section">
             <el-alert title="以下名单属于当前所选周期；用于人才盘点和绩效辅导，不替代业务判断。" type="info" :closable="false" show-icon />
             <el-row :gutter="16">
@@ -634,20 +573,22 @@ onMounted(async () => {
             <template #title>连续低绩效关注（跨周期）</template>
             <template #extra><span class="metric-note">不受顶部周期筛选影响</span></template>
             <el-alert title="该名单仅用于绩效辅导提醒，不自动触发人事处理。" type="warning" :closable="false" show-icon />
-            <el-table v-if="consecutiveDData && consecutiveDData.length > 0" :data="consecutiveDData" size="small" max-height="460">
+            <ReportReadError v-if="warningRead.error" :state="warningRead" @retry="loadConsecutiveDWarning" />
+            <p v-else-if="warningRead.loading" role="status">正在读取跨周期关注名单…</p>
+            <el-table v-else-if="consecutiveDData && consecutiveDData.length > 0" :data="consecutiveDData" size="small" max-height="460">
               <el-table-column prop="employeeName" label="姓名" min-width="100" />
               <el-table-column prop="employeeNo" label="工号" min-width="110" />
               <el-table-column prop="deptName" label="部门" min-width="140" show-overflow-tooltip />
               <el-table-column prop="consecutiveCount" label="连续D次数" width="110" />
               <el-table-column label="最近周期" min-width="230"><template #default="{ row }"><div v-for="archive in row.archives" :key="archive.cycleId" class="archive-line">{{ archive.cycleName }} <GradeTag :grade="archive.grade" size="small" /></div></template></el-table-column>
             </el-table>
-            <EmptyState v-else description="暂无连续低绩效关注人员" />
+            <EmptyState v-else-if="consecutiveDData" description="暂无连续低绩效关注人员" />
           </ChartCard>
         </div>
       </el-tab-pane>
 
       <el-tab-pane v-if="canViewAdminTabs" label="员工趋势" name="trend" lazy>
-        <div v-loading="archiveLoading" class="tab-panel">
+        <div class="tab-panel">
           <ChartCard class="archive-search-card">
             <template #title>员工跨周期绩效趋势</template>
             <template #extra><span class="metric-note">不受顶部周期筛选影响</span></template>
@@ -658,12 +599,15 @@ onMounted(async () => {
               remote
               clearable
               :remote-method="searchEmployees"
-              @change="onArchiveEmployeeChange"
+              :loading="searchRead.loading"
             >
               <el-option v-for="user in userOptions" :key="user.id" :label="`${user.name} (${user.employeeNo ?? '-'})`" :value="user.id" />
             </el-select>
           </ChartCard>
-          <template v-if="archiveData.length > 0">
+          <ReportReadError :state="searchRead" @retry="loadEmployees" />
+          <ReportReadError v-if="archiveRead.error" :state="archiveRead" @retry="loadArchive" />
+          <p v-else-if="archiveRead.loading" role="status">正在读取员工趋势…</p>
+          <template v-else-if="archiveData.length > 0">
             <ChartCard class="archive-chart-card"><template #title>历史得分趋势</template><ScoreTrendChart :data="archiveTrendData" title="" :height="320" /></ChartCard>
             <ChartCard><template #title>历史归档</template><el-table :data="archiveData" size="small"><el-table-column prop="cycleName" label="考核周期" min-width="160" /><el-table-column prop="startDate" label="开始日期" min-width="120"><template #default="{ row }">{{ formatDate(row.startDate) }}</template></el-table-column><el-table-column prop="endDate" label="结束日期" min-width="120"><template #default="{ row }">{{ formatDate(row.endDate) }}</template></el-table-column><el-table-column label="总分" width="100"><template #default="{ row }">{{ formatScore(row.totalScore) }}</template></el-table-column><el-table-column label="等级" width="100"><template #default="{ row }"><GradeTag :grade="row.grade" size="small" /></template></el-table-column></el-table></ChartCard>
           </template>
@@ -857,6 +801,10 @@ onMounted(async () => {
   gap: 16px;
   margin-top: 14px;
   color: var(--app-text-secondary);
+}
+
+.report-department-filter {
+  width: min(100%, 280px);
 }
 
 .archive-search-card .el-select {

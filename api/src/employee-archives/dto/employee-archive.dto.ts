@@ -322,6 +322,8 @@ export class EmployeeApplicationQueryDto extends EmployeeDraftQueryDto {
 }
 
 export class SubmitDepartmentAssignmentsDto {
+  @IsOptional() @IsBoolean() expectUnassigned?: boolean;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(100)
