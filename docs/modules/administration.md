@@ -10,4 +10,4 @@
 
 [模块权限](../acceptance/2026-12-17-module-permissions-preview.md)、[关联与开通](../acceptance/2026-12-17-hr-dingtalk-binding-preview.md) 的正式发布回执涵盖已提交和已上线范围。真实经办、本人扫码仍需独立验证。[配置界面](../acceptance/2026-12-05-system-settings-clarity.md) 记录配置约定。
 
-**待联调**　[模块授权冲突试跑](../acceptance/agent-routing-pilot.md)已在本地分支实现模块内加载、核对差异和手动重存。网络故障保留输入，普通模块撤权后清理旧数据、停止重试。尚需在隔离环境从原入口登录，验证双管理员更新、撤权以及失败后的保存流程。
+[本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)包含[模块授权冲突试跑](../acceptance/agent-routing-pilot.md)。双管理员并发、加载最新授权、逐项核对后手动保存及撤权拒绝已在隔离后端验证。线上没有变更任何实际人员授权，待业务签收。

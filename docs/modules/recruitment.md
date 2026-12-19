@@ -11,4 +11,4 @@
 
 [需求恢复及归并](../superpowers/plans/2026-12-15-recruitment-demand-restore.md)、[收件与重复投递](../acceptance/2026-12-08-recruitment-intake-merge.md)、[收件规则](../acceptance/2026-12-04-resume-intake-manual20-release.md) 和 [录用衔接](../acceptance/2026-11-25-recruitment-workflow-rollout.md) 分别记录各批交付与限制。恢复流程真人办理仍需签收。
 
-**待修**　钉钉原单拒绝后，下一步可能仍显示等待审批。按来源和状态核对列表、手机卡片与详情。保留 HRM 退回后修改重提的路径。
+[本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)区分钉钉拒绝与 HRM 退回。前者不再提示等待或核对映射；后者按原权限修改重提。钉钉状态用隔离样本验证，实际原单仍待业务核对。

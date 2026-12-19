@@ -10,4 +10,4 @@
 
 [周期与入口发布](../acceptance/2026-11-27-cycle-entry-release-093.md)、[常用卡片](../acceptance/2026-11-27-workbench-quick-cards-preview.md)、[跨页与待办](../acceptance/2026-12-05-handoff-correctness.md)记录了已交付范围。入口在 `web/src/views/dashboard/DashboardView.vue` 和 `api/src/workbench/`。
 
-**待修**　最近公示结果在周期或摘要请求失败时可显示零值。先验读取失败、真实零人、无公示周期和重试恢复，再评估界面。保持原成功路径。此项来自模拟验证，尚未完成页面回归。
+[本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)区分最近公示结果读取失败、无公示周期及真实零人；报表不再用旧请求覆盖当前选择。人事事项返回按原账号和队列恢复分页，重新读取实际待办。待业务签收。

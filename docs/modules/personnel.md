@@ -10,4 +10,4 @@
 
 查 [入职状态](../acceptance/2026-12-01-personnel-onboarding-status-release.md)、[批量办理与输入保护](../acceptance/2026-12-05-handoff-correctness.md)、[合同说明](../acceptance/2026-11-25-contract-issue-explanations-release.md) 和 [人员提醒](../acceptance/2026-11-24-personnel-digest.md)。账号开通与权限见[系统管理](administration.md)。
 
-**待复核体验**　批量归属两次“提交”需分别说清核对和立即生效。首次入职被退回时，优先展示本次可改的绩效关系和退回原因。两项为源码观察，尚待实际页面验证。
+[本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)区分核对归属与立即更新。首次入职仅绩效关系退回时，从原单查看原因并重提绩效关系，已通过的资料只读，过期或被替代的申请须重新核对。待业务签收。
