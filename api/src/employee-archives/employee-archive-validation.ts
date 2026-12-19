@@ -21,6 +21,10 @@ class ArchivePerformanceFields {
   @IsOptional() @IsString() managerId?: string | null;
 }
 
+export function canOmitPerformanceManager(userId: string, dept?: { parentId: string | null; leaderId: string | null } | null) {
+  return dept?.parentId === null && dept.leaderId === userId;
+}
+
 type Fields = Record<string, unknown>;
 const dateFields = new Set(['entryDate', 'plannedRegularDate', 'actualRegularDate', 'leaveDate',
   'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate', 'signedAt', 'effectiveFrom', 'expiresAt']);

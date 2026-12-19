@@ -59,7 +59,6 @@ function defaultProps() {
   return {
     label: 'name',
     children: 'children',
-    disabled: 'isActive',
   };
 }
 </script>

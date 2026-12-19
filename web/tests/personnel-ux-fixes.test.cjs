@@ -56,7 +56,7 @@ test('F09 original review opens the selected request, closes only differences an
 function transition(allowLeave = true) {
   const archive = { id: 'fictional-person', name: 'Fictional person' };
   const context = {
-    canEditArchive: ref(true), employeeArchiveDrawer: ref({ visible: true, data: archive }),
+    canEditArchive: ref(true), canManageLifecycle: ref(true), employeeArchiveDrawer: ref({ visible: true, data: archive }),
     archiveSection: ref('employment'), archiveEditing: ref(true), archiveLoadGeneration: 3,
     prepareArchiveLeave: async () => allowLeave, nextTick, resignationDraft: ref(null),
     employmentRecordDrawerArchive: ref(null), employmentRecordDrawerMode: ref('default'),
@@ -98,6 +98,7 @@ test('F15 changed archive session cannot reopen stale archive', async () => {
 });
 test('parent route leave consults the employment guard', async () => {
   const f = handlers('views/admin/UserManageView.vue', ['preparePersonnelLeave'], {
+    preparePersonSettingsLeave: async () => true, performanceEditor: ref(null),
     applicationSaving: ref(false), employeeArchiveDrawer: ref({ visible: false }),
     employeeCreateDrawerVisible: ref(false), employeeReentryDrawerVisible: ref(false),
     employmentRecordDrawerVisible: ref(true), employmentRecordRef: ref({ prepareToLeave: async () => false }),

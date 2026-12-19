@@ -4,6 +4,7 @@ import { normalizeEmployeePosition } from './employee-position-reference';
 import { validatePersonnelReferences } from '@/personnel-reference-data/personnel-reference-validation';
 import { validateContractSubject } from '@/contract-subjects/contract-subject-reference';
 import { assertValidContractChanges } from './employee-contract-validation';
+import { canOmitPerformanceManager } from './employee-archive-validation';
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { terminateEmploymentPerformance } from '@/performance-lifecycle/lifecycle-employment';
 import {
@@ -176,7 +177,7 @@ export class EmployeeDataReviewsService {
       if (!manager) {
         throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '绩效直属上级不存在或已停用' });
       }
-    } else if (user.dept?.parentId !== null || user.dept.leaderId !== userId) {
+    } else if (!canOmitPerformanceManager(userId, user.dept)) {
       throw new BadRequestException({
         code: ERROR_CODE.PARAM_INVALID,
         message: '只有组织最高负责人可以不设置绩效直属上级',
@@ -342,6 +343,9 @@ export class EmployeeDataReviewsService {
           ? request.profileReviewStatus
           : request.performanceReviewStatus;
         if (status !== 'pending') return false;
+        if (scope === 'performance' && await EmployeeOnboardingService.supersededFirstHire(tx, request)) {
+          throw new ConflictException('员工已有后续生效的入职记录，请核对当前任职，不能审核旧绩效关系。');
+        }
         await lockTalentSource(tx, request.talentCandidateId);
 
         const errors = this.stringArray(request.validationErrors);
@@ -1048,7 +1052,7 @@ export class EmployeeDataReviewsService {
       });
     }
     if (!managerId) {
-      if (subject?.dept?.parentId !== null || subject.dept.leaderId !== request.userId) {
+      if (!canOmitPerformanceManager(request.userId, subject?.dept)) {
         throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message: '绩效直属上级待设置' });
       }
       await tx.user.update({

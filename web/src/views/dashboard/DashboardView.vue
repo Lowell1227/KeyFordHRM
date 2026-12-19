@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ArrowRight } from '@element-plus/icons-vue';
 import { cyclesApi } from '@/api/cycles.api';
@@ -17,6 +17,8 @@ import { workbenchApi, type OperationsSummary, type OperationGroup } from '@/api
 import { useVisibleRefresh } from '@/composables/useVisibleRefresh';
 import { getGradeLabel, getGradeStyle } from '@/utils/grade';
 import { resolvePerformanceCycle } from '@/utils/performance-cycle';
+import { useReportRead } from '../reports/useReportRead';
+import ReportReadError from '../reports/ReportReadError.vue';
 import type { AssessmentCycle, ReportSummary } from '@/types/api.types';
 import type { PerfGrade } from '@/types/enums';
 
@@ -27,6 +29,26 @@ const operations = ref<OperationsSummary['groups'] | null>(null);
 const operationsLoading = ref(false), operationsError = ref('');
 let operationSerial = 0;
 const operationLabels = { personnel: '人事事项', payroll: '薪酬事项' } as const;
+type PersonnelReturn = { userId: string; page: number; queue: 'actionable' | 'attention'; index: number };
+function personnelReturn(): PersonnelReturn | null {
+  if (typeof window === 'undefined') return null;
+  const saved = window.history?.state?.personnelReturn;
+  if (!saved || saved.userId !== auth.user?.id || !Number.isSafeInteger(saved.page) || saved.page < 1
+    || !['actionable', 'attention'].includes(saved.queue) || !Number.isInteger(saved.index) || saved.index < 0) return null;
+  return saved;
+}
+async function focusReturnedQueue(saved: PersonnelReturn, serial: number) {
+  await nextTick();
+  if (operationSerial !== serial || auth.user?.id !== saved.userId) return;
+  window.history.replaceState({ ...window.history.state, personnelReturn: null }, '');
+  const section = document.getElementById('workbench-personnel');
+  if (!section) return;
+  const rows = section.querySelectorAll<HTMLButtonElement>(`[data-queue="${saved.queue}"] .workbench-row`);
+  const target = rows[Math.min(saved.index, rows.length - 1)]
+    ?? section.closest('section')?.querySelector<HTMLButtonElement>('.workbench-section__toggle');
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'center' });
+}
 function operationCount(group?: OperationGroup | null): number | null {
   if (operationsError.value || !group || group.status === 'error' || group.actionable.total === null || group.attention.total === null) return null;
   return group.actionable.total + group.attention.total;
@@ -36,6 +58,8 @@ async function loadOperations(page?: number, only?: OperationKey) {
   if (!userId || auth.user?.isAssessorOnly) { operations.value = null; operationsLoading.value = false; return; }
   const keys: OperationKey[] = only && operations.value ? [only] : ['performance', 'personnel', 'payroll'];
   const pages = Object.fromEntries(keys.map(key => [key, page ?? operations.value?.[key]?.actionable?.page ?? 1]));
+  const saved = !operations.value && !page ? personnelReturn() : null;
+  if (saved) pages.personnel = saved.page;
   operationsLoading.value = true; operationsError.value = '';
   try {
     // Share equal-page reads without resetting independently paged sections.
@@ -44,7 +68,17 @@ async function loadOperations(page?: number, only?: OperationKey) {
     if (serial !== operationSerial || userId !== auth.user?.id) return;
     const byPage = new Map(reads), groups = { ...reads[0]![1], ...operations.value };
     for (const key of keys) Object.assign(groups, { [key]: byPage.get(pages[key])![key] });
+    if (saved && groups.personnel?.status === 'ready') {
+      const queue = groups.personnel[saved.queue];
+      const lastPage = Math.max(1, Math.ceil((queue.total ?? 0) / queue.pageSize));
+      if (saved.page > lastPage) {
+        const last = byPage.get(lastPage) ?? (await workbenchApi.operations(lastPage)).groups;
+        if (serial !== operationSerial || userId !== auth.user?.id) return;
+        groups.personnel = last.personnel;
+      }
+    }
     operations.value = groups;
+    if (saved && groups.personnel?.status === 'ready') void focusReturnedQueue(saved, serial);
   } catch (error) {
     if (serial === operationSerial && userId === auth.user?.id) {
       const status = (error as { response?: { status?: number } })?.response?.status;
@@ -67,16 +101,15 @@ const canOpenManagementTask = computed(() => Boolean(
 const isEmployee = computed(() => !canOpenManagementTask.value && !auth.canAccessAdmin);
 const GRADES: PerfGrade[] = ['A', 'B', 'C', 'D'];
 
-const dashboardLoading = ref(false);
-const cycles = ref<AssessmentCycle[]>([]);
-const selectedCycleId = ref('');
+const selectedCycle = ref<AssessmentCycle | null>(null);
+const selectedCycleId = computed(() => selectedCycle.value?.id);
 const summary = ref<ReportSummary | null>(null);
+const cycleRead = useReportRead('公示周期', selectedCycle, null);
+const summaryRead = useReportRead('公示结果', summary, null);
 
 function openTask(taskId: string) {
   void router.push({ name: 'TaskDetail', params: { id: taskId }, query: { cycleId: selectedCycleId.value, returnTo: '/tasks' } });
 }
-
-const selectedCycle = computed(() => cycles.value.find((cycle) => cycle.id === selectedCycleId.value));
 
 const summaryItems = computed(() => summary.value?.items ?? []);
 
@@ -182,31 +215,43 @@ function pickDefaultCycle(items: AssessmentCycle[]): AssessmentCycle | undefined
   return resolvePerformanceCycle(eligibleCycles).selectedCycle ?? undefined;
 }
 
-async function loadDashboardData() {
-  dashboardLoading.value = true;
-  try {
-    const cycleRes = await cyclesApi.findAll({ page: 1, pageSize: 50 });
-    cycles.value = cycleRes.items;
-    const cycle = pickDefaultCycle(cycles.value);
-    selectedCycleId.value = cycle?.id ?? '';
-    summary.value = selectedCycleId.value ? await reportsApi.getCycleSummary(selectedCycleId.value) : null;
-  } catch {
-    summary.value = null;
-  } finally {
-    dashboardLoading.value = false;
-  }
+function loadSummary() {
+  const id = selectedCycleId.value;
+  if (id && canViewReports.value) void summaryRead.load(() => reportsApi.getCycleSummary(id));
 }
 
-let dashboardLoaded = false;
+async function loadDashboardData() {
+  summaryRead.clear();
+  if (!canViewReports.value) return cycleRead.clear();
+  const userId = auth.user?.id;
+  const token = auth.token;
+  const loaded = await cycleRead.load(async () => {
+    // Keep the original first-page choice. Only look further if none qualify.
+    const seen = new Set<string>();
+    const pageSize = 50;
+    let limit = 1;
+    for (let page = 1; page <= limit; page++) {
+      if (userId !== auth.user?.id || token !== auth.token || !canViewReports.value) return null;
+      const { items, total } = await cyclesApi.findAll({ page, pageSize });
+      if (!Number.isSafeInteger(total) || total < 0) throw new Error('Invalid cycle count');
+      if (page === 1) limit = Math.ceil(total / pageSize);
+      for (const item of items) {
+        if (seen.has(item.id)) throw new Error('Inconsistent cycle pages');
+        seen.add(item.id);
+      }
+      const cycle = pickDefaultCycle(items);
+      if (cycle) return cycle;
+      if (seen.size === total) return null;
+      if (!items.length || page === limit || seen.size > total) throw new Error('Incomplete cycle list');
+    }
+    return null;
+  });
+  if (loaded) loadSummary();
+}
 
 watch(
-  canViewReports,
-  (canView) => {
-    if (canView && !dashboardLoaded) {
-      dashboardLoaded = true;
-      void loadDashboardData();
-    }
-  },
+  [canViewReports, () => auth.user?.id, () => auth.token],
+  loadDashboardData,
   { immediate: true },
 );
 
@@ -255,25 +300,29 @@ function avatarColor(name: string): string {
       <div v-if="operationsError && !operations" role="alert" class="dashboard-work__error">{{ operationsError }} <el-button link type="primary" @click="() => loadOperations()">重试</el-button></div>
     </div>
 
-    <div v-if="canViewReports" v-loading="dashboardLoading" class="dashboard-admin">
+    <div v-if="canViewReports" class="dashboard-admin">
       <section class="result-summary" data-testid="dashboard-result-summary">
         <div class="result-summary__heading">
           <div>
             <span class="result-summary__eyebrow">最近公示结果</span>
-            <h2 data-testid="dashboard-result-cycle">{{ selectedCycle?.name || '暂无已公示周期' }}</h2>
+            <h2 v-if="selectedCycle" data-testid="dashboard-result-cycle">{{ selectedCycle.name }}</h2>
+            <h2 v-else-if="!cycleRead.error && !cycleRead.loading">暂无已公示周期</h2>
           </div>
-          <el-button v-if="canOpenReports" type="primary" plain @click="openReports">查看完整报表</el-button>
+          <el-button v-if="canOpenReports && !cycleRead.denied && !summaryRead.denied" type="primary" plain @click="openReports">查看完整报表</el-button>
         </div>
-        <div class="result-summary__metrics">
+        <p v-if="cycleRead.loading || summaryRead.loading" role="status">正在读取公示结果…</p>
+        <ReportReadError :state="cycleRead" @retry="loadDashboardData" />
+        <ReportReadError :state="summaryRead" @retry="loadSummary" />
+        <div v-if="summary" class="result-summary__metrics">
           <div><span>应参评</span><strong>{{ totalCount }}</strong><small>人</small></div>
           <div><span>已出结果</span><strong>{{ resultedCount }}</strong><small>人</small></div>
           <div class="is-warning"><span>待出结果</span><strong>{{ pendingCount }}</strong><small>人</small></div>
           <div><span>已出结果合格率</span><strong>{{ formatPercent(qualifiedRate) }}</strong><small>%</small></div>
         </div>
-        <p class="result-summary__note">合格率与等级占比仅按已出结果人员计算，未出结果人员不会被计为不合格。</p>
+        <p v-if="summary" class="result-summary__note">合格率与等级占比仅按已出结果人员计算，未出结果人员不会被计为不合格。</p>
       </section>
 
-      <ChartCard class="detail-card" title="最近结果预览（前 5 人）" :padded="false">
+      <ChartCard v-if="summary" class="detail-card" title="最近结果预览（前 5 人）" :padded="false">
         <template #extra>
           <el-button v-if="canOpenReports" link type="primary" @click="openReports">查看全部</el-button>
         </template>

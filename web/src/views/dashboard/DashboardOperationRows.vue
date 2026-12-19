@@ -2,18 +2,32 @@
 import { computed } from 'vue';
 import { ArrowRight } from '@element-plus/icons-vue';
 import { useRouter } from 'vue-router';
+import { useAuthStore } from '@/stores/auth.store';
 import type { OperationGroup, OperationItem } from '@/api/workbench.api';
 const props = defineProps<{ group: OperationGroup | null; loading: boolean }>();
 defineEmits<{ page: [page: number] }>();
 const router = useRouter();
+const auth = useAuthStore();
 const queues = computed(() => props.group ? [
   { key: 'actionable', title: '待我办理', ...props.group.actionable },
   { key: 'attention', title: '需要关注', ...props.group.attention },
 ] : []);
 const page = computed(() => props.group?.actionable.page ?? 1);
 const hasMore = computed(() => queues.value.some(queue => queue.hasMore));
-function open(item: OperationItem) {
-  if (item.path.startsWith('/') && !item.path.startsWith('//')) void router.push(item.path);
+function open(item: OperationItem, queue: string, index: number) {
+  if (!item.path.startsWith('/') || item.path.startsWith('//')) return;
+  if (item.path.startsWith('/entry-exit?') && item.requestId && auth.user) {
+    const target = router.resolve(item.path);
+    if (target.query.requestId === item.requestId) {
+      // Keep the return position on this history entry, never in a shared URL.
+      window.history.replaceState({ ...window.history.state,
+        personnelReturn: { userId: auth.user.id, page: page.value, queue, index },
+      }, '');
+      void router.push({ path: target.path, query: target.query, state: { personnelRequest: item.requestId } });
+      return;
+    }
+  }
+  void router.push(item.path);
 }
 function dateLabel(value: string) {
   const date = new Date(value);
@@ -25,9 +39,9 @@ function dateLabel(value: string) {
     <template v-for="queue in queues" :key="queue.key">
       <template v-if="queue.items.length || (queue.total ?? 0) > 0">
         <h3>{{ queue.title }} <span>{{ queue.total ?? '暂不可用' }}</span></h3>
-        <ul class="workbench-items">
-          <li v-for="item in queue.items" :key="`${item.kind}-${item.id}`">
-            <button type="button" class="workbench-row" @click="open(item)">
+        <ul class="workbench-items" :data-queue="queue.key">
+          <li v-for="(item, index) in queue.items" :key="`${item.kind}-${item.id}`">
+            <button type="button" class="workbench-row" @click="open(item, queue.key, index)">
               <span class="workbench-row__body"><strong>{{ item.title }}</strong><small>{{ item.nextAction }}<template v-if="item.month"> · {{ item.month }}</template></small></span>
               <time v-if="item.dueAt">{{ dateLabel(item.dueAt) }}</time><el-icon><ArrowRight/></el-icon>
             </button>

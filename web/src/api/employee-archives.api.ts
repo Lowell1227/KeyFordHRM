@@ -503,8 +503,8 @@ export const employeeArchivesApi = {
     return http.get(`/employee-archives/${userId}/reentry/current`, { params: { talentApplicationId } }) as unknown as Promise<EmployeeDataReview | null>;
   },
 
-  reviseReentry(requestId: string, body: EmployeeReentryBody | { performanceOnly: true; performanceManagerId: string | null }): Promise<EmployeeDataReview> {
-    return http.patch(`/employee-archives/reentry/${requestId}`, body) as unknown as Promise<EmployeeDataReview>;
+  reviseReentry(requestId: string, body: EmployeeReentryBody | { performanceOnly: true; performanceManagerId: string | null; expectedRequestVersion?: number }, inlineError = false): Promise<EmployeeDataReview> {
+    return http.patch(`/employee-archives/reentry/${requestId}`, body, { skipErrorMessage: inlineError }) as unknown as Promise<EmployeeDataReview>;
   },
 
   cancelReentry(requestId: string, reason: string): Promise<EmployeeDataReview> {
@@ -527,7 +527,8 @@ export const employeeArchivesApi = {
     return http.post('/employee-archives/department-assignments', {
       userIds,
       departmentId,
-    }) as unknown as Promise<{ submitted: number }>;
+      expectUnassigned: true,
+    }, { skipErrorMessage: true }) as unknown as Promise<{ submitted: number }>;
   },
 
   createEmployment(userId: string, body: Record<string, unknown>): Promise<EmployeeDataReview> {

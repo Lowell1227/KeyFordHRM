@@ -62,14 +62,22 @@ export function demandReviewersLabel(value: Pick<RecruitmentDemandView, 'reviewe
   const reviewers = value.reviewers || [];
   return reviewers.length === 1 ? reviewers[0].name : reviewers.length ? `审核组（${reviewers.length}人）` : '未设置审核人';
 }
-export function demandDetailIssues(value: Pick<RecruitmentDemandView, 'sourceKind' | 'sourceState' | 'issues'>): string[] {
-  const normal = isLocalDemand(value) ? {
+// The API also marks approved but unmapped originals unusable. Only these issues can be fixed by mapping.
+const mappingIssues = new Set(['来源版本尚未完成人工核对', '请核对有效部门', '请核对有效岗位', '请核对批准人数']);
+export function isMappableDemand(value: RecruitmentDemandView): boolean {
+  return !isLocalDemand(value) && !!value.instanceId?.trim() && value.sourceState === 'approved'
+    && !value.deletedAt && !value.mergedIntoId && Array.isArray(value.issues) && value.issues.every(issue => mappingIssues.has(issue));
+}
+export function demandDetailIssues(value: RecruitmentDemandView): string[] {
+  const local = isLocalDemand(value);
+  const normal = local ? {
     draft: ['请先提交招聘需求', '请先提交招聘需求，交独立审核人审核'],
     pending: ['招聘需求待审核', '招聘需求待独立审核'],
     rejected: ['请按退回意见修改后重新提交招聘需求'], withdrawn: ['招聘需求已撤销，不能用于新的录用提交'],
   }[value.sourceState as 'draft' | 'pending' | 'rejected' | 'withdrawn'] || []
-    : ['pending', 'rejected', 'withdrawn'].includes(value.sourceState) ? ['需求尚未终审通过或已失效'] : [];
-  return (value.issues || []).filter(issue => !normal.includes(issue));
+    : ['pending', 'rejected', 'withdrawn', 'unknown'].includes(value.sourceState) ? ['需求尚未终审通过或已失效'] : [];
+  const showMappingIssues = local || isMappableDemand(value);
+  return (value.issues || []).filter(issue => !normal.includes(issue) && (showMappingIssues || !mappingIssues.has(issue)));
 }
 export function demandNextStep(value: RecruitmentDemandView): string {
   if (value.deletedAt) return '仅查看历史，原有应聘继续保留';
@@ -79,13 +87,23 @@ export function demandNextStep(value: RecruitmentDemandView): string {
   if (isLocalDemand(value) && value.sourceState !== 'approved') {
     if (value.sourceState === 'unknown') return '核对需求状态';
     if (value.submissionIssue) return value.submissionIssue;
+    if (value.sourceState === 'rejected') {
+      const actions = value.allowedActions || [];
+      const edit = actions.includes('edit');
+      if (actions.includes('submit_approve')) return edit ? '修改后提交并通过' : '提交并通过';
+      if (actions.includes('submit')) return edit ? '修改后重新提交审核' : '重新提交审核';
+      return edit ? '按退回意见修改需求' : '查看退回意见';
+    }
     if (value.allowedActions?.includes('submit_approve')) return '提交并通过';
     if (value.sourceState === 'pending' && value.allowedActions?.includes('approve')) return '待我审核';
     if (!value.reviewers?.length) return '联系管理员设置审核人';
     if (value.sourceState === 'pending') return '待审核';
-    return value.sourceState === 'rejected' ? '修改后重新提交审核' : '提交审核';
+    return '提交审核';
   }
-  if (value.sourceState !== 'approved') return '等待钉钉审批结果';
+  if (value.sourceState === 'pending') return '等待钉钉审批结果';
+  if (value.sourceState === 'rejected') return '已拒绝，录用请另选有效需求';
+  if (value.sourceState !== 'approved') return '状态待核实，请核对钉钉原单';
+  if (!value.usable && isMappableDemand(value)) return '待经办核对部门、岗位和人数';
   if (!value.usable) return '核对异常信息';
   return ({ recruiting: '收简历或跟进应聘', filled: '核对到岗与结案', paused: '等待恢复招聘', cancelled: '核对在办应聘' } as Record<string, string>)[value.trackingState || ''] || '查看招聘进度';
 }

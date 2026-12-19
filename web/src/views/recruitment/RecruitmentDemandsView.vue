@@ -13,7 +13,7 @@ import RecruitmentDemandSeats from './components/RecruitmentDemandSeats.vue';
 import RecruitmentDemandHistory from './components/RecruitmentDemandHistory.vue';
 import RecruitmentDemandRename from './components/RecruitmentDemandRename.vue';
 import RecruitmentDemandMerge from './components/RecruitmentDemandMerge.vue';
-import { demandName } from './demand-presentation';
+import { demandName, isMappableDemand } from './demand-presentation';
 import RecruitmentDemandApplications from './components/RecruitmentDemandApplications.vue';
 import RecruitmentDemandLifecycle from './components/RecruitmentDemandLifecycle.vue';
 import RecruitmentChannelAnalysis from './components/RecruitmentChannelAnalysis.vue';
@@ -105,9 +105,11 @@ const syncActionLabel = computed(() => !syncIntent.value ? '开始同步' : sync
 let listSession = 0, detailSession = 0, connectionSession = 0, syncSession = 0, localSession = 0;
 const sourceLink = computed(() => safeDemandSourceLink(current.value?.sourceLink));
 const detailIssues = computed(() => current.value ? demandDetailIssues(current.value) : []);
-const returnReason = computed(() => current.value?.sourceState === 'rejected'
+const returnReason = computed(() => current.value?.sourceState === 'rejected' && isLocalDemand(current.value)
   ? [...(current.value.events || [])].reverse().find(event => event.action === 'local_return')?.reason : null);
 const isApproved = computed(() => current.value?.sourceState === 'approved');
+const canMap = computed(() => canEdit.value && connection.value?.configured && !!current.value && isMappableDemand(current.value));
+const editingMapping = computed(() => canMap.value && mappingOpen.value);
 const hasRecruitingHistory = computed(() => !!current.value && (isApproved.value
   || Boolean(current.value.approvedAt && current.value.approvedHeadcount != null)
   || (current.value.occupiedCount || 0) > 0 || (current.value.acceptedCount || 0) > 0 || (current.value.hiredCount || 0) > 0));
@@ -241,7 +243,9 @@ async function reloadDetail() {
   try {
     const result = await recruitmentDemandsApi.detail(id);
     if (token !== detailSession || !canRead.value || selectedId.value !== id || result.id !== id) return;
-    current.value = result; mappingConflict.value = false; return result;
+    current.value = result;
+    if (mappingConflict.value) void loadList();
+    mappingConflict.value = false; return result;
   } catch (cause) { if (token === detailSession) detailError.value = demandErrorMessage(cause); }
   finally { if (token === detailSession) detailLoading.value = false; }
 }
@@ -253,7 +257,7 @@ async function onMergeCompleted(id: string, unmerged: boolean) {
   await loadList();
 }
 async function beginMapping() {
-  if (!canEdit.value || !current.value || isLocalDemand(current.value) || saving.value || detailLoading.value) return;
+  if (!canMap.value || !current.value || saving.value || detailLoading.value) return;
   mappingOpen.value = true; mappingConflict.value = false; directoryError.value = ''; detailError.value = '';
   Object.assign(mapping, { deptId: current.value.deptId || '', positionId: current.value.positionId || '', approvedHeadcount: current.value.approvedHeadcount ?? undefined, reason: '' });
   Object.keys(mappingErrors).forEach(key => { mappingErrors[key as keyof typeof mappingErrors] = ''; });
@@ -269,7 +273,7 @@ async function loadDirectories() {
 }
 async function saveMapping() {
   const row = current.value;
-  if (!canEdit.value || !row || isLocalDemand(row) || !mappingOpen.value || saving.value || detailLoading.value || directoryLoading.value || directoryError.value || mappingConflict.value) return;
+  if (!editingMapping.value || !row || saving.value || detailLoading.value || directoryLoading.value || directoryError.value || mappingConflict.value) return;
   mappingErrors.deptId = directories.value.departments.some(item => item.id === mapping.deptId) ? '' : '请选择有效的 HRM 部门';
   mappingErrors.positionId = directories.value.positions.some(item => item.id === mapping.positionId) ? '' : '请选择有效的 HRM 岗位';
   mappingErrors.approvedHeadcount = Number.isSafeInteger(mapping.approvedHeadcount) && mapping.approvedHeadcount! > 0 ? '' : '请核对并填写批准人数（正整数）';
@@ -296,14 +300,14 @@ async function saveMapping() {
 }
 async function refreshSource() {
   const row = current.value;
-  if (!canEdit.value || !row || isLocalDemand(row) || saving.value || detailLoading.value || mappingOpen.value || !connection.value?.configured) return;
+  if (!canEdit.value || !row || row.deletedAt || isLocalDemand(row) || saving.value || detailLoading.value || editingMapping.value || !connection.value?.configured) return;
   const token = detailSession;
   saving.value = true; detailError.value = ''; resultMessage.value = '';
   try {
     await recruitmentDemandsApi.refresh(row.id);
     const result = await recruitmentDemandsApi.detail(row.id);
     if (token !== detailSession) return;
-    current.value = result; resultMessage.value = '已读取最新原单，请核对审批状态、部门、岗位和人数。'; await loadList();
+    current.value = result; resultMessage.value = `钉钉原单已刷新：${demandStateLabel(result)}。`; await loadList();
   } catch (cause) { if (token === detailSession) detailError.value = demandErrorMessage(cause); }
   finally { if (token === detailSession) saving.value = false; }
 }
@@ -648,12 +652,13 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
           </section>
           <el-alert v-if="detailIssues.length && !current.deletedAt" title="需处理的异常" type="warning" :closable="false"><ul class="issues"><li v-for="issue in detailIssues" :key="issue">{{ issue }}</li></ul></el-alert>
           <RecruitmentDemandHistory :demand="current" />
-          <section v-if="!current.deletedAt && !isLocalDemand(current)" class="mapping-section" aria-label="部门、岗位和人数核对">
-            <h3>部门、岗位和人数核对</h3>
+          <section v-if="!current.deletedAt && !isLocalDemand(current)" class="mapping-section" aria-labelledby="demand-source-heading">
+            <h3 id="demand-source-heading">{{ canMap ? '部门、岗位和人数核对' : '钉钉原单信息' }}</h3>
             <dl><dt>来源部门</dt><dd>{{ current.rawDepartment || '—' }}</dd><dt>来源岗位</dt><dd>{{ current.rawPosition || '—' }}</dd><dt>来源人数</dt><dd>{{ current.rawHeadcount || '—' }}</dd></dl>
-            <el-button v-if="canEdit && !mappingOpen" :disabled="saving || detailLoading" @click="beginMapping">核对部门、岗位和人数</el-button>
-            <el-skeleton v-if="mappingOpen && canEdit && directoryLoading" :rows="3" animated aria-label="正在读取部门和岗位目录" />
-            <el-form v-else-if="mappingOpen && canEdit" label-position="top" :disabled="saving || detailLoading" @submit.prevent="saveMapping">
+            <el-button v-if="canMap && !mappingOpen" :disabled="saving || detailLoading" @click="beginMapping">核对部门、岗位和人数</el-button>
+            <p v-if="mappingOpen && !canMap && canEdit">原单当前不可核对，本次输入已保留，未保存。</p>
+            <el-skeleton v-if="editingMapping && directoryLoading" :rows="3" animated aria-label="正在读取部门和岗位目录" />
+            <el-form v-else-if="editingMapping" label-position="top" :disabled="saving || detailLoading" @submit.prevent="saveMapping">
               <el-alert v-if="directoryError" :title="directoryError" type="error" :closable="false"><el-button link type="primary" @click="loadDirectories">重试目录</el-button></el-alert>
               <el-form-item label="HRM 部门" required :error="mappingErrors.deptId"><el-select v-model="mapping.deptId" filterable fit-input-width aria-label="HRM 部门"><el-option v-for="dept in directories.departments" :key="dept.id" :value="dept.id" :label="dept.fullPath || dept.name" /></el-select></el-form-item>
               <el-form-item label="HRM 岗位" required :error="mappingErrors.positionId"><el-select v-model="mapping.positionId" filterable fit-input-width aria-label="HRM 岗位" placeholder="搜索岗位名称"><el-option v-for="job in directories.positions" :key="job.id" :value="job.id" :label="demandPositionLabel(job, directories.positions)" /></el-select></el-form-item>
@@ -691,7 +696,8 @@ onBeforeUnmount(() => { ++deletionSession; ++listSession; ++detailSession; ++con
           <el-button v-if="canEdit && current?.usable && !current.deletedAt && !mappingOpen" type="primary" :disabled="saving || detailLoading" @click="receiveResume(current)">添加简历</el-button>
           <el-button v-if="canEdit && canLocalAction('edit')" :disabled="saving || detailLoading" @click="beginLocalEdit">修改需求</el-button>
           <template v-for="action in (['submit', 'submit_approve', 'approve', 'return', 'withdraw', 'restore'] as const)" :key="action"><el-button v-if="canLocalAction(action)" :type="['approve', 'submit', 'submit_approve', 'restore'].includes(action) ? 'primary' : 'default'" :disabled="saving || detailLoading" @click="beginLocalAction(action)">{{ LOCAL_DEMAND_ACTION_LABELS[action] }}</el-button></template>
-          <el-button v-if="canEdit && current && !current.deletedAt && !isLocalDemand(current) && !mappingOpen" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button><el-button v-if="canEdit && mappingOpen && !current?.deletedAt" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
+          <el-button v-if="canEdit && current && !current.deletedAt && !isLocalDemand(current) && !editingMapping" :loading="saving" :disabled="!connection?.configured || detailLoading" @click="refreshSource">刷新钉钉原单</el-button>
+          <el-button v-if="editingMapping" type="primary" :loading="saving" :disabled="mappingConflict || detailLoading || directoryLoading || !!directoryError" @click="saveMapping">保存核对结果</el-button>
         </template>
       </BusinessDetailDrawer>
       <el-dialog :model-value="deleting !== null" title="删除招聘需求" width="min(480px, 96vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="closeDelete">

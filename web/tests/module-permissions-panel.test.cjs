@@ -41,6 +41,11 @@ function component(t, name, api, props = { userId: 'target' }) {
 }
 const modules = ['archives', 'lifecycle', 'organization', 'recruitment', 'performance', 'accounts'].map((key, i) => ({ key, label: ['档案与合同', '入离职与转正', '组织基础', '招聘', '绩效', '员工账号'][i], scope: '按现有数据范围', options: [{ value: key + '_cap', label: key + '操作', description: '虚构能力说明' }] }));
 const projection = (version = 1, capabilities = []) => ({ version, capabilities, modules });
+function assertSingleArchiveSave(calls) {
+  const guard = calls[0]?.[3];
+  assert.equal(typeof guard, 'function');
+  assert.deepEqual(calls, [['target', 'archives', { capabilities: ['archives_cap'], version: 1 }, guard]]);
+}
 test('actual module SFC renders every module including zero grants, with payroll and separate system identity', async t => {
   const view = component(t, 'ModulePermissionsPanel.vue', { getModulePermissions: async () => projection() }); await flush();
   for (const item of modules) assert.ok(view.text().includes(item.label), item.label);
@@ -54,7 +59,7 @@ test('module saves only its own selected capabilities while retaining another mo
   const calls = []; const view = component(t, 'ModulePermissionsPanel.vue', { getModulePermissions: async () => projection(), updateModulePermissions: async (...args) => { calls.push(args); return projection(2, ['archives_cap']); } }); await flush();
   view.state.drafts.value.archives = ['archives_cap']; view.state.drafts.value.recruitment = ['recruitment_cap'];
   await view.state.saveModule('archives');
-  assert.deepEqual(calls, [['target', 'archives', { capabilities: ['archives_cap'], version: 1 }]]);
+  assertSingleArchiveSave(calls);
   assert.deepEqual(view.state.drafts.value.recruitment, ['recruitment_cap']);
   assert.equal(view.state.changed('archives'), false); assert.equal(view.state.changed('recruitment'), true);
 });
@@ -99,7 +104,7 @@ test('conflict recovery failure and success preserve drafts, independent errors 
       calls.push(args);
       if (args[1] === 'recruitment') throw { response: { data: { message: '招聘独立错误' } } };
       if (args[2].version === 1) throw { response: { status: 409 } };
-      return projection(3, ['archives_cap']);
+      return { ...latest, version: 3, capabilities: ['archives_cap', 'archives_remote_cap'] };
     },
   });
   await flush();
@@ -122,15 +127,99 @@ test('conflict recovery failure and success preserve drafts, independent errors 
   assert.equal(recovery(), undefined);
   assert.doesNotMatch(view.text(view.panel('archives')), /其他管理员|加载.*失败/);
   assert.match(view.text(view.panel('archives')), /新增：archives操作/);
-  assert.match(view.text(view.panel('archives')), /取消：并发新增权限/);
+  assert.doesNotMatch(view.text(view.panel('archives')), /取消：/);
+  assert.deepEqual([...view.state.drafts.value.archives].sort(), ['archives_cap', 'archives_remote_cap']);
   assert.match(view.text(view.panel('archives')), /再次保存/);
   assert.match(view.text(view.panel('recruitment')), /招聘独立错误/);
   assert.deepEqual(view.state.drafts.value.recruitment, ['recruitment_cap']);
   assert.equal(calls.length, 2, 'reload does not save automatically');
   await view.state.saveModule('archives');
+  assert.equal(calls.length, 3);
+  assert.deepEqual([...calls[2][2].capabilities].sort(), ['archives_cap', 'archives_remote_cap']);
   assert.equal(calls[2][2].version, 2);
-  assert.doesNotMatch(view.text(), /再次保存|其他管理员|加载.*失败/);
+  assert.doesNotMatch(view.text(view.panel('archives')), /再次保存|其他管理员|加载.*失败/);
   assert.match(view.text(view.panel('archives')), /已保存/);
+  assert.match(view.text(view.panel('recruitment')), /招聘独立错误/);
+});
+test('409 rebases only local additions and removals for each draft, even a folded sibling, against the latest grants', async t => {
+  const keys = ['archives', 'recruitment'];
+  const catalog = modules.map(item => !keys.includes(item.key) ? item : {
+    ...item, options: [...item.options, ...['remove', 'revoked', 'remote'].map(suffix => ({
+      value: item.key + '_' + suffix, label: suffix,
+    }))],
+  });
+  const snapshots = [
+    { version: 1, modules: catalog, capabilities: keys.flatMap(key => [key + '_remove', key + '_revoked']) },
+    { version: 2, modules: catalog, capabilities: [...keys.flatMap(key => [key + '_remove', key + '_remote']), 'accounts_cap'] },
+  ];
+  const writes = [];
+  let current;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => (current = snapshots.shift()),
+    updateModulePermissions: async (_id, key, body) => {
+      writes.push({ key, version: body.version, capabilities: [...body.capabilities].sort() });
+      if (writes.length === 1) throw { response: { status: 409 } };
+      const other = current.capabilities.filter(value => !value.startsWith(key + '_'));
+      return current = { ...current, version: current.version + 1, capabilities: [...other, ...body.capabilities] };
+    },
+  });
+  await flush();
+  view.header('archives').props.onClick();
+  for (const key of keys) view.state.drafts.value[key] = [key + '_cap', key + '_revoked'];
+  await view.state.saveModule('archives');
+  await view.state.saveModule('recruitment');
+  await view.state.refreshKeepingDrafts();
+  assert.equal(writes.length, 1, 'no save while blocked or on reload');
+  assert.deepEqual(view.state.drafts.value.accounts, ['accounts_cap']);
+  assert.equal(view.state.changed('accounts'), false);
+  assert.match(view.text(view.header('recruitment')), /待核对/);
+  view.header('recruitment').props.onClick();
+  for (const key of keys) {
+    assert.doesNotMatch(view.text(view.header(key)), /待核对/);
+    assert.deepEqual([...view.state.drafts.value[key]].sort(), [key + '_cap', key + '_remote']);
+    const body = view.text(view.panel(key));
+    assert.ok(body.includes('新增：' + key + '操作'));
+    assert.match(body, /取消：remove/);
+    assert.doesNotMatch(body, /取消：remote|新增：revoked/);
+    assert.equal(body.match(/核对差异后再次保存/g)?.length, 1);
+  }
+  await view.state.saveModule('archives');
+  await view.state.saveModule('archives');
+  assert.doesNotMatch(view.text(view.panel('archives')), /再次保存/);
+  assert.match(view.text(view.panel('recruitment')), /再次保存/);
+  await view.state.saveModule('recruitment');
+  await view.state.saveModule('recruitment');
+  assert.deepEqual(writes.slice(1), [
+    { key: 'archives', version: 2, capabilities: ['archives_cap', 'archives_remote'] },
+    { key: 'recruitment', version: 3, capabilities: ['recruitment_cap', 'recruitment_remote'] },
+  ]);
+  assert.equal(view.state.dirty.value, false);
+  assert.doesNotMatch(view.text(), /再次保存|其他管理员|未保存/);
+});
+test('an undone change, a matching grant and a retired option do not survive reload as new edits', async t => {
+  let reads = 0, writes = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => ++reads === 1 ? projection() : {
+      ...projection(2, ['archives_cap', 'recruitment_cap']),
+      modules: modules.filter(item => item.key !== 'performance'),
+    },
+    updateModulePermissions: async () => { writes++; throw { response: { status: 409 } }; },
+  });
+  await flush();
+  for (const key of ['archives', 'recruitment', 'performance']) {
+    view.header(key).props.onClick();
+    view.state.drafts.value[key] = [key + '_cap'];
+  }
+  await view.state.saveModule('archives');
+  view.state.drafts.value.archives = [];
+  await view.state.refreshKeepingDrafts();
+  assert.deepEqual(view.state.drafts.value.archives, ['archives_cap']);
+  assert.deepEqual(view.state.drafts.value.recruitment, ['recruitment_cap']);
+  assert.deepEqual(view.state.drafts.value.performance, []);
+  assert.equal(view.state.dirty.value, false);
+  assert.doesNotMatch(view.text(), /再次保存|其他管理员|未保存/);
+  for (const key of ['archives', 'recruitment', 'performance']) await view.state.saveModule(key);
+  assert.equal(writes, 1);
 });
 test('initial read failure can be retried and losing administrator access clears old failure and recovery state', async t => {
   let reads = 0;
@@ -231,6 +320,253 @@ for (const phase of ['initial read', 'conflict refresh', 'save']) {
     assert.doesNotMatch(view.text(), /没有模块授权管理权限/);
   });
 }
+function browserSession(t) {
+  const browser = new EventTarget();
+  const storage = {
+    token: 'session', expiresAt: 'initial-expiry', redirects: [],
+    getItem: key => storage[key] ?? null, removeItem: key => { delete storage[key]; },
+  };
+  browser.localStorage = storage;
+  const location = { pathname: '/users', search: '', hash: '', assign: path => storage.redirects.push(path) };
+  for (const [name, value] of Object.entries({ window: browser, localStorage: storage, location })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, name, previous);
+      else delete globalThis[name];
+    });
+  }
+  storage.notify = key => browser.dispatchEvent(Object.assign(new Event('storage'), {
+    key, storageArea: storage, newValue: storage.getItem(key),
+  }));
+  return storage;
+}
+// Exercise the real async Axios interceptors and users API without a network transport.
+function usersWithAdapter(adapter) {
+  const filename = path.resolve(__dirname, '../src/api/http.ts');
+  const compiled = new Module(filename, module);
+  compiled.require = id => id === 'element-plus' ? { ElMessage: { error: assert.fail } } : require(id);
+  const source = fs.readFileSync(filename, 'utf8').replaceAll('import.meta.env', '{}');
+  compiled._compile(ts.transpileModule(source, { compilerOptions: {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS,
+  } }).outputText, filename);
+  compiled.exports.default.defaults.adapter = adapter;
+  return require('./module-permissions-loader.cjs').loadSource('api/users.api.ts', { './http': compiled.exports }).usersApi;
+}
+test('current module session dispatches the normal GET and PATCH with only the module payload', async t => {
+  const storage = browserSession(t);
+  const sent = [];
+  const api = usersWithAdapter(async config => {
+    sent.push({
+      authorized: config.headers.get('Authorization') === 'Bearer ' + storage.token,
+      path: config.url, params: config.params, body: config.data && JSON.parse(config.data),
+    });
+    const data = config.method === 'get' ? projection() : projection(2, ['archives_cap']);
+    return { config, data: { code: 0, data } };
+  });
+  const view = component(t, 'ModulePermissionsPanel.vue', api);
+  await flush();
+  view.state.drafts.value.archives = ['archives_cap'];
+  await view.state.saveModule('archives');
+  assert.deepEqual(sent, [
+    { authorized: true, path: '/users/target/module-permissions', params: undefined, body: undefined },
+    { authorized: true, path: '/users/target/module-permissions/archives', params: undefined, body: { capabilities: ['archives_cap'], version: 1 } },
+  ]);
+  assert.equal(view.state.savedKey.value, 'archives');
+});
+for (const phase of ['GET', 'PATCH', 'superseded PATCH']) {
+  test(`module ${phase} is not dispatched if the session changes before Axios injects authorization`, async t => {
+    const storage = browserSession(t);
+    const sent = [];
+    const api = usersWithAdapter(async config => {
+      sent.push(config.method);
+      return { config, data: { code: 0, data: projection() } };
+    });
+    const view = component(t, 'ModulePermissionsPanel.vue', api);
+    if (phase !== 'GET') {
+      await flush();
+      assert.ok(view.state.projection.value);
+      view.state.drafts.value.archives = ['archives_cap'];
+    }
+    const pending = phase === 'GET' ? null : view.state.saveModule('archives');
+    // Switch in the same turn, after the panel preflight and before the interceptor microtask.
+    storage.token = 'other-session';
+    if (phase === 'superseded PATCH') {
+      storage.notify('token');
+      storage.token = 'session';
+    }
+    await pending;
+    await flush();
+    assert.deepEqual(sent, phase === 'GET' ? [] : ['get']);
+    assertSessionStopped(view);
+  });
+}
+for (const session of ['previous', 'anonymous', 'current']) {
+  test(`HTTP 401 (${session} request) only expires the matching signed-in session`, async t => {
+    const storage = browserSession(t);
+    const current = session === 'current';
+    let expectedHeader = false;
+    const api = usersWithAdapter(async config => {
+      const sent = config.headers.get('Authorization');
+      expectedHeader = session === 'anonymous' ? !sent : sent === 'Bearer ' + storage.token;
+      if (!current) {
+        storage.token = 'new-session';
+        storage.expiresAt = 'new-expiry';
+      }
+      throw { config, response: { status: 401 } };
+    });
+    const pending = api.findOne('target');
+    // Ordinary requests must still read the token at interceptor time.
+    storage.token = session === 'anonymous' ? null : 'at-dispatch';
+    await assert.rejects(pending, error => error.response?.status === 401);
+    assert.ok(expectedHeader);
+    assert.ok(current ? !storage.getItem('token') : storage.getItem('token') === 'new-session');
+    assert.equal(storage.getItem('expiresAt'), current ? null : 'new-expiry');
+    assert.deepEqual(storage.redirects, current ? ['/login?redirect=%2Fusers'] : []);
+  });
+}
+function assertSessionStopped(view) {
+  assert.match(view.text(), /重新登录/);
+  assert.doesNotMatch(view.text(), /已保留|加载最新授权|重新加载授权|再次保存|已保存|保存档案与合同权限|已授权/);
+  assert.equal(view.state.projection.value, null);
+  assert.deepEqual(view.state.drafts.value, {});
+  assert.equal(view.state.busy.value, false);
+  assert.equal(view.state.dirty.value, false);
+  assert.equal(view.panel('payroll'), undefined, 'stale login cannot mount a child reader');
+  assert.ok(!view.events.some(([name]) => name === 'changed'));
+}
+for (const phase of ['initial read', 'conflict refresh', 'save']) {
+  test(`401 during ${phase} ends the session even before the login redirect`, async t => {
+    browserSession(t);
+    let reads = 0, writes = 0;
+    const view = component(t, 'ModulePermissionsPanel.vue', {
+      getModulePermissions: async () => {
+        if (++reads > 1 || phase === 'initial read') throw { response: { status: 401 } };
+        return projection(1, ['accounts_cap']);
+      },
+      updateModulePermissions: async () => {
+        writes++;
+        throw { response: { status: phase === 'save' ? 401 : 409 } };
+      },
+    });
+    await flush();
+    if (phase !== 'initial read') {
+      view.header('archives').props.onClick();
+      view.state.drafts.value.archives = ['archives_cap'];
+      await view.state.saveModule('archives');
+      if (phase === 'conflict refresh') await view.state.refreshKeepingDrafts();
+    }
+    assertSessionStopped(view);
+    const before = { reads, writes };
+    await view.state.refreshKeepingDrafts();
+    await view.state.saveModule('archives');
+    view.props.userId = 'other-target';
+    await flush();
+    assert.deepEqual({ reads, writes }, before);
+  });
+  test(`browser session mismatch before ${phase} blocks the request even without a storage event`, async t => {
+    const storage = browserSession(t);
+    if (phase === 'initial read') storage.token = null;
+    let reads = 0, writes = 0;
+    const view = component(t, 'ModulePermissionsPanel.vue', {
+      getModulePermissions: async () => projection(++reads),
+      updateModulePermissions: async () => { writes++; throw { response: { status: 409 } }; },
+    });
+    await flush();
+    if (phase !== 'initial read') {
+      view.state.drafts.value.archives = ['archives_cap'];
+      if (phase === 'conflict refresh') await view.state.saveModule('archives');
+      storage.token = 'other-session';
+      if (phase === 'save') await view.state.saveModule('archives');
+      else await view.state.refreshKeepingDrafts();
+    }
+    assert.equal(reads, phase === 'initial read' ? 0 : 1);
+    assert.equal(writes, phase === 'conflict refresh' ? 1 : 0);
+    assertSessionStopped(view);
+    assert.equal(view.auth.token, 'session');
+  });
+}
+for (const phase of ['read', 'save', 'save error']) {
+  test(`browser session changed while awaiting ${phase}: discard the response without a storage event`, async t => {
+    const storage = browserSession(t);
+    let finish;
+    const delayed = () => new Promise((resolve, reject) => {
+      finish = () => phase === 'save error' ? reject({ response: { status: 409 } }) : resolve(projection(2, ['archives_cap']));
+    });
+    const view = component(t, 'ModulePermissionsPanel.vue', {
+      getModulePermissions: async () => phase === 'read' ? delayed() : projection(),
+      updateModulePermissions: delayed,
+    });
+    await flush();
+    if (phase !== 'read') {
+      view.state.drafts.value.archives = ['archives_cap'];
+      void view.state.saveModule('archives');
+    }
+    storage.token = 'other-session';
+    finish();
+    await flush();
+    assertSessionStopped(view);
+  });
+}
+test('a silent session switch cannot trigger a nested permission action or forward its completion', async t => {
+  const storage = browserSession(t);
+  const view = component(t, 'ModulePermissionsPanel.vue', { getModulePermissions: async () => projection() });
+  await flush();
+  const child = view.panel('payroll').children.find(node => node.type?.name === 'EmployeePayrollPermissions');
+  storage.token = 'other-session';
+  const click = new Event('click', { cancelable: true });
+  view.render().props.onClickCapture?.(click);
+  assert.equal(click.cancelBubble, true);
+  child.props.onChanged();
+  assertSessionStopped(view);
+});
+test('an account switch matching browser storage cannot submit the old draft before the watcher runs', async t => {
+  const storage = browserSession(t);
+  let writes = 0, reads = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => projection(++reads),
+    updateModulePermissions: async () => { writes++; return projection(3, ['archives_cap']); },
+  });
+  await flush();
+  view.state.drafts.value.archives = ['archives_cap'];
+  storage.token = view.auth.token = 'other-session';
+  view.auth.user.id = 'other-admin';
+  await view.state.saveModule('archives');
+  await flush();
+  assert.equal(writes, 0);
+  assert.equal(reads, 2);
+  assert.equal(view.state.dirty.value, false);
+});
+test('storage token change or clear stops the panel immediately and invalidates late responses across sessions', async t => {
+  const storage = browserSession(t);
+  let finish, reads = 0;
+  const view = component(t, 'ModulePermissionsPanel.vue', {
+    getModulePermissions: async () => projection(++reads, ['accounts_cap']),
+    updateModulePermissions: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await flush();
+  view.state.drafts.value.archives = ['archives_cap'];
+  storage.notify('unrelated');
+  assert.equal(view.state.dirty.value, true);
+  const pending = view.state.saveModule('archives');
+  storage.token = 'other-session';
+  storage.notify('token');
+  await flush();
+  assertSessionStopped(view);
+  view.auth.token = storage.token;
+  view.auth.user.id = 'new-admin';
+  await flush();
+  finish(projection(10, ['archives_cap']));
+  await pending;
+  assert.equal(reads, 2);
+  assert.deepEqual(view.state.projection.value.capabilities, ['accounts_cap']);
+  assert.equal(view.state.dirty.value, false);
+  assert.ok(!view.events.some(([name]) => name === 'changed'));
+  storage.token = null;
+  storage.notify(null);
+  await flush();
+  assertSessionStopped(view);
+});
 test('each refreshed conflict with remaining differences keeps its own review prompt through another conflict', async t => {
   let version = 0;
   const conflicts = new Set(['archives', 'recruitment']);
@@ -384,7 +720,7 @@ test('header controls preserve module drafts through repeated collapse, expansio
   view.header('archives').props.onClick(); view.header('archives').props.onClick();
   assert.deepEqual(view.state.drafts.value.archives, ['archives_cap']);
   finish(projection(2, ['archives_cap'])); await pending;
-  assert.deepEqual(calls, [['target', 'archives', { capabilities: ['archives_cap'], version: 1 }]]);
+  assertSingleArchiveSave(calls);
   assert.deepEqual(view.state.drafts.value.recruitment, ['recruitment_cap']);
   assert.equal(view.header('archives').props['aria-expanded'], false);
   assert.equal(view.state.changed('archives'), false);

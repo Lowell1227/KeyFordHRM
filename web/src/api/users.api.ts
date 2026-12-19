@@ -1,4 +1,4 @@
-import http from './http';
+import http, { type SessionGuard } from './http';
 import type {
   Paginated,
   DirectReport,
@@ -54,11 +54,11 @@ export const usersApi = {
   confirmDingtalkBinding(id: string, body: { proof: string; confirmed: true; reason?: string }): Promise<{ state: 'enabled'; version: number }> {
     return http.post(`/users/${encodeURIComponent(id)}/dingtalk-binding/confirm`, body, { skipErrorMessage: true }) as unknown as Promise<{ state: 'enabled'; version: number }>;
   },
-  getModulePermissions(id: string): Promise<ModulePermissions> {
-    return apiGet(`/users/${encodeURIComponent(id)}/module-permissions`);
+  getModulePermissions(id: string, sessionGuard: SessionGuard): Promise<ModulePermissions> {
+    return http.get(`/users/${encodeURIComponent(id)}/module-permissions`, { sessionGuard }) as unknown as Promise<ModulePermissions>;
   },
-  updateModulePermissions(id: string, moduleKey: PermissionModule['key'], body: { capabilities: string[]; version: number }): Promise<ModulePermissions> {
-    return http.patch(`/users/${encodeURIComponent(id)}/module-permissions/${moduleKey}`, body, { skipErrorMessage: true }) as unknown as Promise<ModulePermissions>;
+  updateModulePermissions(id: string, moduleKey: PermissionModule['key'], body: { capabilities: string[]; version: number }, sessionGuard: SessionGuard): Promise<ModulePermissions> {
+    return http.patch(`/users/${encodeURIComponent(id)}/module-permissions/${moduleKey}`, body, { skipErrorMessage: true, sessionGuard }) as unknown as Promise<ModulePermissions>;
   },
   getAccountAccess(id: string): Promise<EmployeeAccountAccess> {
     return apiGet(`/users/${id}/account-access`);

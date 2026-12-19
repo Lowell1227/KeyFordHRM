@@ -779,24 +779,77 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 768
 
 for (const intakeType of ['reentry', 'new_hire']) test(`${intakeType} 已生效任职的绩效关系被退回时，只允许修订该关系`, async ({ page }) => {
   await setupPersonnelPage(page);
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: apiResponse({
+    id: 'fixture-operator', sysRole: 'employee', hrCapabilities: ['employee_lifecycle_manage', 'employee_archive_view'],
+  }) }));
   const employee = { id: 'reentry-user', name: '再入职员工', employeeNo: '123', status: 'active', deptId: department.id, deptName: department.name, position: 'HRBP', sysRole: 'employee' };
   const request = { ...completeDraft(), id: 'reentry-request', userId: employee.id, user: employee, employeeName: employee.name, intakeType, recordStatus: 'submitted', onboardingStatus: 'effective', profileReviewStatus: 'approved', performanceReviewStatus: 'rejected', canResume: true, rejectedReason: '请核对绩效上级', proposedValue: { employee: { company: 'fuede', deptId: department.id, effectiveDate: '2026-09-18', employeeStatus: 'active', employmentType: 'full_time' }, performance: { managerId: null } } };
   let revised: unknown;
+  Object.assign(request, { requestVersion: 4 });
+  await page.route('**/api/v1/employee-archives/reentry-user/lifecycle-profile', route => route.fulfill({ json: apiResponse({
+    ...employee, currentEmployment: request.proposedValue.employee, employmentHistory: [], employeeContracts: [],
+  }) }));
   await page.route('**/api/v1/employee-archives/reentry/reentry-request', (route) => { revised = route.request().postDataJSON(); return route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse({ ...request, performanceReviewStatus: 'pending' })) }); });
   await page.route('**/api/v1/users/reentry-user', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse(employee)) }));
   await page.route('**/api/v1/employee-archives/applications/list**', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse({ items: [request], total: 1, page: 1, pageSize: 100 })) }));
   await page.route('**/api/v1/employee-archives/applications/reentry-request', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse(request)) }));
   await page.route('**/api/v1/employee-archives/reentry-user/reentry/current', (route) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(apiResponse(request)) }));
-  await page.goto('/personnel-processing');
-  await page.getByRole('tab', { name: '办理中', exact: true }).click();
-  await page.locator('.desktop-result-table').getByRole('button', { name: '查看办理详情', exact: true }).first().click();
-  await page.getByRole('dialog', { name: `${intakeType === 'new_hire' ? '新增员工' : '再入职'}办理详情`, exact: true }).getByRole('button', { name: '修改后重新提交' }).click();
-  const drawer = page.getByRole('dialog', { name: intakeType === 'new_hire' ? '修改入职绩效关系' : '办理再入职', exact: true });
+  await page.goto('/entry-exit?tab=applications');
+  const firstHire = intakeType === 'new_hire';
+  await page.getByRole('button', { name: firstHire ? '修改绩效关系' : '查看办理详情', exact: true }).first().click();
+  if (!firstHire) await page.getByRole('dialog', { name: '再入职办理详情', exact: true }).getByRole('button', { name: '修改后重新提交' }).click();
+  const drawer = page.getByRole('dialog', { name: firstHire ? '修改绩效关系' : '办理再入职', exact: true });
   await expect(drawer.getByRole('button', { name: '取消本次入职', exact: true })).toHaveCount(0);
   await expect(drawer.getByRole('button', { name: '重新提交绩效关系' })).toBeVisible();
-  await expect(drawer.getByLabel('再入职日期', { exact: true })).toBeDisabled();
-  await expect(drawer.getByText('绩效直属上级', { exact: true }).locator('..').getByRole('combobox')).toBeEnabled();
+  if (firstHire) {
+    await expect(drawer.locator('details')).not.toHaveAttribute('open');
+    await expect(drawer.locator('.returned-performance')).toContainText('请核对绩效上级');
+    await expect(drawer.getByLabel('再入职日期')).toHaveCount(0);
+  } else await expect(drawer.getByLabel('再入职日期', { exact: true })).toBeDisabled();
+  await expect(drawer.locator('.el-form-item:visible').filter({ hasText: '绩效直属上级' }).getByRole('combobox')).toBeEnabled();
   await drawer.getByRole('button', { name: '重新提交绩效关系' }).click();
-  await expect.poll(() => revised).toEqual({ performanceOnly: true, performanceManagerId: null });
+  await expect.poll(() => revised).toEqual({ performanceOnly: true, performanceManagerId: null, expectedRequestVersion: 4 });
   await expect(drawer.getByRole('button', { name: '更新并重新提交' })).toHaveCount(0);
+});
+
+for (const total of [6, 7]) test(`退回重提后返回人事事项，定位剩余待办（原 ${total} 条）`, async ({ page }) => {
+  await setupPersonnelPage(page);
+  await page.route('**/api/v1/auth/me', route => route.fulfill({ json: apiResponse({
+    id: 'fixture-operator', sysRole: 'employee', hrCapabilities: ['employee_lifecycle_manage'],
+  }) }));
+  const original = '11111111-1111-4111-8111-111111111116';
+  const entry = { ...completeDraft(), id: original, userId: 'fixture-person', intakeType: 'new_hire',
+    recordStatus: 'submitted', onboardingStatus: 'effective', requestVersion: 3, employeeName: '演练人员6',
+    profileReviewStatus: 'approved', performanceReviewStatus: 'rejected', canResume: true, rejectedReason: '请核对绩效关系',
+    proposedValue: { employee: {}, performance: { managerId: 'fixture-manager' } } };
+  const ids = Array.from({ length: total }, (_, i) => original.slice(0, -1) + (i + 1));
+  await page.route('**/api/v1/workbench/operations**', route => {
+    const index = Number(new URL(route.request().url()).searchParams.get('page'));
+    const empty = { total: 0, items: [], page: index, pageSize: 5, hasMore: false };
+    const items = ids.slice((index - 1) * 5, index * 5).map(id => ({
+      id, requestId: id, title: '演练人员' + id.slice(-1), kind: 'personnel_returned',
+      nextAction: '按退回意见修改后重提', path: '/entry-exit?requestId=' + id,
+    }));
+    return route.fulfill({ json: apiResponse({ groups: { personnel: {
+      visible: true, status: 'ready', attention: empty, actionable: { ...empty, items, total: ids.length, hasMore: ids.length > index * 5 },
+    } } }) });
+  });
+  await page.route('**/employee-archives/applications/' + original, route => route.fulfill({ json: apiResponse(entry) }));
+  await page.route('**/employee-archives/fixture-person/reentry/current', route => route.fulfill({ json: apiResponse(entry) }));
+  await page.route('**/employee-archives/reentry/' + original, route => {
+    expect(route.request().postDataJSON()).toEqual({ performanceManagerId: 'fixture-manager', performanceOnly: true, expectedRequestVersion: 3 });
+    ids.splice(5, 1);
+    Object.assign(entry, { performanceReviewStatus: 'pending', requestVersion: 4, canResume: false });
+    return route.fulfill({ json: apiResponse(entry) });
+  });
+  await page.goto('/dashboard');
+  const queue = page.locator('#workbench-personnel');
+  await queue.getByRole('button', { name: '下一页' }).click();
+  await queue.getByText('演练人员6').click();
+  await page.getByRole('button', { name: '重新提交绩效关系' }).click();
+  await expect(page.getByText(/绩效关系已重新提交/)).toBeVisible();
+  await page.getByRole('button', { name: '返回工作台' }).click();
+  await expect(queue.locator('.workbench-row:focus')).toContainText(total === 6 ? '演练人员1' : '演练人员7');
+  await expect(queue).not.toContainText('演练人员6');
+  await expect(queue).toContainText('共 ' + (total - 1) + ' 项');
 });

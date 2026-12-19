@@ -253,6 +253,7 @@ test('department context menu uses the full edit drawer and unassigned people ca
     contentType: 'application/json',
     body: JSON.stringify(apiResponse({
       id: 'admin-1', name: '系统管理员', deptId: null, sysRole: 'system_admin', isAssessorOnly: false, canViewAll: true,
+      hrCapabilities: ['organization_edit', 'employee_archive_edit', 'employee_archive_view'],
     })),
   }));
   await page.route('**/api/v1/positions**', (route) => route.fulfill({
@@ -315,10 +316,16 @@ test('department context menu uses the full edit drawer and unassigned people ca
   const assignmentDialog = page.getByRole('dialog', { name: '批量归属部门' });
   await assignmentDialog.getByRole('combobox').click();
   await page.locator('.el-select-dropdown:visible').getByText('项目中心', { exact: true }).click();
-  await assignmentDialog.getByRole('button', { name: '提交审核' }).click();
-  await page.getByRole('dialog', { name: '调整人员归属' }).getByRole('button', { name: '提交审核' }).click();
+  await assignmentDialog.getByRole('button', { name: '核对归属' }).click();
+  const check = page.getByRole('dialog', { name: '核对部门归属' });
+  await expect(check).toContainText('待分配甲、待分配乙');
+  await check.getByRole('button', { name: '返回修改' }).click();
+  await expect(assignmentDialog).toContainText('项目中心');
+  expect(assignmentBody).toBeFalsy();
+  await assignmentDialog.getByRole('button', { name: '核对归属' }).click();
+  await check.getByRole('button', { name: '立即更新 2 人' }).click();
   await expect.poll(() => assignmentBody).toEqual({
-    userIds: ['employee-1', 'employee-2'], departmentId: 'dept-1',
+    userIds: ['employee-1', 'employee-2'], departmentId: 'dept-1', expectUnassigned: true,
   });
 });
 

@@ -99,25 +99,112 @@ describe('EmployeeOnboardingService', () => {
     });
   });
 
-  it.each(['pending_entry', 'effective'])('resubmits rejected new-hire performance in %s without rewriting approved employment', async (onboardingStatus) => {
-    const request: any = { id: 'r1', userId: 'u1', employeeNo: '358', intakeType: 'new_hire', onboardingStatus,
+  function performanceRevision(overrides: Record<string, unknown> = {}) {
+    const actor = { ...operator, hrCapabilities: ['employee_lifecycle_manage'] };
+    const request: any = { id: 'r1', userId: 'u1', employeeNo: '358', intakeType: 'new_hire', onboardingStatus: 'effective',
+      recordStatus: 'submitted', archivedAt: null, cancelledAt: null, createdAt: new Date('2026-09-24'),
       profileReviewStatus: 'approved', performanceReviewStatus: 'rejected', profileReviewedById: 'hr-original',
-      profileReviewedAt: new Date('2026-09-25'), rejectedReason: '请核对直属上级', requestVersion: 1,
+      profileReviewedAt: new Date('2026-09-25'), rejectedReason: '请核对直属上级', requestVersion: 3,
+      performanceReviewedById: 'previous-reviewer', performanceReviewedAt: new Date('2026-09-26'),
+      revisionHistory: [{ version: 2 }],
       proposedValue: { employee: { name: '员工', effectiveFrom: '2099-10-01', deptId: 'd1' },
         profile: { gender: '女' }, contracts: [{ name: '劳动合同', attachments: ['retained'] }], performance: { managerId: 'old-manager' } },
+      ...overrides,
     };
+    const tx = {
+      $queryRaw: jest.fn(),
+      employeeDataChangeRequest: {
+        findUnique: jest.fn().mockResolvedValue(request),
+        findFirst: jest.fn(async ({ where }: any) => where.id?.not === request.id ? null : request),
+        update: jest.fn(async ({ data }) => Object.assign(request, data, { requestVersion: request.requestVersion + data.requestVersion.increment })),
+      },
+      user: { findUnique: jest.fn(async ({ where }) => where.id === actor.id ? actor : { id: 'new-manager' }),
+        update: jest.fn(), updateMany: jest.fn() },
+      employmentRecord: { deleteMany: jest.fn() }, auditLog: { create: jest.fn() },
+    };
+    const service = new EmployeeOnboardingService({ ...tx, $transaction: (run: any) => run(tx) } as any, {} as any, {} as any, {} as any);
+    const revise = (expectedRequestVersion?: number) => service.reviseReentry('r1',
+      { performanceOnly: true, performanceManagerId: 'new-manager', expectedRequestVersion } as ReviseEmployeeReentryDto, actor);
+    return { service, tx, request, actor, revise };
+  }
+
+  it.each(['pending_entry', 'effective'])('resubmits rejected new-hire performance in %s without rewriting approved employment', async (onboardingStatus) => {
+    const { service, tx, request, revise } = performanceRevision({ onboardingStatus });
     const originalProfile = structuredClone(request.proposedValue);
-    const tx: any = { employeeDataChangeRequest: { findUnique: async () => request, update: async ({ data }: any) => Object.assign(request, data) },
-      user: { findUnique: async () => ({ id: 'new-manager' }), update: jest.fn(), updateMany: jest.fn() },
-      employmentRecord: { deleteMany: jest.fn() }, auditLog: { create: async () => ({}) } };
-    const service = new EmployeeOnboardingService({ $transaction: async (callback: any) => callback(operatorTx(tx)) } as any, {} as any, {} as any, {} as any);
-    const result = await service.reviseReentry('r1', { performanceOnly: true, performanceManagerId: 'new-manager' } as any, operator);
+    const current = await service.getCurrentReentry('u1');
+    expect(current).toMatchObject({ id: 'r1', requestVersion: 3 });
+    const result = await revise(current!.requestVersion);
+    const [read, write] = tx.employeeDataChangeRequest.findFirst.mock.calls.filter(([query]) => !query.where.id);
+    expect(write[0]).toMatchObject({ where: read[0].where, orderBy: read[0].orderBy, select: { id: true } });
+    expect(tx.employeeDataChangeRequest.update).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      id: 'r1', userId: 'u1', requestVersion: 3, archivedAt: null, cancelledAt: null, recordStatus: 'submitted',
+      intakeType: 'new_hire', onboardingStatus, profileReviewStatus: 'approved', performanceReviewStatus: 'rejected',
+    } }));
     expect(request.proposedValue).toEqual({ ...originalProfile, performance: { managerId: 'new-manager' } });
     expect(request).toMatchObject({ id: 'r1', employeeNo: '358', profileReviewStatus: 'approved', profileReviewedById: 'hr-original', performanceReviewStatus: 'pending', onboardingStatus });
+    expect(request.revisionHistory).toMatchObject([{ version: 2 },
+      { version: 3, rejectedReason: '请核对直属上级', proposedValue: originalProfile, revisedById: operator.id }]);
+    expect(result).toMatchObject({ requestVersion: 4, rejectedReason: null, performanceReviewedById: null, performanceReviewedAt: null });
+    expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
     expect(tx.user.update).not.toHaveBeenCalled();
     expect(tx.user.updateMany).not.toHaveBeenCalled();
     expect(tx.employmentRecord.deleteMany).not.toHaveBeenCalled();
-    expect((result as any).rejectedReason).toBeNull();
+  });
+
+  it('requires the displayed version even after another rejection or when performanceOnly is omitted', async () => {
+    const { service, tx, actor, revise } = performanceRevision();
+    await expect(revise()).rejects.toThrow(ConflictException);
+    await expect(revise(2)).rejects.toThrow(ConflictException);
+    await expect(service.reviseReentry('r1', { performanceManagerId: 'new-manager' } as ReviseEmployeeReentryDto, actor))
+      .rejects.toThrow(ConflictException);
+    expect(tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { archivedAt: new Date() }, { cancelledAt: new Date() }, { recordStatus: 'archived' }, { recordStatus: 'cancelled' },
+    { recordStatus: 'draft' }, { onboardingStatus: 'cancelled' }, { userId: null },
+    { profileReviewStatus: 'rejected' }, { performanceReviewStatus: 'pending' },
+  ])('does not revive an ineligible first hire: %j', async overrides => {
+    const { tx, revise } = performanceRevision(overrides);
+    await expect(revise(3)).rejects.toThrow(ConflictException);
+    expect(tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it.each([null, { id: 'replacement' }])('rejects a first hire no longer current for its employee: %j', async current => {
+    const { tx, revise } = performanceRevision();
+    tx.employeeDataChangeRequest.findFirst.mockResolvedValueOnce(current);
+    await expect(revise(3)).rejects.toThrow('当前入职申请已变化');
+    expect(tx.employeeDataChangeRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ archivedAt: null, cancelledAt: null, AND: [{ OR: [
+        { userId: 'u1' }, expect.objectContaining({ userId: null, baseValue: { path: ['firstHireIdentity', 'userId'], equals: 'u1' } }),
+      ] }] }),
+    }));
+    expect(tx.employeeDataChangeRequest.update).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it.each(['P2025', 'P2034'])('returns conflict without auditing success on concurrent revision %s', async code => {
+    const { tx, revise } = performanceRevision();
+    tx.employeeDataChangeRequest.update.mockRejectedValueOnce({ code });
+    await expect(revise(3)).rejects.toThrow(ConflictException);
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps reentry version optional but checks any version supplied', async () => {
+    const { tx, revise } = performanceRevision({ intakeType: 'reentry' });
+    await expect(revise(2)).rejects.toThrow(ConflictException);
+    await expect(revise()).resolves.toMatchObject({ requestVersion: 4, performanceReviewStatus: 'pending' });
+    expect(tx.employeeDataChangeRequest.findFirst).not.toHaveBeenCalled();
+    expect(tx.employeeDataChangeRequest.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not allow a reviewer without lifecycle management to resubmit', async () => {
+    const { actor, tx, revise } = performanceRevision();
+    actor.hrCapabilities = ['employee_archive_review'];
+    await expect(revise(3)).rejects.toMatchObject({ status: 403 });
+    expect(tx.employeeDataChangeRequest.findUnique).not.toHaveBeenCalled();
   });
 
   it('accepts the minimal performance-only HTTP payload but still validates the manager UUID', async () => {
@@ -125,6 +212,11 @@ describe('EmployeeOnboardingService', () => {
     const metadata: any = { type: 'body', metatype: ReviseEmployeeReentryDto };
     await expect(pipe.transform({ performanceOnly: true, performanceManagerId: '22222222-2222-4222-8222-222222222222' }, metadata)).resolves.toMatchObject({ performanceOnly: true });
     await expect(pipe.transform({ performanceOnly: true, performanceManagerId: 'bad-id' }, metadata)).rejects.toThrow();
+    await expect(pipe.transform({ performanceOnly: true, expectedRequestVersion: 3 }, metadata))
+      .resolves.toMatchObject({ expectedRequestVersion: 3 });
+    for (const expectedRequestVersion of [null, '3', 0, -1, 1.5]) {
+      await expect(pipe.transform({ performanceOnly: true, expectedRequestVersion }, metadata)).rejects.toThrow();
+    }
   });
   it('submits reentry for the same user and reserves a new number', async () => {
     const user = {

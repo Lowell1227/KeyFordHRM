@@ -789,6 +789,30 @@ describe('EmployeeArchivesService', () => {
     expect(applyArchiveChange).toHaveBeenCalledWith(tx, 'review-1', hrOperator);
   });
 
+  it('归属并发冲突整批回滚时说明未保存，连接中断不能推定未保存', async () => {
+    const lost = new Error('connection lost');
+    const transaction = jest.fn().mockRejectedValueOnce({ code: 'P2034' }).mockRejectedValueOnce(lost);
+    const service = new EmployeeArchivesService({ $transaction: transaction } as any);
+    const assign = () => service.submitDepartmentAssignments(['a'], 'target', hrOperator, true);
+    await expect(assign()).rejects.toMatchObject({ status: 409, message: expect.stringContaining('整批未保存') });
+    await expect(assign()).rejects.toBe(lost);
+    expect(transaction).toHaveBeenCalledTimes(2);
+  });
+
+  it('未分配人员核对后有人已归属其他部门时整批不覆盖；同一目标的重试不重复更新', async () => {
+    const tx = {
+      department: { findUnique: jest.fn().mockResolvedValue({ isActive: true }) },
+      user: { findMany: jest.fn().mockResolvedValueOnce([{ id: 'a', deptId: null }, { id: 'b', deptId: 'other' }])
+        .mockResolvedValueOnce([{ id: 'a', deptId: 'target' }]) },
+      employeeDataChangeRequest: { findMany: jest.fn() },
+    };
+    const service = new EmployeeArchivesService({ $transaction: (fn: Function) => fn(tx) } as any);
+    await expect(service.submitDepartmentAssignments(['a', 'b'], 'target', hrOperator, true))
+      .rejects.toThrow('有员工已归属其他部门');
+    await expect(service.submitDepartmentAssignments(['a'], 'target', hrOperator, true)).resolves.toMatchObject({ submitted: 0 });
+    expect(tx.employeeDataChangeRequest.findMany).not.toHaveBeenCalled();
+  });
+
   it('手工新增员工只创建待审核申请，审核前不创建正式账号', async () => {
     const userCreate = jest.fn();
     const tx = {

@@ -1,5 +1,5 @@
 import type { RecruitmentDemandEvent, RecruitmentDemandView } from '@/types/recruitment-demand.types';
-import { demandEventLabel, DEMAND_TRACKING_LABELS } from './demand-presentation';
+import { demandEventLabel, DEMAND_TRACKING_LABELS, isLocalDemand } from './demand-presentation';
 
 export interface DemandHistoryEntry {
   id: string;
@@ -74,7 +74,8 @@ export function demandSteps(value: Pick<RecruitmentDemandView, 'sourceKind' | 's
   Partial<Pick<RecruitmentDemandView, 'trackingState' | 'deletedAt' | 'approvedAt' | 'events'>>): DemandStep[] {
   const steps: DemandStep[] = ['提出需求', '审核需求', '开展招聘', '登记结果']
     .map(title => ({ title, state: 'pending', description: '未办理' }));
-  const approved = value.sourceState === 'approved' || Boolean(value.approvedAt);
+  const local = isLocalDemand(value);
+  const approved = value.sourceState === 'approved' || (value.approvedAt && (value.sourceState === 'withdrawn' || value.deletedAt));
   steps[0] = { title: '提出需求', state: value.sourceState === 'draft' ? 'current' : 'done',
     description: value.sourceState === 'draft' ? '待提交' : '已提交' };
   if (approved) {
@@ -86,11 +87,15 @@ export function demandSteps(value: Pick<RecruitmentDemandView, 'sourceKind' | 's
       steps[2].description = '已办理';
       steps[3] = { title: '登记结果', state: 'done', description: value.trackingState === 'filled' ? '已招满' : '已取消招聘' };
     }
+  } else if (value.sourceState === 'rejected') {
+    steps[1] = { title: '审核需求', state: local ? 'current' : 'stopped', description: local ? '已退回，待修改' : '已拒绝' };
+  } else if (!local && value.sourceState === 'unknown') {
+    steps[0].description = '已同步';
+    steps[1] = { title: '审核需求', state: 'current', description: '待核实' };
   } else if (value.sourceState === 'unknown') {
     steps[0] = { title: '提出需求', state: 'current', description: '待核对' };
-  } else if (value.sourceState !== 'draft') {
-    steps[1] = { title: '审核需求', state: 'current', description:
-      value.sourceState === 'pending' ? '待审核' : value.sourceState === 'rejected' ? '已退回，待修改' : '待核对' };
+  } else if (value.sourceState === 'pending') {
+    steps[1] = { title: '审核需求', state: 'current', description: local ? '待审核' : '审批中' };
   }
   if (value.sourceState === 'withdrawn' || value.deletedAt) {
     const active = steps.find(step => step.state === 'current') || steps[1]!;

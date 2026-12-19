@@ -1604,6 +1604,7 @@ export class EmployeeArchivesService {
     userIds: string[],
     departmentId: string,
     operator: AuthUser,
+    expectUnassigned = false,
   ): Promise<{ submitted: number }> {
     if (!hasHrCapability(operator, 'employee_archive_edit')) throw new ForbiddenException('无权限编辑员工档案');
     const uniqueUserIds = [...new Set(userIds)];
@@ -1624,6 +1625,9 @@ export class EmployeeArchivesService {
       });
       if (users.length !== uniqueUserIds.length) {
         throw new BadRequestException({ code: ERROR_CODE.CONFLICT, message: '部分员工不存在或已停用，请刷新后重试' });
+      }
+      if (expectUnassigned && users.some(user => user.deptId !== null && user.deptId !== departmentId)) {
+        throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '有员工已归属其他部门，请刷新名单重新核对。' });
       }
       const changedUserIds = users.filter((user) => user.deptId !== departmentId).map((user) => user.id);
       if (changedUserIds.length === 0) return { submitted: 0, submittedRequestIds: [] as string[] };
@@ -1660,6 +1664,11 @@ export class EmployeeArchivesService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }).then((result) => {
       const reviewOutcome = 'not_required' as const;
       return { submitted: result.submitted, reviewOutcome };
+    }).catch(error => {
+      if (this.record(error).code === 'P2034') {
+        throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '归属更新冲突，整批未保存，请刷新名单重新核对。' });
+      }
+      throw error;
     });
   }
 

@@ -221,7 +221,7 @@ async function submit() {
   const submittingPerformanceOnly = performanceOnly.value;
   try {
     const request = currentRequest.value
-      ? await employeeArchivesApi.reviseReentry(currentRequest.value.id, submittingPerformanceOnly ? { performanceOnly: true, performanceManagerId: form.performanceManagerId } : body())
+      ? await employeeArchivesApi.reviseReentry(currentRequest.value.id, submittingPerformanceOnly ? { performanceOnly: true, performanceManagerId: form.performanceManagerId, expectedRequestVersion: currentRequest.value.requestVersion } : body())
       : await employeeArchivesApi.createReentry(props.employee.id, body());
     if (session !== generation) return;
     currentRequest.value = request;
@@ -307,7 +307,7 @@ async function cancelRequest(reason: string) {
     <template #footer>
       <el-button @click="close">关闭</el-button>
       <el-button v-if="canCancel" :loading="cancelling" :disabled="saving" @click="cancelDialogVisible = true">取消本次入职</el-button>
-      <el-button v-if="canEdit" type="primary" :loading="saving" :disabled="loading || cancelling || !!loadError" @click="submit">提交</el-button>
+      <el-button v-if="canEdit" type="primary" :loading="saving" :disabled="loading || cancelling || !!loadError" @click="submit">{{ performanceOnly ? '重新提交绩效关系' : '提交' }}</el-button>
     </template>
   </el-drawer>
 </template>
