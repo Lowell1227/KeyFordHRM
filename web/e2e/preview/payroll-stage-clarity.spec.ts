@@ -329,7 +329,7 @@ test('同一步并排显示待办与已完成，公司事项全部可见', async
   await flow.getByRole('button', { name: '收起事项', exact: true }).click();
   await expect(flow.getByRole('button', { name: '展开事项', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await expect(body).toBeHidden(); await expect(tasks).toBeHidden();
-  await expect(page.getByTestId('workspace-next-step')).toBeHidden();
+  await expect(page.getByTestId('workspace-next-step')).toBeVisible();
   await expect(flow.getByRole('navigation', { name: '工资办理步骤' })).toBeVisible();
   await expect(flow.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /核对结果/ })).toBeEnabled();
   await expect(results).toBeVisible(); await expect(search).toHaveValue(name); await expect(issues).toBeChecked();
@@ -349,11 +349,11 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   await page.goto(`/payroll/monthly?month=2026-10&stage=prepare&subjectId=${company!.id}`);
   await settled(page);
   const guide = page.getByTestId('payroll-preparation-guide');
-  const nextStep = guide.getByTestId('preparation-next-step');
+  const nextStep = page.getByTestId('preparation-next-step');
   const prepareTab = page.getByRole('navigation', { name: '工资办理步骤' }).getByRole('button', { name: /准备资料/ });
   await expect(prepareTab.locator('.process-status')).toHaveText('已就绪');
   await expect(guide.getByText('待税后核算', { exact: true })).toBeVisible();
-  await expect(guide.getByText(/资料已就绪/)).toHaveCount(1, { timeout: 3000 });
+  await expect(page.getByTestId('payroll-flow-panel').getByText(/资料已就绪/)).toHaveCount(1, { timeout: 3000 });
   await expect(nextStep.getByText(/资料已就绪/)).toBeVisible();
   await expect(nextStep).toContainText(/计算实发工资.*社保.*公积金.*个税/);
   await expect(nextStep).not.toContainText('累计期初');
@@ -367,7 +367,8 @@ test('单公司资料就绪只在清单底部提示，与下一步同区', async
   const flow = page.getByTestId('payroll-flow-panel'), data = page.getByTestId('payroll-month-data');
   const originalURL = page.url();
   await flow.getByRole('button', { name: '收起事项', exact: true }).click();
-  await expect(page.getByTestId('workspace-flow-body')).toBeHidden(); await expect(nextStep).toBeHidden();
+  await expect(page.getByTestId('workspace-flow-body')).toBeHidden(); await expect(nextStep).toBeVisible();
+  await expect(nextStep.getByRole('button')).toBeEnabled();
   await data.getByRole('button', { name: '查看本月发薪名单', exact: true }).click();
   const drawer = page.getByRole('dialog', { name: '本月发薪名单', exact: true });
   const roster = drawer.getByTestId('monthly-roster');

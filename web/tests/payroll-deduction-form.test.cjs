@@ -38,3 +38,32 @@ test('December contributions paid in January allow external prior withholding; l
   settings.ledger.priorHousingFund='0';
   assert.ok(!deductionFormErrors(settings,'2036-02-10')['ledger.priorHousingFund']);
 });
+
+test('cleared Element Plus dates produce field errors without throwing, and rule periods must cover their reference dates', () => {
+  const { emptyDeductionSettings, deductionDraftErrors } = load();
+  const settings = emptyDeductionSettings();
+  const draft = { subjectId: 'subject', employeeId: 'employee', payDate: null, settings };
+  settings.ledger.startDate = null;
+  settings.socialInsurance.contributionDate = null;
+  const invalid = deductionDraftErrors(draft);
+  assert.ok(invalid.payDate);
+  assert.ok(invalid['ledger.startDate']);
+  assert.ok(invalid['socialInsurance.contributionDate']);
+
+  draft.payDate = '2037-02-10';
+  settings.ledger.startDate = '2037-01-01';
+  Object.assign(settings.socialInsurance, { contributionDate: '2037-01-31', effectiveFrom: '2037-02-01', effectiveTo: null });
+  Object.assign(settings.housingFund, { contributionDate: '2037-01-31', effectiveFrom: '2037-01-01', effectiveTo: '2037-01-30' });
+  Object.assign(settings.tax, { effectiveFrom: '2037-01-01', effectiveTo: '2037-02-09' });
+  const uncovered = deductionDraftErrors(draft);
+  assert.ok(uncovered['socialInsurance.effectiveFrom']);
+  assert.ok(uncovered['housingFund.effectiveTo']);
+  assert.ok(uncovered['tax.effectiveTo']);
+  settings.socialInsurance.effectiveFrom = '2037-01-31';
+  settings.housingFund.effectiveTo = '2037-01-31';
+  settings.tax.effectiveTo = '2037-02-10';
+  const covered = deductionDraftErrors(draft);
+  assert.ok(!covered['socialInsurance.effectiveFrom']);
+  assert.ok(!covered['housingFund.effectiveTo']);
+  assert.ok(!covered['tax.effectiveTo']);
+});

@@ -132,10 +132,10 @@ test('工资资料分开本月办理和记录，明确本人送审与主管审�
   await expect(page.getByTestId('business-list-page')).toHaveAttribute('aria-busy', 'false');
   await expect(page.getByRole('tab', { name: '工资标准', exact: true })).toHaveAttribute('aria-selected', 'true');
   const task = page.getByTestId('payroll-material-task'), filters = page.getByTestId('payroll-material-records');
-  await expect(task.getByRole('heading', { name: '本月办理', exact: true })).toBeVisible();
+  await expect(task.getByRole('heading', { name: '个人工资标准与绩效', exact: true })).toBeVisible();
   await expect(task.getByText('本月工资标准与绩效已齐', { exact: true })).toBeVisible();
-  await expect(task).toContainText(/待我送审\s*0\s*份/);
-  await expect(task).toContainText(/待主管审核\s*0\s*份/);
+  await expect(task).not.toContainText(/待我送审\s*0\s*份/);
+  await expect(task).not.toContainText(/待主管审核\s*0\s*份/);
   await expect(filters.getByRole('heading', { name: '工资标准记录', exact: true })).toBeVisible();
   await expect(page.locator('summary').filter({ hasText: '相关办理' })).toHaveCount(0);
   await expect(filters.getByRole('radio', { name: '本月已发布', exact: true })).toBeChecked();
@@ -156,7 +156,8 @@ test('工资资料分开本月办理和记录，明确本人送审与主管审�
     await expect(row).toContainText('第 1 版');
   }
   if (info.project.name !== 'mobile') await expect(page.getByRole('columnheader', { name: '修订版本', exact: true })).toBeVisible();
-  await expect(page.getByText(/每次保存新草稿会增加一版/)).toBeVisible();
+  await expect(task).toContainText('本月可沿用有效的个人工资标准');
+  await expect(page.getByTestId('payroll-material-usage')).not.toHaveAttribute('open', '');
   const evidence = page.getByRole('button', { name: '查看依据', exact: true }).filter({ visible: true }).first();
   await evidence.click();
   const detail = page.getByRole('dialog', { name: '版本依据', exact: true });
@@ -167,7 +168,7 @@ test('工资资料分开本月办理和记录，明确本人送审与主管审�
   await expect(page.getByText('本月暂无待我送审资料', { exact: true }).filter({ visible: true })).toBeVisible(); await expect(records).toHaveCount(0);
   await filters.getByText('待主管审核', { exact: true }).click();
   await expect(filters.getByRole('radio', { name: '待主管审核', exact: true })).toBeChecked(); await expect(records).toHaveCount(0);
-  await expect(task).toContainText(/待我送审\s*0\s*份/); await expect(task).toContainText(/待主管审核\s*0\s*份/);
+  await expect(task).not.toContainText(/待我送审\s*0\s*份/); await expect(task).not.toContainText(/待主管审核\s*0\s*份/);
   await filters.getByText('全部记录', { exact: true }).click(); await expect(records).toHaveCount(2);
   await page.screenshot({ path: info.outputPath('salary-standard-revisions.png'), fullPage: true, animations: 'disabled' });
   await page.goto(`/payroll/standards?month=2026-11&subjectId=${company!.id}&tab=standards`);
@@ -181,7 +182,7 @@ test('工资资料分开本月办理和记录，明确本人送审与主管审�
   expect(new URL(roster.url()).searchParams.get('subjectId')).toBe(company!.id);
   expect(new URL(roster.url()).searchParams.get('month')).toBe('2026-11');
   await roster.close();
-  await task.getByRole('button', { name: '查看工资规则', exact: true }).click();
+  await page.getByRole('tab', { name: '工资规则', exact: true }).click();
   await expect(filters.getByRole('heading', { name: '工资规则记录', exact: true })).toBeVisible();
   await page.getByRole('tab', { name: '工资标准', exact: true }).click();
   await expect(filters.getByRole('heading', { name: '工资标准记录', exact: true })).toBeVisible();

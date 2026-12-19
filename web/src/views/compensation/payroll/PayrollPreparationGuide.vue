@@ -4,37 +4,28 @@ import type { WorkspaceCompany } from './payroll-workspace';
 import PayrollTaskCounts from './PayrollTaskCounts.vue';
 import PayrollTaskGuideDrawer from './PayrollTaskGuideDrawer.vue';
 import PayrollTaskSection from './PayrollTaskSection.vue';
-import PayrollNextStep from './PayrollNextStep.vue';
-import { currentPreparationTask, preparationCompanyState, preparationNextState, preparationTaskCounts, preparationTopics } from './payroll-preparation';
+import { currentPreparationTask, preparationGroup, preparationTopics } from './payroll-preparation';
 import type { PreparationTaskItem } from './payroll-preparation';
 
 const props = defineProps<{ companies: WorkspaceCompany[]; suspended: boolean }>();
-const emit = defineEmits<{ 'open-task': [item: PreparationTaskItem, group: string]; 'show-calculation': [] }>();
+const emit = defineEmits<{ 'open-task': [item: PreparationTaskItem, group: string] }>();
 const checking = computed(() => props.suspended || props.companies.some(company => company.state === 'loading'));
 const sections = [...preparationTopics, { key: 'parameters', title: '提交资料与主管审核' }];
-const groups = computed(() => checking.value ? [] : sections.map(topic => {
-  const states = props.companies.map(company => preparationCompanyState(company, topic.key));
-  const rows = states.filter(row => row.status !== 'restricted');
-  return { ...topic, rows,
-    restricted: states.filter(row => row.status === 'restricted').map(row => row.companyName),
-    reviewsClear: topic.key === 'parameters' && rows.length > 0 && rows.every(row => row.decision === 'complete'),
-    counts: preparationTaskCounts(props.companies, topic.key) };
-}));
+const groups = computed(() => checking.value ? [] : sections.map(topic => ({
+  ...topic, ...preparationGroup(props.companies, topic.key),
+})));
 const visibleGroups = computed(() => groups.value.filter(group => group.rows.length));
 const restrictedTopics = computed(() => groups.value.filter(group => !group.rows.length && group.restricted.length).map(group => group.title));
 const countsKnown = computed(() => props.companies.some(company => company.state === 'ready'));
-const nextState = computed(() => preparationNextState(props.suspended ? [] : props.companies));
-const canCalculate = computed(() => !props.suspended && nextState.value.ready);
 const guideOpen = ref(false), guideKey = ref('');
 const guideTopic = computed(() => preparationTopics.find(topic => topic.key === guideKey.value));
 const guideTitle = computed(() => (guideTopic.value?.title || '提交资料与主管审核') + '办理说明');
-const guideActionable = computed(() => !props.suspended && props.companies.some(company => preparationCompanyState(company, guideKey.value).canAct));
+const guideActionable = computed(() => groups.value.find(group => group.key === guideKey.value)?.rows.some(row => row.canAct));
 watch(() => [props.suspended, props.companies.map(row => `${row.subject.id}:${row.summary?.month ?? ''}`).join('|')], () => { guideOpen.value = false; guideKey.value = ''; });
 function openTask(item: PreparationTaskItem, group: string) {
   const current = currentPreparationTask(props.companies, item, props.suspended);
   if (current) emit('open-task', current, group);
 }
-function showCalculation() { if (canCalculate.value) emit('show-calculation'); }
 function showGuide(key: string) { if (!props.suspended) { guideKey.value = key; guideOpen.value = true; } }
 function tone(status: string, decision: string): 'success' | 'warning' | 'info' { return status === 'complete' ? 'success' : decision === 'you' || ['blocked', 'unavailable'].includes(status) ? 'warning' : 'info'; }
 </script>
@@ -76,7 +67,6 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
       </li>
     </ol>
     <p v-if="restrictedTopics.length" class="task-meta">无查看权限 · {{ restrictedTopics.join('、') }}</p>
-    <PayrollNextStep v-if="canCalculate" :message="nextState.detail" label="下一步：工资总表" :disabled="suspended" data-testid="preparation-next-step" @advance="showCalculation" />
     <PayrollTaskGuideDrawer v-model="guideOpen" :title="guideTitle">
       <template v-if="guideTopic">
         <p>{{ guideActionable ? '按公司选择待办事项。' : '以下说明适用于新增或修改资料。' }}</p>

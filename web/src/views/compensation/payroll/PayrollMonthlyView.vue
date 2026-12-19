@@ -46,12 +46,12 @@ const stages = computed(() => workspaceStages.map(item => ({ ...item,
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const nextStep = computed(() => {
-  if (detailOpen.value || stage.value === 'prepare') return undefined;
+  if (detailOpen.value) return undefined;
   const next = payrollStageNext(rows.value, stage.value, issueCounts.value);
   if (!next) return undefined;
   const label = stages.value.find(item => item.key === next.stage)!.label;
   if (error.value) return { ...next, label, disabled: true, message: '请核对发薪公司后重试。' };
-  if (suspended.value) return { ...next, label, disabled: true, message: '正在读取所选公司的办理状态。' };
+  if (suspended.value || loading.value) return { ...next, label, disabled: true, message: '正在读取所选公司的办理状态。' };
   return { ...next, label };
 });
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
@@ -66,13 +66,28 @@ watch([loading, suspended], async ([pending, blocked]) => {
   const id = returnRow;
   returnRow = null;
   await nextTick();
+  focusTask(id);
+}, { immediate: true, flush: 'post' });
+
+function focusTask(id: string) {
   const row = Array.from(flowPanel.value?.querySelectorAll<HTMLElement>('[data-return-row]') ?? [])
     .find(element => element.dataset.returnRow === id);
   if (row) {
     row.scrollIntoView({ block: 'center' });
     row.focus({ preventScroll: true });
   }
-}, { immediate: true, flush: 'post' });
+}
+
+async function locatePrimary() {
+  const task = prepareAction.value?.primary;
+  if (!task || drawerOpen.value) return;
+  flowExpanded.value = true;
+  await nextTick();
+  if (task === prepareAction.value?.primary) {
+    focusTask(task.subjectId + '.' + (task.key === 'calculation' ? 'deductions' : task.key));
+  }
+}
+
 function selectStage(value: WorkspaceStage) {
   if (drawerOpen.value) return;
   flowExpanded.value = true;
@@ -208,27 +223,30 @@ function detailContext(value: { subjectId: string; month: string }) {
           </header>
 
           <div v-if="prepareAction" class="workspace-action" data-testid="payroll-primary">
-            <div><div class="action-title"><span>待我经办</span><strong>{{ prepareAction.title }}</strong></div>
+            <div><div class="action-title"><span>待我经办</span><strong>{{ prepareAction.title }}</strong>
+                <el-button v-if="!prepareAction.combined && rows.length > 1" link type="primary"
+                  :disabled="drawerOpen" @click="locatePrimary">定位事项</el-button>
+              </div>
               <p>{{ prepareAction.note }}</p>
             </div>
             <el-button type="primary" :disabled="drawerOpen" @click="openPrimary">{{ prepareAction.label }}</el-button>
           </div>
           <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!showFlow" :aria-label="activeStage.label">
             <div v-if="!error" data-testid="workspace-tasks">
-              <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || drawerOpen" @open-task="openTask" @show-calculation="selectStage('calculate')" />
+              <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || drawerOpen" @open-task="openTask" />
               <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen"
                 :issue-counts="issueCounts" @open-issues="openIssues" @show-preparation="selectStage('prepare')"
                 @open-task="openTask" @return-calculation="selectStage('calculate')" />
             </div>
-            <PayrollNextStep
-              v-if="nextStep"
-              data-testid="workspace-next-step"
-              :message="nextStep.message"
-              :label="`下一步：${nextStep.label}`"
-              :disabled="nextStep.disabled"
-              @advance="advanceStage"
-            />
           </section>
+          <PayrollNextStep
+            v-if="nextStep"
+            :data-testid="stage === 'prepare' ? 'preparation-next-step' : 'workspace-next-step'"
+            :message="nextStep.message"
+            :label="`下一步：${nextStep.label}`"
+            :disabled="drawerOpen || nextStep.disabled"
+            @advance="advanceStage"
+          />
         </section>
 
         <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-data workspace-results-section" data-testid="payroll-month-data" aria-labelledby="payroll-data-title">
@@ -303,7 +321,9 @@ function detailContext(value: { subjectId: string; month: string }) {
   min-height: 44px;
 }
 .workspace-flow-heading .el-button { min-height: 36px; }
-.workspace-flow-body { min-width: 0; padding: 0 var(--workspace-inline-padding) 14px; }
+.workspace-flow-body { min-width: 0; padding: 0 var(--workspace-inline-padding) 12px; }
+.workspace-flow > .payroll-next-step { margin: 12px var(--workspace-inline-padding) 14px; }
+.workspace-flow-body:not([hidden]) + .payroll-next-step { margin-top: 0; }
 .workspace-flow-body:empty { display: none; }
 .workspace-process { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 4px; overflow-x: auto; }
 .workspace-process button { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 12px 8px 14px; border: 0; border-bottom: 3px solid transparent; background: none; color: var(--el-text-color-regular); text-align: left; cursor: pointer; font: inherit; }
@@ -366,12 +386,18 @@ h2 { font-size: 16px; margin: 0; line-height: 24px; }
 .workspace-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 14px var(--workspace-inline-padding); font-size: 13px; line-height: 22px; border: 1px solid var(--el-color-danger-light-8); border-radius: 8px; }.workspace-feedback.is-error { color: var(--el-color-danger-dark-2); background: var(--el-color-danger-light-9); }
 .payroll-workspace p, .payroll-workspace strong, .payroll-workspace span { min-width: 0; overflow-wrap: anywhere; }.payroll-workspace :deep(.el-button > span) { white-space: normal; overflow-wrap: anywhere; }
 @media (max-width: 768px) {
-  .workspace-company-history :deep(.el-button) { min-height: 32px; }
+  .workspace-field:first-child > span { display: flex; align-items: center; min-height: 44px; }
+  .workspace-company-history :deep(.el-button) { min-height: 44px; }
   .workspace-action { align-items: stretch; flex-direction: column; }
-  .workspace-action .el-button { min-height: 42px; }
+  .workspace-action .el-button { min-height: 44px; }
   .workspace-role { width: 100%; padding: 0; border: none; }
   .payroll-workspace { --workspace-inline-padding: 14px; }
-  .workspace-field, .workspace-field:first-child { width: calc(50% - 6px); }.workspace-filters > .el-button { min-height: 40px; }
+  .workspace-header { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 8px 12px; }
+  .workspace-filters { display: contents; }
+  .workspace-field, .workspace-field:first-child { width: 100%; min-width: 0; }
+  .workspace-filters > .el-button { grid-area: 2 / 2; justify-self: end; align-self: center; min-height: 44px; }
+  .workspace-context { grid-area: 2 / 1 / 3 / -1; margin: 0 88px 0 0; min-height: 44px; gap: 2px 8px; }
+  .workspace-context strong { font-size: 14px; }
   .workspace-flow-heading { min-height: 52px; }
   .workspace-flow-heading .el-button { min-height: 44px; }
   .workspace-process { grid-template-columns: repeat(3,minmax(0,1fr)); }.workspace-process button { min-height: 64px; padding: 6px 2px; gap: 4px; }

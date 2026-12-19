@@ -107,7 +107,7 @@ test('tax groups are collapsed initially except opening, and errors expand their
 test('batch preparation previews all drafts and saves sequentially without submitting or approving them', async t => {
   const people = [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }, { id: 'bob', name: 'Fictional Bob', employeeNo: 'F002' }], calls = [];
   const view = await mount(t, 'PayrollDeductionBatchEditor.vue', { modelValue: true, subjectId: 'subject', month: '2037-02', employees: people, profiles: [] }, {
-    deductionProfiles: async () => [], createDeductionProfile: async input => { calls.push(input.employeeId); return { id: `saved-${input.employeeId}` }; },
+    deductionProfiles: async () => [], employees: async () => people, createDeductionProfile: async input => { calls.push(input.employeeId); return { id: `saved-${input.employeeId}` }; },
     submitParameter: async () => { throw new Error('must not auto-submit'); }, decideParameter: async () => { throw new Error('must not auto-approve'); },
   });
   view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice', 'bob']; view.vm.prepare();
@@ -125,4 +125,84 @@ test('batch save rechecks existing profiles before any creation and keeps confli
   });
   view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice']; view.vm.prepare(); view.vm.drafts[0].settings = settings(); view.vm.preview();
   await view.vm.saveAll(); assert.equal(saves, 0); assert.equal(view.vm.phase, 'preview'); assert.match(view.vm.rowErrors[0].payDate, /已有资料/);
+});
+
+test('preview opens the affected employee for correction and revalidates without losing another employee’s data', async t => {
+  const people = [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }, { id: 'bob', name: 'Fictional Bob', employeeNo: 'F002' }], calls = [];
+  const view = await mount(t, 'PayrollDeductionBatchEditor.vue', { modelValue: true, subjectId: 'subject', subjectName: 'Fictional Company', month: '2037-02', employees: people, profiles: [] }, {
+    deductionProfiles: async () => [], employees: async () => people, createDeductionProfile: async input => { calls.push(input.employeeId); return { id: input.employeeId }; },
+  });
+  view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice', 'bob']; view.vm.prepare();
+  for (const draft of view.vm.drafts) draft.settings = settings();
+  view.vm.drafts[0].settings.tax.opening.confirmed = false;
+  const other = JSON.stringify(view.vm.drafts[1]);
+  view.vm.preview(); await vue.nextTick();
+  assert.ok(view.vm.issueCount > 0);
+  await view.vm.editRow(0, 'tax');
+  assert.equal(view.vm.rowReadonly, false);
+  assert.equal(view.vm.rowSection, 'tax');
+  view.vm.activeDraft.settings.tax.opening.confirmed = true;
+  view.vm.keepRow();
+  assert.equal(view.vm.phase, 'preview'); assert.equal(view.vm.issueCount, 0);
+  assert.equal(JSON.stringify(view.vm.drafts[1]), other);
+  await view.vm.saveAll(); assert.deepEqual(calls, ['alice', 'bob']);
+});
+
+test('batch rechecks monthly roster before posting and does not clear stale-scope errors after editing', async t => {
+  const people = [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }];
+  let saves = 0;
+  const view = await mount(t, 'PayrollDeductionBatchEditor.vue', { modelValue: true, subjectId: 'subject', month: '2037-02', employees: people, profiles: [] }, {
+    deductionProfiles: async () => [], employees: async () => [],
+    createDeductionProfile: async () => { saves++; return { id: 'unexpected' }; },
+  });
+  view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice']; view.vm.prepare(); view.vm.drafts[0].settings = settings();
+  view.vm.preview(); await view.vm.saveAll();
+  assert.equal(saves, 0); assert.match(view.vm.rowErrors[0].employeeId, /范围已变化/);
+  await view.vm.editRow(0, 'tax'); view.vm.keepRow();
+  assert.match(view.vm.rowErrors[0].employeeId, /范围已变化/);
+});
+
+test('personal repairs reset confirmation only after actual changes and allow explicit reconfirmation', async t => {
+  const people = [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }];
+  const view = await mount(t, 'PayrollDeductionBatchEditor.vue', { modelValue: true, subjectId: 'subject', month: '2037-02', employees: people, profiles: [] });
+  view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice']; view.vm.prepare();
+  view.vm.drafts[0].settings = settings(); view.vm.preview();
+  await view.vm.editRow(0, 'identity');
+  view.vm.activeDraft.payDate = '2037-02-11';
+  assert.equal(view.vm.activeDraft.settings.tax.opening.confirmed, false);
+  view.vm.keepRow(); assert.ok(view.vm.rowErrors[0]['tax.opening.confirmed']);
+  await view.vm.editRow(0, 'tax');
+  view.vm.activeDraft.settings.tax.opening.confirmed = true;
+  view.vm.activeDraft.settings.tax.opening.income = '1200';
+  assert.equal(view.vm.activeDraft.settings.tax.opening.confirmed, false);
+  view.vm.activeDraft.settings.tax.opening.confirmed = true;
+  view.vm.activeDraft.settings.tax.opening.evidenceRef = 'new fictional evidence';
+  assert.equal(view.vm.activeDraft.settings.tax.opening.confirmed, false);
+  view.vm.activeDraft.settings.tax.opening.confirmed = true;
+  view.vm.activeDraft.settings.tax.opening.income = '1200';
+  assert.equal(view.vm.activeDraft.settings.tax.opening.confirmed, true);
+  view.vm.keepRow(); assert.equal(view.vm.issueCount, 0);
+  await view.vm.editRow(0, 'contributions');
+  view.vm.activeDraft.settings.socialInsurance.contributionDate = null;
+  view.vm.keepRow();
+  assert.ok(view.vm.rowErrors[0]['socialInsurance.contributionDate']);
+  assert.ok(view.vm.rowErrors[0]['tax.opening.confirmed']);
+});
+
+test('batch can remove stale roster drafts without modifying other people and handles the last removed draft', async t => {
+  const people = [{ id: 'alice', name: 'Fictional Alice', employeeNo: 'F001' }, { id: 'bob', name: 'Fictional Bob', employeeNo: 'F002' }];
+  let currentPeople = [];
+  const view = await mount(t, 'PayrollDeductionBatchEditor.vue', { modelValue: true, subjectId: 'subject', month: '2037-02', employees: people, profiles: [] }, {
+    deductionProfiles: async () => [], employees: async () => currentPeople,
+  });
+  view.vm.preparation.payDate = '2037-02-10'; view.vm.chosen = ['alice', 'bob']; view.vm.prepare();
+  for (const draft of view.vm.drafts) draft.settings = settings();
+  const originalBob = JSON.stringify(view.vm.drafts[1]);
+  view.vm.preview(); await view.vm.saveAll();
+  view.confirm.reject = true; await view.vm.removeUnavailable(0); assert.equal(view.vm.drafts.length, 2);
+  view.confirm.reject = false; await view.vm.removeUnavailable(0);
+  assert.equal(view.vm.phase, 'preview'); assert.equal(JSON.stringify(view.vm.drafts[0]), originalBob);
+  await view.vm.removeUnavailable(0); assert.equal(view.vm.phase, 'people'); assert.deepEqual(view.vm.drafts, []);
+  assert.deepEqual(view.vm.chosen, []);
+  assert.match(view.vm.preparationErrors.people, /本批已无人员/);
 });

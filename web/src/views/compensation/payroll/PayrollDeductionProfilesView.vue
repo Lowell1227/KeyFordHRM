@@ -349,7 +349,7 @@ async function openPendingReview(value: unknown) {
       <el-empty v-if="!visibleRows.length" :description="emptyText"/>
     </template>
     <template #detail>
-      <PayrollDeductionBatchEditor :key="contextKey()" v-model="bulkOpen" :subject-id="subjectId" :month="month" :employees="employees" :profiles="rows" @changed="load" @busy="bulkBusy=$event" />
+      <PayrollDeductionBatchEditor :key="contextKey()" v-model="bulkOpen" :subject-id="subjectId" :subject-name="subjects.find(subject => subject.id === subjectId)?.name" :month="month" :initial-pay-date="actualPayDate" :employees="employees" :profiles="rows" @changed="load" @busy="bulkBusy=$event" />
       <BusinessDetailDrawer :model-value="open" :title="readonly?'扣缴资料':redoSource?'重做扣缴草稿':copySource?'复制本员工扣缴草稿':'扣缴资料草稿'" variant="wide" :saving="busy" :before-close="()=>close(false)" @update:model-value="close">
         <div ref="editorRoot" class="deduction-editor">
           <el-segmented v-model="step" :options="stepOptions" :disabled="busy||unknownSave" class="deduction-steps" />

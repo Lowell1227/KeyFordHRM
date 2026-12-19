@@ -79,7 +79,6 @@ const usage = ref<PayrollMaterialUsage>(), usageError = ref(''), usageExpanded =
 const currentUsage = computed(() => usage.value?.subjectId === subjectId.value && usage.value.month === month.value ? usage.value : undefined);
 const usageTimelines = computed(() => currentUsage.value?.timelines.filter(row => row.kind === (tab.value === 'rules' ? 'rule' : 'standard')
   && (tab.value === 'rules' || !employeeFilter.value || row.employeeId === employeeFilter.value)) ?? []);
-const usageConcern = computed(() => usageTimelines.value.some(row => row.issue || row.segments.some(segment => segment.status !== 'selected')));
 const usageLabel = computed(() => {
   if (usageError.value || !currentUsage.value) return '待核实';
   const segments = usageTimelines.value.flatMap(row => row.segments);
@@ -90,7 +89,6 @@ const usageLabel = computed(() => {
   return ids.size ? `${ids.size} 个版本` : '暂无适用区段';
 });
 watch([subjectId, month, tab], () => { usageExpanded.value = false; });
-watch(usageConcern, value => { if (value) usageExpanded.value = true; });
 function adoption(value: unknown) { return materialRecordUsage(currentUsage.value, value as PayrollStandard | PayrollRule); }
 const usageStatus = (value: PayrollMaterialUsageSegment['status']) => ({ selected: '适用', conflict: '适用冲突', missing: '未覆盖', unverified: '依据待核实', invalid: '关系待核实' }[value]);
 function segmentVersions(segment: PayrollMaterialUsageSegment) {
@@ -115,6 +113,15 @@ function toggleRuleSection(section: RuleSection) {
 async function showDraftError() {
   await nextTick();
   if (typeof document !== 'undefined') document.getElementById('payroll-draft-error')?.scrollIntoView({ block: 'nearest' });
+}
+async function revealStandardIssue() {
+  await nextTick();
+  if (typeof document === 'undefined') return;
+  const field = document.getElementById('payroll-standard-form')?.querySelector<HTMLElement>(
+    '.el-form-item.is-error input:not([disabled]), .el-form-item.is-error textarea:not([disabled])',
+  );
+  field?.scrollIntoView({ block: 'nearest' });
+  field?.focus({ preventScroll: true });
 }
 const recordTitle = computed(() => tab.value === 'standards' ? '工资标准记录' : '工资规则记录');
 const historyPresentation = computed(() => history.value ? { kind: 'config' in history.value ? 'rule' as const : 'standard' as const, snapshot: { ...history.value, effectiveTo: history.value.effectiveTo ?? null }, previousParameterId: null, scopeEmployees: employees.value, manualEmployees: employees.value } : undefined);
@@ -150,6 +157,64 @@ const monthTask = computed(() => {
   const title = ready ? '本月工资标准与绩效已齐' : '本月工资标准与绩效待核对';
   return { title, detail: item.detail, ready, needsRoster: false };
 });
+const currentSavedDraft = computed(() => {
+  const receipt = savedDraft.value;
+  if (!receipt || receipt.kind !== (tab.value === 'rules' ? 'rule' : 'standard')) return;
+  const row = tabRecords.value.find(item => item.id === receipt.row.id && item.version === receipt.row.version && item.status === 'draft');
+  if (!row || !canSubmitDraft(row) || !parameterAppliesInMonth(row, month.value)
+    || ('employeeId' in row && employeeFilter.value && row.employeeId !== employeeFilter.value)) return;
+  return { kind: receipt.kind, row };
+});
+const taskPresentation = computed(() => {
+  if (currentSavedDraft.value) {
+    const row = currentSavedDraft.value.row;
+    const object = 'employeeId' in row ? employeeName(row.employeeId) : '公司工资规则';
+    return { title: '草稿已保存，待送审', detail: `${object} · 主管审核发布后生效。`, action: 'saved' };
+  }
+  if (mine.value.length) {
+    const returned = mine.value.filter(row => row.status === 'returned').length;
+    return { title: returned ? `${returned} 份资料已退回` : `${mine.value.length} 份草稿待送审`,
+      detail: returned ? '查看退回资料，修改并重新送审。' : '核对草稿，送主管审核。', action: 'mine' };
+  }
+  if (waiting.value) {
+    const published = tabRecords.value.some(row => row.status === 'active' && parameterAppliesInMonth(row, month.value));
+    return { title: `${waiting.value} 份资料待主管审核`,
+      detail: published ? '新资料审核发布后生效；本月仍按适用的已发布资料办理。' : '主管审核发布后方可用于算薪，请等待审核。', action: 'waiting' };
+  }
+  if (monthTask.value?.needsRoster) return { ...monthTask.value, action: 'roster' };
+  if (tab.value === 'rules') {
+    if (usageError.value && ruleEvidence.value.records.length) return { title: '本月适用情况读取失败',
+      detail: '请重新读取，核实适用规则后再办理。', action: 'retry' };
+    return { ...ruleEvidence.value, detail: ruleEvidence.value.action === 'standards'
+      ? '工资制度未变时，按生效日期沿用。下一步核对个人工资标准。' : ruleEvidence.value.detail };
+  }
+  if (monthTask.value?.ready) return { ...monthTask.value, detail: '本月可沿用有效的个人工资标准，返回月度工资继续办理。调薪时仅维护变动人员。', action: 'monthly' };
+  if (monthTask.value) {
+    const missing = usageTimelines.value.some(row => row.segments.some(segment => segment.status === 'missing'));
+    const published = standards.value.some(row => row.status === 'active' && parameterAppliesInMonth(row, month.value));
+    return { ...monthTask.value, action: missing || !published ? 'standard' : 'reviewStandards' };
+  }
+  return { title: '本月办理状态待核实', detail: '已保存的资料可查看；请重新读取本月核对结果。', action: 'retry' };
+});
+const showCreateInRecords = computed(() => has('payroll_edit') && !monthTask.value?.needsRoster
+  && tab.value === 'standards' && taskPresentation.value.action !== 'standard');
+const missingRuleSegment = computed(() => {
+  const timeline = currentUsage.value?.timelines.find(row => row.kind === 'rule');
+  if (!timeline || timeline.issue || timeline.segments.some(row => !['selected', 'missing'].includes(row.status))) return;
+  return timeline.segments.find(row => row.status === 'missing');
+});
+const canChangeRule = computed(() => has('payroll_edit') && tab.value === 'rules'
+  && (taskPresentation.value.action === 'standards' || taskPresentation.value.action === 'inspect' && !!missingRuleSegment.value));
+function changeRule() {
+  if (!canChangeRule.value) return;
+  edit('rule');
+  if (taskPresentation.value.action === 'inspect' && missingRuleSegment.value) {
+    rule.value.effectiveFrom = missingRuleSegment.value.from;
+    rule.value.effectiveTo = missingRuleSegment.value.to;
+    baseline = serialized();
+    void revealRuleSection('validity');
+  }
+}
 function showQueue(view: 'mine' | 'waiting') {
   employeeFilter.value = '';
   versionRange.value = view;
@@ -571,6 +636,7 @@ async function save() {
   }
   if (Object.keys(fields).length || formError.value) {
     if (kind.value === 'rule' && firstRuleIssue.value) await revealRuleSection(firstRuleIssue.value, true);
+    else if (kind.value === 'standard') await revealStandardIssue();
     return;
   }
   busy.value = true;
@@ -620,45 +686,42 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
     <template #filters>
       <div class="materials-header">
         <PayrollScope v-model:subject="subjectId" v-model:month="month" :subjects="subjects" :disabled="busy || open" return-to-current-company @refresh="refresh" />
-        <el-tabs v-model="tab" class="materials-tabs">
+      <el-tabs v-model="tab" class="materials-tabs">
           <el-tab-pane label="工资规则" name="rules" />
           <el-tab-pane label="工资标准" name="standards" />
         </el-tabs>
         <section class="materials-task" data-testid="payroll-material-task" aria-labelledby="materials-task-title">
-          <h2 id="materials-task-title">本月办理</h2>
-          <p v-if="!loading && subjectId">{{ tab === 'rules' ? '工资规则决定公司怎么算工资。' : '工资标准记录每个人按什么金额计薪。未调薪时可沿用有效标准。' }}</p>
-          <el-alert v-if="error" :title="error" type="error" :closable="false" />
+          <h2 id="materials-task-title">{{ tab === 'rules' ? '公司计薪与发薪规则' : '个人工资标准与绩效' }}</h2>
+          <template v-if="error">
+            <el-alert :title="error" type="error" :closable="false" />
+            <div><el-button :disabled="loading || busy || open" @click="refresh">重新读取</el-button></div>
+          </template>
           <p v-else-if="loading || !subjectId" role="status">{{ loading ? '正在核对本月资料' : '请选择发薪公司' }}</p>
           <div v-else class="materials-task-content">
-            <div class="materials-task-status" role="status" :data-ready="!savedDraft && monthTask?.ready">
-              <strong v-if="savedDraft">草稿已保存，待送审</strong>
-              <strong v-else>{{ monthTask?.title || '本月办理状态待核实' }}</strong>
-              <p v-if="!savedDraft && monthTask">{{ monthTask.detail }}</p>
+            <div class="materials-task-status" role="status" :data-ready="!currentSavedDraft && monthTask?.ready">
+              <strong>{{ taskPresentation.title }}</strong>
+              <p v-if="taskPresentation.detail">{{ taskPresentation.detail }}</p>
             </div>
             <div class="materials-task-actions">
-              <el-button v-if="savedDraft && canSubmitDraft(savedDraft.row) && ruleReviewSection(savedDraft.row)" type="primary" :disabled="busy || open" @click="completeRuleDraft(savedDraft.row)">补齐送审资料</el-button>
-              <el-button v-else-if="savedDraft && canSubmitDraft(savedDraft.row)" type="primary" :disabled="busy || open" @click="submit(savedDraft.kind, savedDraft.row)">提交主管审核</el-button>
-              <el-button v-else-if="mine.length" type="primary" :disabled="busy || open" @click="showQueue('mine')">查看待送审</el-button>
-              <template v-else-if="monthTask?.needsRoster">
+              <el-button v-if="currentSavedDraft && ruleReviewSection(currentSavedDraft.row)" type="primary" :disabled="busy || open" @click="completeRuleDraft(currentSavedDraft.row)">补齐送审资料</el-button>
+              <el-button v-else-if="currentSavedDraft" type="primary" :disabled="busy || open" @click="submit(currentSavedDraft.kind, currentSavedDraft.row)">提交主管审核</el-button>
+              <el-button v-else-if="taskPresentation.action === 'mine'" type="primary" :disabled="busy || open" @click="showQueue('mine')">{{ mine.some(row => row.status === 'returned') ? '处理退回资料' : '查看待送审' }}</el-button>
+              <el-button v-else-if="taskPresentation.action === 'waiting'" type="primary" :disabled="busy || open" @click="showQueue('waiting')">查看待审核</el-button>
+              <template v-else-if="taskPresentation.action === 'roster'">
                 <RouterLink class="el-button el-button--primary" :to="monthlyRosterTarget(subjectId, month)" target="_blank" rel="noopener noreferrer">核对发薪范围</RouterLink>
-                <el-button @click="tab = 'rules'; versionRange = 'published'">查看工资规则</el-button>
               </template>
-              <template v-else-if="tab === 'rules'">
-                <el-button v-if="ruleEvidence.action === 'create' && has('payroll_edit')" type="primary" :disabled="loading || busy || open" @click="edit('rule')">新增规则</el-button>
-                <el-button v-else-if="ruleEvidence.action === 'supplement' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule', ruleEvidence.source)">补本月日历</el-button>
-                <el-button v-else-if="ruleEvidence.action === 'waiting'" @click="showQueue('waiting')">查看待审核</el-button>
-                <el-button v-else-if="ruleEvidence.action === 'inspect'" @click="showUsage">查看适用情况</el-button>
-                <el-button v-else-if="ruleEvidence.action === 'standards'" @click="tab = 'standards'; versionRange = 'published'">查看工资标准</el-button>
-              </template>
+              <el-button v-else-if="taskPresentation.action === 'create' && has('payroll_edit')" type="primary" :disabled="loading || busy || open" @click="edit('rule')">新增规则</el-button>
+              <el-button v-else-if="taskPresentation.action === 'supplement' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('rule', ruleEvidence.source); revealRuleSection('calendar')">补本月日历</el-button>
+              <el-button v-else-if="taskPresentation.action === 'inspect'" type="primary" @click="showUsage">查看适用情况</el-button>
+              <el-button v-else-if="taskPresentation.action === 'standards'" type="primary" @click="tab = 'standards'; versionRange = 'published'">查看工资标准</el-button>
+              <el-button v-else-if="taskPresentation.action === 'standard' && has('payroll_edit')" type="primary" :disabled="busy || open" @click="edit('standard')">新增工资标准</el-button>
+              <el-button v-else-if="taskPresentation.action === 'reviewStandards'" type="primary" @click="showUsage">核对适用情况</el-button>
+              <el-button v-else-if="taskPresentation.action === 'retry'" type="primary" :disabled="busy || open" @click="refresh">重新读取</el-button>
             </div>
-            <dl class="materials-queues">
-              <div>
-                <dt>待我送审</dt>
-                <dd>{{ mine.length }} 份</dd>
-              </div>
+            <dl v-if="waiting && taskPresentation.action !== 'waiting'" class="materials-queues">
               <div>
                 <dt>待主管审核</dt>
-                <dd><el-button v-if="waiting" link type="primary" @click="showQueue('waiting')">查看 {{ waiting }} 份</el-button><span v-else>0 份</span></dd>
+                <dd><el-button link type="primary" @click="showQueue('waiting')">查看 {{ waiting }} 份</el-button></dd>
               </div>
             </dl>
           </div>
@@ -670,15 +733,13 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
         <el-alert v-if="draftLinkError || releaseError" :title="draftLinkError || releaseError" type="warning" :closable="false" class="materials-record-alert" />
         <div class="materials-record-heading">
           <h2>{{ recordTitle }}</h2>
-          <el-button v-if="has('payroll_edit') && !monthTask?.needsRoster && (tab === 'standards' || ruleEvidence.action !== 'create' || mine.length > 0)" :icon="Plus" :disabled="loading || open || busy" @click="edit(tab === 'standards' ? 'standard' : 'rule')">
-            {{ tab === 'standards' ? '新增工资标准' : '新增规则' }}
-          </el-button>
+          <el-button v-if="showCreateInRecords" :icon="Plus" :disabled="loading || open || busy || !!error" @click="edit('standard')">新增工资标准</el-button>
+          <el-button v-else-if="canChangeRule" :disabled="loading || open || busy || !!error" @click="changeRule">{{ taskPresentation.action === 'inspect' ? '补齐缺失日期' : '变更规则' }}</el-button>
         </div>
         <div class="version-filters">
           <el-segmented v-model="versionRange" :options="[{label:'本月已发布',value:'published'},{label:'待我送审',value:'mine'},{label:'待主管审核',value:'waiting'},{label:'全部记录',value:'all'}]" />
           <el-select v-if="tab==='standards'" v-model="employeeFilter" aria-label="工资标准员工" placeholder="全部员工" filterable clearable><el-option v-for="person in filterEmployees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo ?? ''}`" /></el-select>
         </div>
-        <p class="revision-note">每次保存新草稿会增加一版。算薪按已审核资料和生效日期取用。</p>
         <details ref="usagePanel" class="materials-usage" data-testid="payroll-material-usage" :open="usageExpanded" @toggle="usageExpanded = ($event.target as HTMLDetailsElement).open">
           <summary>本月适用版本 <span>{{ usageLabel }}</span></summary>
           <p class="revision-note">按当前已审资料推算本月适用。已核算工资实际采用的版本，请以对应工资计算记录中的冻结依据为准。</p>
@@ -709,10 +770,18 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
         <el-table-column label="操作" min-width="250" fixed="right"><template #default="{ row }">
           <el-button link type="primary" @click="showHistory(row)">查看依据</el-button>
           <template v-if="canSubmitDraft(row as PayrollStandard | PayrollRule)">
-            <el-button v-if="ruleReviewSection(row as PayrollStandard | PayrollRule)" link type="primary" :disabled="busy" @click="completeRuleDraft(row as PayrollStandard | PayrollRule)">补齐送审资料</el-button>
+            <template v-if="row.status === 'returned'">
+              <el-button link type="primary" :disabled="busy" @click="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">修改退回资料</el-button>
+              <el-dropdown v-if="!ruleReviewSection(row as PayrollStandard | PayrollRule)" :disabled="busy" @command="submit(tab === 'standards' ? 'standard' : 'rule', row)">
+                <el-button link>更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="submit">提交主管审核</el-dropdown-item></el-dropdown-menu></template>
+              </el-dropdown>
+            </template>
+            <el-button v-else-if="ruleReviewSection(row as PayrollStandard | PayrollRule)" link type="primary" :disabled="busy" @click="completeRuleDraft(row as PayrollStandard | PayrollRule)">补齐送审资料</el-button>
             <template v-else>
-              <el-button link type="primary" :disabled="busy" @click="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">重做草稿</el-button>
               <el-button link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
+              <el-dropdown :disabled="busy" @command="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">
+                <el-button link>更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="edit">修改草稿</el-dropdown-item></el-dropdown-menu></template>
+              </el-dropdown>
             </template>
           </template>
           <el-button v-else-if="ownApplication(row)" link type="primary" :disabled="busy" @click="openOwnApplication(row)">查看待审申请</el-button>
@@ -724,10 +793,18 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
       <MobileResultCard v-for="row in rows" :key="row.id"><template #title>{{ 'employeeId' in row ? employeeName(row.employeeId) : '工资规则' }} · 第 {{ row.version }} 版</template><template #status><el-tag class="material-record-status" :type="parameterTone(row.status)" size="small">{{ parameterStatus(row.status) }}</el-tag></template><div>生效期间：{{ row.effectiveFrom.slice(0, 10) }} 至 {{ row.effectiveTo?.slice(0, 10) || '长期' }}</div><div>本月适用：<el-tag :type="adoption(row).tone" size="small">{{ adoption(row).label }}</el-tag></div><div v-if="'fixedMonthly' in row">月标准：{{ row.fixedMonthly ?? '待配置' }}</div><template #actions>
         <el-button link type="primary" @click="showHistory(row)">查看依据</el-button>
         <template v-if="canSubmitDraft(row)">
-          <el-button v-if="ruleReviewSection(row)" link type="primary" :disabled="busy" @click="completeRuleDraft(row)">补齐送审资料</el-button>
+          <template v-if="row.status === 'returned'">
+            <el-button link type="primary" :disabled="busy" @click="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">修改退回资料</el-button>
+            <el-dropdown v-if="!ruleReviewSection(row)" :disabled="busy" @command="submit(tab === 'standards' ? 'standard' : 'rule', row)">
+              <el-button link>更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="submit">提交主管审核</el-dropdown-item></el-dropdown-menu></template>
+            </el-dropdown>
+          </template>
+          <el-button v-else-if="ruleReviewSection(row)" link type="primary" :disabled="busy" @click="completeRuleDraft(row)">补齐送审资料</el-button>
           <template v-else>
-            <el-button link type="primary" :disabled="busy" @click="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">重做草稿</el-button>
             <el-button link type="primary" :disabled="busy" @click="submit(tab === 'standards' ? 'standard' : 'rule', row)">提交主管审核</el-button>
+            <el-dropdown :disabled="busy" @command="redoDraft(tab === 'standards' ? 'standard' : 'rule', row)">
+              <el-button link>更多</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item command="edit">修改草稿</el-dropdown-item></el-dropdown-menu></template>
+            </el-dropdown>
           </template>
         </template>
         <el-button v-else-if="ownApplication(row)" link type="primary" :disabled="busy" @click="openOwnApplication(row)">查看待审申请</el-button>
@@ -739,13 +816,13 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
       <BusinessDetailDrawer :model-value="open" :title="redoSource ? (kind === 'standard' ? '重做工资标准' : '重做工资规则') : (kind === 'standard' ? '工资标准草稿' : '工资规则草稿')" variant="wide" :saving="busy" :before-close="beforeCloseForm" @update:model-value="closeForm">
         <div v-if="open" class="material-draft-context">
           <strong>{{ subjects.find(subject => subject.id === subjectId)?.name }} · {{ draftMonth }}</strong>
-          <p>{{ redoSource ? '新草稿保存后替换原草稿。' : '草稿由直属主管审核后生效。' }}</p>
+          <p>{{ redoSource ? '新草稿保存后替换原草稿。' : kind === 'rule' ? '公司发薪范围、日历、计薪口径及审批适用于生效期间。须主管审核发布。' : '仅适用于所选员工及生效期间。须主管审核发布。' }}</p>
         </div>
         <div v-if="open && newRuleDraft" class="rule-prefill-note" data-testid="payroll-rule-prefill" role="status">
           <template v-if="prefill">
             <strong>已带入 {{ prefill.month }} 已审核规则（第 {{ prefill.version }} 版）的计薪口径</strong>
           </template>
-          <span v-else>已带入所选月份的月初日期。</span>
+          <span v-else>已带入建议生效日期，请按实际适用期间核对。</span>
         </div>
         <p class="form-note" data-testid="payroll-draft-requirements">{{ kind === 'standard' ? '带 * 项为保存草稿必填。月薪金额和绩效工资结构可先留空，算薪前须核实并审核发布。' : '带 * 项为保存草稿必填。标明“送审前填写”的项目可存草稿后再补。' }}</p>
         <el-form label-position="top">
@@ -754,13 +831,13 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <span>请核对{{ failedRuleSections.map(section => ruleSectionLabels[section]).join('、') }}。</span>
             <el-button link type="primary" @click="revealRuleSection(firstRuleIssue!, true)">查看第一处</el-button>
           </div>
-          <template v-if="kind === 'standard'">
+          <section v-if="kind === 'standard'" id="payroll-standard-form">
             <div class="form-grid">
-              <el-form-item label="生效日期" required :error="fields.effectiveFrom"><el-date-picker v-model="standard.effectiveFrom" type="date" value-format="YYYY-MM-DD" /></el-form-item>
-              <el-form-item label="结束日期" :error="fields.effectiveTo"><el-date-picker v-model="standard.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /></el-form-item>
+              <el-form-item label="生效日期" required :error="fields.effectiveFrom"><el-date-picker v-model="standard.effectiveFrom" type="date" value-format="YYYY-MM-DD" @change="delete fields.effectiveFrom" /></el-form-item>
+              <el-form-item label="结束日期" :error="fields.effectiveTo"><el-date-picker v-model="standard.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable placeholder="长期有效" @change="delete fields.effectiveTo" /></el-form-item>
             </div>
             <p v-if="!isLocalPreview && !employees.length" class="form-note" role="status">本月暂无已审核发薪人员。请先提交工资规则中的名单，由直属主管审核发布后再录个人标准。</p>
-            <el-form-item label="员工" required :error="fields.employeeId"><el-select v-model="standard.employeeId" filterable><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
+            <el-form-item label="员工" required :error="fields.employeeId"><el-select v-model="standard.employeeId" filterable @change="delete fields.employeeId"><el-option v-for="person in employees" :key="person.id" :value="person.id" :label="`${person.name} ${person.employeeNo}`" /></el-select></el-form-item>
             <el-form-item label="绩效工资结构">
               <el-select v-model="standard.performanceMode" clearable>
                 <el-option label="含在月薪" value="included_fixed" />
@@ -772,14 +849,14 @@ async function submit(type: 'standard' | 'rule', value: unknown) {
             <p class="form-note">绩效工资结构与固定月标准须在算薪前核实；选择“另计”后，人工绩效金额在公司工资规则中按月填写。</p>
             <div class="form-grid">
               <el-form-item :label="standard.performanceMode === 'included_fixed' ? '固定月标准（已含绩效）' : '固定月标准'" :error="fields.fixedMonthly">
-                <el-input v-model="standard.fixedMonthly" inputmode="decimal" placeholder="未确认" />
+                <el-input v-model="standard.fixedMonthly" inputmode="decimal" placeholder="未确认" @input="delete fields.fixedMonthly" />
               </el-form-item>
               <el-form-item v-if="standard.performanceMode !== 'included_fixed'" label="个人绩效基数（自动关联时使用）" :error="fields.performanceBase">
-                <el-input v-model="standard.performanceBase" inputmode="decimal" placeholder="人工填写绩效金额时可留空" />
+                <el-input v-model="standard.performanceBase" inputmode="decimal" placeholder="人工填写绩效金额时可留空" @input="delete fields.performanceBase" />
               </el-form-item>
             </div>
-            <el-form-item label="确认依据" required :error="fields.evidence"><el-input v-model="standard.evidence" type="textarea" :rows="3" maxlength="500" /></el-form-item>
-          </template>
+            <el-form-item label="确认依据" required :error="fields.evidence"><el-input v-model="standard.evidence" type="textarea" :rows="3" maxlength="500" @input="delete fields.evidence" /></el-form-item>
+          </section>
           <div v-else class="rule-sections" role="group" aria-label="工资规则填写分区">
             <PayrollRuleSection section-id="payroll-rule-validity" :title="ruleSectionLabels.validity" :detail="ruleValiditySummary"
               :expanded="activeRuleSection === 'validity'" :has-error="failedRuleSections.includes('validity')" @toggle="toggleRuleSection('validity')">

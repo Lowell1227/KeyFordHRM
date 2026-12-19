@@ -33,18 +33,21 @@ export function deductionFormErrors(settings: PayrollDeductionSettings, payDate?
   for (const {key} of taxAmountFields) money(`tax.current.${key}`, settings.tax.current[key]);
   if (!settings.tax.opening.confirmed) errors['tax.opening.confirmed'] = '请先核对累计期初及其依据';
   if (settings.ledger) {
-    const ledger = settings.ledger, date = new Date(`${ledger.startDate}T00:00:00Z`);
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(ledger.startDate) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== ledger.startDate) errors['ledger.startDate'] = '请填写有效的台账基准日';
-    else if (payDate && (ledger.startDate.slice(0, 4) !== payDate.slice(0, 4) || ledger.startDate > payDate)) errors['ledger.startDate'] = '基准日须在发薪年度内且不晚于发薪日';
+    const ledger = settings.ledger;
+    const start = validDeductionDate(ledger.startDate) ? ledger.startDate : '';
+    const payment = validDeductionDate(payDate) ? payDate : '';
+    if (!start) errors['ledger.startDate'] = '请填写有效的台账基准日';
+    else if (payment && (start.slice(0, 4) !== payment.slice(0, 4) || start > payment)) errors['ledger.startDate'] = '基准日须在发薪年度内且不晚于发薪日';
     for (const {key} of taxAmountFields) {
       const path = `ledger.priorInPayMonth.${key}`, value = ledger.priorInPayMonth[key];
       money(path, value);
-      if (payDate && ledger.startDate.slice(0, 7) !== payDate.slice(0, 7) && value && !/^0+(\.0+)?$/.test(value)) errors[path] = '非基准月的月内既有金额须明确填写0';
+      if (start && payment && start.slice(0, 7) !== payment.slice(0, 7) && value && !/^0+(\.0+)?$/.test(value)) errors[path] = '非基准月的月内既有金额须明确填写0';
     }
     for (const [key, contribution] of [['priorSocialInsurance', 'socialInsurance'], ['priorHousingFund', 'housingFund']] as const) {
       money(`ledger.${key}`, ledger[key]);
-      const month = settings[contribution].contributionDate.slice(0, 7);
-      if (month && month > ledger.startDate.slice(0, 7) && ledger[key] && !/^0+(\.0+)?$/.test(ledger[key])) errors[`ledger.${key}`] = '晚于基准月的缴费月，接管前外部已扣金额须明确填写0';
+      const contributionDate = settings[contribution].contributionDate;
+      const month = validDeductionDate(contributionDate) ? contributionDate.slice(0, 7) : '';
+      if (start && month && month > start.slice(0, 7) && ledger[key] && !/^0+(\.0+)?$/.test(ledger[key])) errors[`ledger.${key}`] = '晚于基准月的缴费月，接管前外部已扣金额须明确填写0';
     }
   }
   return errors;
@@ -55,7 +58,8 @@ export function deductionErrorStep(path: string): DeductionStep {
   if (['employeeId', 'payDate', 'payDateConfirmed', 'carryReference'].includes(path)) return 'identity';
   return /^(socialInsurance|housingFund)\./.test(path) ? 'contributions' : 'tax';
 }
-export function validDeductionDate(value: string): boolean {
+export function validDeductionDate(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
   const date = new Date(`${value}T00:00:00Z`);
   return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
@@ -63,16 +67,26 @@ export function deductionDraftErrors(input: PayrollDeductionProfileInput): Recor
   const errors = deductionFormErrors(input.settings, input.payDate);
   if (!input.employeeId) errors.employeeId = '请选择员工';
   if (!validDeductionDate(input.payDate)) errors.payDate = '请选择有效的发薪日';
-  for (const key of ['socialInsurance', 'housingFund'] as const) {
-    for (const field of ['contributionDate', 'effectiveFrom', 'effectiveTo'] as const) {
-      const value = input.settings[key][field];
-      if ((field !== 'effectiveTo' || value) && !validDeductionDate(value ?? '')) errors[`${key}.${field}`] = '请选择有效日期';
+  function checkRuleDates(key: 'socialInsurance' | 'housingFund' | 'tax', reference: unknown) {
+    const { effectiveFrom, effectiveTo } = input.settings[key];
+    const fromValid = validDeductionDate(effectiveFrom), toValid = effectiveTo === null || validDeductionDate(effectiveTo);
+    if (!fromValid) errors[`${key}.effectiveFrom`] = '请选择有效日期';
+    if (!toValid) errors[`${key}.effectiveTo`] = '请选择有效日期，长期规则可留空';
+    if (!fromValid || !toValid) return;
+    if (effectiveTo !== null && effectiveFrom > effectiveTo) {
+      errors[`${key}.effectiveTo`] = '规则结束日不能早于开始日';
+      return;
     }
+    if (!validDeductionDate(reference)) return;
+    if (reference < effectiveFrom) errors[`${key}.effectiveFrom`] = '规则开始日须覆盖本次适用日期';
+    if (effectiveTo !== null && reference > effectiveTo) errors[`${key}.effectiveTo`] = '规则结束日须覆盖本次适用日期';
   }
-  for (const field of ['effectiveFrom', 'effectiveTo'] as const) {
-    const value = input.settings.tax[field];
-    if ((field !== 'effectiveTo' || value) && !validDeductionDate(value ?? '')) errors[`tax.${field}`] = '请选择有效日期';
+  for (const key of ['socialInsurance', 'housingFund'] as const) {
+    const reference = input.settings[key].contributionDate;
+    if (!validDeductionDate(reference)) errors[`${key}.contributionDate`] = '请选择有效日期';
+    checkRuleDates(key, reference);
   }
+  checkRuleDates('tax', input.payDate);
   return errors;
 }
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)); }
@@ -144,7 +158,7 @@ export function withDeductionAmount(settings: PayrollDeductionSettings, key: str
   else if (kind === 'prior' && result.ledger) result.ledger.priorInPayMonth[field as PayrollTaxAmount] = value;
   else if (kind === 'ledger' && result.ledger) result.ledger[field as 'priorSocialInsurance' | 'priorHousingFund'] = value;
   else throw new Error('该员工尚未配置累计台账');
-  result.tax.opening.confirmed = false;
+  if (deductionAmountValue(settings, key) !== value) result.tax.opening.confirmed = false;
   return result;
 }
 export function pasteDeductionAmounts(inputs: PayrollDeductionProfileInput[], employees: PayrollEmployee[], text: string): { drafts: PayrollDeductionProfileInput[]; errors: string[] } {

@@ -25,8 +25,8 @@ test('HR monthly manual wages, direct-manager return/resubmit, independent payro
   await page.route('**/*', route => new URL(route.request().url()).origin === 'http://localhost:5173' ? route.continue() : route.abort());
   const query = `?subjectId=${data.subjectId}&month=${data.month}`;
   const ruleRow = (version: number) => info.project.name === 'mobile'
-    ? page.locator('.mobile-result-card').filter({ hasText: `工资规则 · V${version}` })
-    : page.getByRole('row').filter({ has: page.getByRole('cell', { name: String(version), exact: true }) });
+    ? page.locator('.mobile-result-card').filter({ hasText: `工资规则 · 第 ${version} 版` })
+    : page.getByRole('row').filter({ has: page.getByRole('cell', { name: `第 ${version} 版`, exact: true }) });
   const reviewRow = (version: number) => page.locator(info.project.name === 'mobile' ? '.mobile-result-card' : 'tr.el-table__row').filter({ hasText: `工资规则 · V${version}` });
   await login(page, 'HR001'); await page.goto('/payroll/standards' + query);
   await page.getByRole('tab', { name: '工资规则', exact: true }).click();
@@ -79,7 +79,9 @@ test('HR monthly manual wages, direct-manager return/resubmit, independent payro
   await expect(detail).toContainText('已退回');
   await login(page, 'HR001'); await page.goto('/payroll/standards' + query);
   await page.getByRole('tab', { name: '工资规则', exact: true }).click();
-  const second = await post(page, `/${draft.id}/submit`, () => ruleRow(draft.version).getByRole('button', { name: '提交主管审核', exact: true }).click());
+  await page.getByTestId('payroll-material-task').getByRole('button', { name: '处理退回资料' }).click();
+  await ruleRow(draft.version).getByRole('button', { name: '更多', exact: true }).click();
+  const second = await post(page, `/${draft.id}/submit`, () => page.getByRole('menuitem', { name: '提交主管审核', exact: true }).click());
   expect(second.attempt).toBe(first.attempt + 1);
   await login(page, 'MGR001'); await page.goto('/payroll/parameter-reviews' + query);
   await reviewRow(draft.version).getByRole('button', { name: '审核', exact: true }).click();

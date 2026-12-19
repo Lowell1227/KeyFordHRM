@@ -21,7 +21,7 @@ async function noOverflow(page: Page) { expect(await page.evaluate(() => documen
 test('新规则只要求独立最终审批人，旧规则历史仍保留', async ({ page }, info) => {
   const data = fixture(info.project.name); await login(page, 'HR001');
   await page.goto(`/payroll/standards?subjectId=${data.subjectId}&month=${data.month}&tab=rules`);
-  await page.getByRole('button', { name: '新增规则', exact: true }).click();
+  await page.getByRole('button', { name: /^(新增规则|变更规则)$/ }).click();
   const dialog = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   const approvalSection = dialog.getByRole('button', { name: '工资审批', exact: true });
   await approvalSection.click();

@@ -84,13 +84,13 @@ test('action revalidation rejects stale query, failed company, suspended state, 
 });
 
 test('numeric badges retain pending and actual completed company counts side by side without hiding other states', () => {
-  const { preparationTaskCounts } = load();
+  const { preparationGroup } = load();
   const rows = [company('a', [step('roster')]), company('b', [step('roster', 'complete')]), company('c', [step('roster', 'waiting')]), { ...company('d'), state: 'error' }];
-  const counts = preparationTaskCounts(rows, 'roster');
+  const counts = preparationGroup(rows, 'roster').counts;
   assert.equal(counts.pending, 1); assert.equal(counts.complete, 1); assert.ok(counts.other.includes('等待中 1')); assert.ok(counts.other.includes('待核实 1'));
   const optional = company('a', [step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' })]);
-  assert.equal(preparationTaskCounts([optional], 'roster').complete, 0); assert.ok(preparationTaskCounts([optional], 'roster').other.includes('已审名单可用 1（候选待核）'));
-  const review = preparationTaskCounts([company('a', [step('parameters', 'complete')])], 'parameters');
+  assert.equal(preparationGroup([optional], 'roster').counts.complete, 0); assert.ok(preparationGroup([optional], 'roster').counts.other.includes('已审名单可用 1（候选待核）'));
+  const review = preparationGroup([company('a', [step('parameters', 'complete')])], 'parameters').counts;
   assert.equal(review.complete, 0); assert.ok(review.other.includes('当前无待审 1'));
 });
 
@@ -206,8 +206,7 @@ function mountGuide(t, companies) {
   const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
   const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
   const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section', 'data-number': props.number }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
-  const nextStub = { props: ['message', 'label', 'disabled'], emits: ['advance'], setup: (props, { emit }) => () => vue.h('footer', [vue.h('p', props.message), vue.h('button', { type: 'primary', disabled: props.disabled, onClick: () => emit('advance') }, props.label)]) };
-  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : id === './PayrollNextStep.vue' ? { default: nextStub } : original(id);
+  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   const component = m.exports.default; component.render = m.exports.render;
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -219,7 +218,7 @@ function mountGuide(t, companies) {
     patchProp(element, key, _old, value) { element.props[key] = value; }, parentNode: child => child.parent, nextSibling: child => child.parent?.children[child.parent.children.indexOf(child) + 1] ?? null,
   });
   const props = vue.reactive({ companies, suspended: false }), events = [];
-  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(['open', item]), onShowCalculation: () => events.push(['calculation']) }) });
+  const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(['open', item]) }) });
   app.component('el-button', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) });
   app.component('el-tag', { setup: (_props, { slots }) => () => vue.h('span', slots.default?.()) });
   const host = node('root'); app.mount(host); t.after(() => app.unmount());
@@ -250,15 +249,29 @@ test('source task events are rechecked after link removal and suspension', async
   original.props.onClick(); assert.equal(f.events.length, 1); assert.doesNotMatch(textOf(f.host), /虚构经办人/);
 });
 
-test('the only next-stage button appears after the selected companies meet the actual preparation conditions', async t => {
-  const f = mountGuide(t, [preparationReady('a', step('deductions', 'blocked', { count: 0, detail: '扣缴资料已有审核，仍须完成税后实发核算以校验累计期初' }))]); await flush();
-  assert.ok(button(f.host, '下一步：工资总表')); assert.equal(button(f.host, '下一步：工资总表').props.type, 'primary'); button(f.host, '下一步：工资总表').props.onClick(); assert.deepEqual(f.events, [['calculation']]);
-  assert.equal(button(f.host, '下一步：工资总表').props.title, undefined);
-  assert.match(textOf(f.host), /资料已就绪。计算实发工资时，系统会检查社保、公积金和个税资料。/);
-  assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('guide-start')).length, 0);
-  assert.equal(walk(f.host).filter(node => node.props['data-testid'] === 'preparation-next-step').length, 1);
+test('progress counts companies once and distinguishes waiting, missing access and unread states', () => {
+  const { preparationNextState } = load();
+  const ok = preparationReady('a');
+  const waiting = preparationReady('b', step('deductions', 'complete', { count: 0 }), step('parameters', 'waiting', { count: 1 }));
+  const view = preparationReady('c');
+  view.subject.capabilities = ['payroll_view'];
+  const problem = { ...preparationReady('d'), state: 'error' };
+  const result = preparationNextState([ok, waiting, view, problem]);
+  assert.equal(result.ready, false);
+  assert.equal(result.kind, 'unknown');
+  assert.match(result.detail, /1 家已就绪.*1 家待审核.*1 家无核算权限.*1 家待核实.*刷新/);
+  assert.equal(preparationNextState([ok]).ready, true);
+  assert.equal(preparationNextState([]).ready, false);
+  assert.equal(preparationNextState([view]).ready, false);
+  const todo = preparationNextState([ok, company('e', [step('roster', 'pending')])]);
+  assert.match(todo.detail, /1 家已就绪.*1 家待准备/);
+  assert.equal(todo.ready, false);
+});
+
+test('the preparation checklist leaves stage navigation to the workspace', async t => {
+  const f = mountGuide(t, [preparationReady()]); await flush();
+  assert.equal(button(f.host, '下一步：工资总表'), undefined);
   assert.equal(walk(f.host).filter(node => String(node.props.class || '').split(' ').includes('unit-task-section')).length, 5);
-  f.props.companies = [company('a', [step('deductions')])]; await flush(); assert.equal(button(f.host, '下一步：工资总表'), undefined);
 });
 
 test('two fully prepared companies show their rows directly and completed entries only offer views', async t => {
@@ -313,7 +326,7 @@ test('an empty scope and a read failure cannot display previous actionable compa
 });
 
 test('only an actionable roster counts while the three dependent topics wait, including a mixed company scope', () => {
-  const { preparationPrimary, preparationCompanyState, preparationTaskCounts, currentPreparationTask } = load();
+  const { preparationPrimary, preparationCompanyState, preparationGroup, currentPreparationTask } = load();
   const first = company('a', [step('roster', 'pending'), step('standards'), step('deductions'), step('attendance', 'blocked', {detail:'等待；补卡与封账截止：时间待定'})]);
   const second = company('b', [step('roster', 'complete'), step('standards'), step('deductions'), step('attendance')]);
   first.summary.roster.included = 0;
@@ -322,7 +335,7 @@ test('only an actionable roster counts while the three dependent topics wait, in
     const row = preparationCompanyState(first, key);
     assert.equal(row.canAct, false); assert.equal(row.item, null); assert.equal(row.statusLabel, '等名单确认');
     assert.equal(row.handler, ''); assert.equal(row.countText, '');
-    assert.equal(preparationTaskCounts([first, second], key).pending, 1);
+    assert.equal(preparationGroup([first, second], key).counts.pending, 1);
     const previous = preparationCompanyState(second, key).item;
     assert.equal(currentPreparationTask([{...first,subject:second.subject,summary:{...first.summary,subjectId:'b'}}], previous, false), undefined);
   }
@@ -347,14 +360,14 @@ test('a real review remains actionable and missing permission topics are condens
 });
 
 test('an undated review opens the authorized calculation record and never a blank review list or duplicate task', async t => {
-  const { preparationCompanyState, preparationTaskCounts, preparationPrimary } = load();
+  const { preparationCompanyState, preparationGroup, preparationPrimary } = load();
   const undated = preparationReady('a', step('deductions', 'pending', { count: null, detail: '先核实实际发放日，再维护对应扣缴及期初资料',
     to: { path: '/payroll/deductions', query: {}, label: '维护扣缴资料' } }),
     step('parameters', 'unavailable', { count: null, detail: '实际发放日未核定，扣缴资料待核对，不能确认本月资料审核完成' }));
   const f = mountGuide(t, [undated]); await flush();
   assert.equal(preparationPrimary([undated]).key, 'calculation'); assert.equal(preparationPrimary([undated]).to.label, '核对发薪日');
-  assert.equal(preparationTaskCounts([undated], 'deductions').pending, 1);
-  assert.equal(preparationTaskCounts([undated], 'parameters').pending, 0);
+  assert.equal(preparationGroup([undated], 'deductions').counts.pending, 1);
+  assert.equal(preparationGroup([undated], 'parameters').counts.pending, 0);
   const review = walk(f.host).find(node => node.props['data-testid'] === 'preparation-review');
   assert.equal(button(review, '查看审核记录'), undefined);
   const openDate = button(review, '核对发薪日'); openDate.props.onClick(); assert.equal(f.events[0][1].to.path, '/payroll/batches');

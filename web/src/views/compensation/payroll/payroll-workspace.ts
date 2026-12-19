@@ -1,6 +1,6 @@
 import type { PayrollSubject } from '@/types/payroll.types';
 import type { PayrollMonthlyStep, PayrollMonthlySummary } from '@/types/payroll-monthly.types';
-import { preparationHasCalculation } from './payroll-preparation';
+import { preparationCompanyState, preparationHasCalculation } from './payroll-preparation';
 import { stageCompanyState, type PayrollIssueCounts } from './payroll-stage-presentation';
 
 export type WorkspaceStage = 'prepare' | 'calculate' | 'check' | 'approve' | 'finish';
@@ -30,6 +30,9 @@ export function workspaceStageStatus(rows: WorkspaceCompany[], stage: WorkspaceS
   if (rows.some(row => row.state === 'loading')) return { label: '读取中', tone: 'neutral' };
   if (rows.some(row => row.state === 'error')) return { label: '待核实', tone: 'attention' };
   const steps = workspaceSteps(rows, stage).map(row => row.step);
+  if (stage === 'prepare' && rows.every(row => preparationCompanyState(row, 'roster').canAct)) {
+    return { label: '待核对名单', tone: 'pending' };
+  }
   if (stage !== 'prepare') {
     const states = rows.map(company => stageCompanyState(company, stage, issueCounts));
     if (states.some(row => row.status === 'unavailable')) return { label: '待核实', tone: 'attention' };

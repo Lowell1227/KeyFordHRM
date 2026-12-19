@@ -148,7 +148,7 @@ test('monthly workday parameters start unconfirmed and copying a rule preserves 
   const { page, calls } = await pageFor(t, { handle: ({ path: p }) => p === '/payroll/rules' ? { data: [rule] } : undefined });
   await page.goto(`${origin}payroll/standards?month=2026-11`);
   await page.getByRole('tab', { name: '工资规则' }).click();
-  await page.getByRole('button', { name: '新增规则', exact: true }).click();
+  await page.getByRole('button', { name: '变更规则', exact: true }).click();
   const drawer = page.getByRole('dialog', { name: '工资规则草稿', exact: true });
   const calendar = drawer.getByTestId('payroll-work-calendar');
   const openSection = name => drawer.getByRole('button', { name, exact: true }).click();

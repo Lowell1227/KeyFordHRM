@@ -300,3 +300,76 @@ test('own pending record opens its exact existing request while retaining compan
   assert.deepEqual(navigations, [{ path: '/payroll/parameter-reviews', query: { subjectId: 'subject', month: '2037-01', releaseId: 'application' } }]);
   await vm.openOwnApplication({ ...pending, version: 2 }); assert.equal(navigations.length, 1);
 });
+
+test('the page prioritizes first setup, existing rule, own returned draft, and pending changes separately', async t => {
+  const current = rule();
+  const first = await view(t, { query: { tab: 'rules' } });
+  assert.equal(first.vm.taskPresentation.value.action, 'create');
+  const existing = await view(t, { query: { tab: 'rules' }, rules: [current], usage: verifiedUsage(current) });
+  assert.equal(existing.vm.taskPresentation.value.action, 'standards');
+  assert.equal(existing.vm.showCreateInRecords.value, false);
+  assert.match(existing.vm.taskPresentation.value.detail, /沿用/);
+  const returned = rule({ id: 'returned', status: 'returned' });
+  const changes = await view(t, { query: { tab: 'rules' }, rules: [current, returned], usage: verifiedUsage(current) });
+  assert.equal(changes.vm.taskPresentation.value.action, 'mine');
+  assert.match(changes.vm.taskPresentation.value.title, /退回/);
+  const pending = rule({ status: 'pending', id: 'pending' });
+  const review = await view(t, { query: { tab: 'rules' }, rules: [current, pending], usage: verifiedUsage(current) });
+  assert.equal(review.vm.taskPresentation.value.action, 'waiting');
+  assert.match(review.vm.taskPresentation.value.detail, /已发布/);
+});
+
+test('a saved draft prompt cannot follow the user to a different material tab', async t => {
+  const saved = rule({ status: 'draft' });
+  const { vm } = await view(t, { query: { tab: 'rules' }, rules: [saved] });
+  vm.savedDraft.value = { kind: 'rule', row: saved };
+  assert.equal(vm.taskPresentation.value.action, 'saved');
+  vm.tab.value = 'standards';
+  assert.notEqual(vm.taskPresentation.value.action, 'saved');
+  vm.tab.value = 'rules';
+  assert.equal(vm.taskPresentation.value.action, 'saved');
+});
+
+test('verified uncovered days remain actionable after inspection without treating conflicts as gaps', async t => {
+  const current = rule({ effectiveTo: '2037-01-15' });
+  const usage = verifiedUsage(current);
+  usage.timelines[0].segments = [
+    { from: '2037-01-01', to: '2037-01-15', status: 'selected', parameterIds: [current.id] },
+    { from: '2037-01-16', to: '2037-01-31', status: 'missing', parameterIds: [] },
+  ];
+  const { vm, writes } = await view(t, { query: { tab: 'rules' }, rules: [current], usage });
+  assert.equal(vm.taskPresentation.value.action, 'inspect');
+  assert.equal(vm.canChangeRule.value, true);
+  vm.changeRule();
+  assert.equal(vm.rule.value.effectiveFrom, '2037-01-16');
+  assert.equal(vm.rule.value.effectiveTo, '2037-01-31');
+  assert.equal(vm.activeRuleSection.value, 'validity');
+  assert.equal(vm.formDirty.value, false);
+  assert.equal(writes.length, 0);
+  vm.usage.value.timelines[0].segments[1].status = 'conflict';
+  assert.equal(vm.canChangeRule.value, false);
+});
+
+test('a refreshed submitted or replaced draft cannot keep a stale save receipt actionable', async t => {
+  const saved = rule({ status: 'draft' });
+  const { vm } = await view(t, { query: { tab: 'rules' }, rules: [saved] });
+  vm.savedDraft.value = { kind: 'rule', row: saved };
+  assert.equal(vm.taskPresentation.value.action, 'saved');
+  vm.rules.value = [{ ...saved, status: 'pending' }];
+  assert.equal(vm.taskPresentation.value.action, 'waiting');
+  assert.doesNotMatch(vm.taskPresentation.value.detail, /仍按适用的已发布资料/);
+  vm.rules.value = [{ ...saved, version: 2 }];
+  assert.equal(vm.taskPresentation.value.action, 'mine');
+  vm.rules.value = [{ ...saved, createdById: 'other' }];
+  assert.notEqual(vm.taskPresentation.value.action, 'saved');
+  vm.rules.value = [{ ...saved, effectiveFrom: '2037-02-01' }];
+  assert.notEqual(vm.taskPresentation.value.action, 'saved');
+  vm.tab.value = 'standards';
+  const standard = { ...saved, employeeId: 'a', fixedMonthly: '1', performanceBase: null, performanceMode: 'none', evidence: 'fictional' };
+  delete standard.config;
+  vm.standards.value = [standard]; vm.savedDraft.value = { kind: 'standard', row: standard };
+  assert.equal(vm.taskPresentation.value.action, 'saved');
+  assert.match(vm.taskPresentation.value.detail, /Fictional A/);
+  vm.employeeFilter.value = 'b';
+  assert.notEqual(vm.taskPresentation.value.action, 'saved');
+});

@@ -194,6 +194,17 @@ const approvedCompany = (id, resultStatus = 'pending', capabilities = ['payroll_
   step('approval', 'complete', { to: link(`/payroll/batches/${id}`, '查看工资流程') }), step('results', resultStatus),
 ], capabilities);
 
+test('preparation keeps one next destination, enabled only when every selected company is ready', () => {
+  const a = prepared(company('a', [step('calculation')]));
+  const b = company('b', [step('calculation')]);
+  assert.equal(blockedNext([a, b], 'prepare', /1 家已就绪.*1 家待准备/).stage, 'calculate');
+  assert.equal(blockedNext([], 'prepare', /选择.*发薪公司/).stage, 'calculate');
+  const next = stageNext([a, prepared(b)], 'prepare');
+  assert.equal(next.stage, 'calculate');
+  assert.equal(next.disabled, undefined);
+  assert.match(next.message, /2 家资料已就绪/);
+});
+
 test('next navigation moves complete company calculations to checking without mutating records', () => {
   for (const purpose of ['formal', 'reconciliation', 'validation']) {
     const rows = [calculatedCompany('a', purpose), calculatedCompany('b', purpose)], before = structuredClone(rows);
@@ -258,7 +269,7 @@ test('empty, failed, ambiguous or mixed company sources never manufacture the ne
   const invalid = [{ ...source, state: 'loading' }, { ...source, state: 'error' }, { ...source, summary: undefined },
     { ...source, summary: { ...source.summary, subjectId: 'other' } }, { ...source, summary: { ...source.summary, month: '2026-13' } },
     { ...source, summary: { ...source.summary, purpose: 'unknown' } }, { ...source, subject: { ...source.subject, capabilities: [] } }];
-  for (const stage of ['calculate', 'check', 'approve']) {
+  for (const stage of ['prepare', 'calculate', 'check', 'approve']) {
     blockedNext([], stage, /请选择.*发薪公司/);
     for (const changed of invalid) blockedNext([changed], stage);
     blockedNext([source, source], stage, /办理范围不一致/);

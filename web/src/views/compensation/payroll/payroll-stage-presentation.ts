@@ -1,6 +1,6 @@
 import type { PayrollMonthlyLink, PayrollMonthlyStatus, PayrollMonthlyStep } from '@/types/payroll-monthly.types';
-import type { WorkspaceCompany } from './payroll-workspace';
-import { preparationHasCalculation } from './payroll-preparation';
+import type { WorkspaceCompany, WorkspaceStage } from './payroll-workspace';
+import { preparationHasCalculation, preparationNextState } from './payroll-preparation';
 
 export type PayrollTaskStage = 'calculate' | 'check' | 'approve' | 'finish';
 export type PayrollIssueCounts = Readonly<Record<string, number>>;
@@ -187,10 +187,11 @@ function hasNextStageSource(company: WorkspaceCompany, key: string, statuses: Pa
       : ['payroll_view', 'payroll_edit'];
   return company.subject.capabilities.some(capability => capabilities.includes(capability));
 }
-export function payrollStageNext(companies: WorkspaceCompany[], stage: PayrollTaskStage, issueCounts?: PayrollIssueCounts): { stage: PayrollTaskStage; message: string; disabled?: true } | undefined {
-  if (stage !== 'calculate' && stage !== 'check' && stage !== 'approve') return undefined;
+export function payrollStageNext(companies: WorkspaceCompany[], stage: WorkspaceStage, issueCounts?: PayrollIssueCounts): { stage: PayrollTaskStage; message: string; disabled?: true } | undefined {
+  if (!['prepare', 'calculate', 'check', 'approve'].includes(stage)) return undefined;
   const allHistorical = companies.length > 0 && companies.every(company => validSummary(company) && company.summary!.purpose === 'reconciliation');
-  const destination = stage === 'calculate' ? 'check' : stage === 'check' && !allHistorical ? 'approve' : 'finish';
+  const destination: PayrollTaskStage = stage === 'prepare' ? 'calculate'
+    : stage === 'calculate' ? 'check' : stage === 'check' && !allHistorical ? 'approve' : 'finish';
   const blocked = (message: string) => ({ stage: destination, message, disabled: true } as const);
   if (!companies.length) return blocked('请选择要办理的发薪公司。');
   if (companies.some(company => company.state === 'loading')) return blocked('正在读取所选公司的办理状态。');
@@ -200,6 +201,10 @@ export function payrollStageNext(companies: WorkspaceCompany[], stage: PayrollTa
     || companies.some(company => company.summary!.month !== first.month || company.summary!.purpose !== first.purpose)
     || new Set(companies.map(company => company.subject.id.toLowerCase())).size !== companies.length) {
     return blocked('所选公司办理范围不一致，请核对公司和批次用途。');
+  }
+  if (stage === 'prepare') {
+    const { ready, detail } = preparationNextState(companies);
+    return ready ? { stage: destination, message: detail } : blocked(detail);
   }
   const everySource = (key: string, statuses: PayrollMonthlyStatus[]) => companies.every(company => hasNextStageSource(company, key, statuses));
   const hasPendingCalculation = companies.some(company => company.summary!.steps.some(step =>

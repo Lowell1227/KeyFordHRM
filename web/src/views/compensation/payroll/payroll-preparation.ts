@@ -156,8 +156,17 @@ export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTa
   }
   return undefined;
 }
-export function preparationTaskCounts(companies: WorkspaceCompany[], key: string): { pending: number; complete: number; other: string[] } {
-  const rows = companies.map(company => preparationCompanyState(company, key));
+export function preparationGroup(companies: WorkspaceCompany[], key: string) {
+  const states = companies.map(company => preparationCompanyState(company, key));
+  const rows = states.filter(row => row.status !== 'restricted');
+  return {
+    rows,
+    restricted: states.filter(row => row.status === 'restricted').map(row => row.companyName),
+    reviewsClear: key === 'parameters' && rows.length > 0 && rows.every(row => row.decision === 'complete'),
+    counts: preparationTaskCounts(states, key),
+  };
+}
+function preparationTaskCounts(rows: PreparationCompanyState[], key: string) {
   const pending = rows.filter(row => row.canAct).length;
   const complete = key === 'parameters' ? 0 : rows.filter(row => row.status === 'complete').length;
   const other = [
@@ -199,18 +208,39 @@ export function preparationDateTask(company: WorkspaceCompany): PreparationTaskI
     || !/^\/payroll\/batches(?:\/[\w-]+)?$/.test(calculation.to.path)) return undefined;
   return availableTask(company, { ...calculation, to: { ...calculation.to, label: '核对发薪日' } });
 }
-export function preparationNextState(companies: WorkspaceCompany[]): { ready: boolean; kind: 'ready' | 'incomplete' | 'unknown' | 'empty'; detail: string } {
-  if (!companies.length) return { ready: false, kind: 'empty', detail: '先选择需要办理的发薪公司。' };
-  if (companies.some(company => !validSummary(company))) return { ready: false, kind: 'unknown', detail: '部分公司状态未核实，请先重试读取。' };
-  const ready = companies.every(company => {
-    const review = sourceStep(company, 'parameters'), deduction = sourceStep(company, 'deductions'), calculation = sourceStep(company, 'calculation');
-    return baseReady(company) && has(company, 'payroll_edit') && review?.status === 'complete' && review.count === 0
-      && !!deduction && (deduction.status === 'complete' && deduction.count === 0 || auditedAwaitingCalculation(deduction))
-      && !!calculation && ['pending', 'complete'].includes(calculation.status) && validLink(calculation.to, company);
-  });
-  return ready ? { ready: true, kind: 'ready', detail: '资料已就绪。计算实发工资时，系统会检查社保、公积金和个税资料。' }
-    : { ready: false, kind: 'incomplete', detail: '先补齐缺项、核实发薪日或处理待审资料。' };
+function readyToCalculate(company: WorkspaceCompany): boolean {
+  if (!has(company, 'payroll_edit') || !baseReady(company)) return false;
+  const review = sourceStep(company, 'parameters');
+  const deduction = sourceStep(company, 'deductions');
+  const calculation = sourceStep(company, 'calculation');
+  return review?.status === 'complete' && review.count === 0
+    && !!deduction && (deduction.status === 'complete' && deduction.count === 0 || auditedAwaitingCalculation(deduction))
+    && !!calculation && ['pending', 'complete'].includes(calculation.status) && validLink(calculation.to, company);
 }
+
 export function preparationHasCalculation(companies: WorkspaceCompany[]): boolean {
-  return preparationNextState(companies).ready;
+  return companies.length > 0 && companies.every(readyToCalculate);
+}
+
+export function preparationNextState(companies: WorkspaceCompany[]) {
+  if (!companies.length) return { ready: false, kind: 'empty', detail: '请选择发薪公司。' };
+  // Count each company once, even if several of its preparation tasks are blocked.
+  const counts = { 已就绪: 0, 待准备: 0, 待审核: 0, 无核算权限: 0, 待核实: 0 };
+  for (const company of companies) {
+    if (!validSummary(company)) counts.待核实++;
+    else if (!has(company, 'payroll_edit')) counts.无核算权限++;
+    else if (readyToCalculate(company)) counts.已就绪++;
+    else {
+      const review = sourceStep(company, 'parameters');
+      if (review && ['waiting', 'pending'].includes(review.status) && (review.count ?? 0) > 0) counts.待审核++;
+      else counts.待准备++;
+    }
+  }
+  if (counts.已就绪 === companies.length) {
+    return { ready: true, kind: 'ready', detail: `${counts.已就绪} 家资料已就绪。计算实发工资时，系统会检查社保、公积金和个税资料。` };
+  }
+  const summary = Object.entries(counts).filter(([, count]) => count).map(([label, count]) => `${count} 家${label}`).join('，');
+  const hint = counts.待核实 ? '请刷新重试。' : counts.待准备 ? '请核对准备事项。'
+    : counts.待审核 ? '请查看资料审核进度。' : '请由工资经办人核算。';
+  return { ready: false, kind: counts.待核实 ? 'unknown' : 'incomplete', detail: summary + '。' + hint };
 }

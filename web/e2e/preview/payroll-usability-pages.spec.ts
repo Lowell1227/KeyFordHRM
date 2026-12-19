@@ -85,8 +85,8 @@ test('UI: HR chooses employee/enters salary, actual direct manager returns it, H
     await choose(page, form, '绩效工资结构', '另计');
     await field(form, '确认依据').locator('textarea').fill(evidence);
     const draft = await post(page, '/payroll/standards', () => form.getByRole('button', { name: '保存草稿', exact: true }).click());
-    await expect(page.getByText('草稿已保存，尚未生效', { exact: true })).toBeVisible();
-    const release = await post(page, `/parameters/standard/${draft.id}/submit`, () => page.getByRole('alert').filter({ hasText: '草稿已保存' }).getByRole('button', { name: '提交主管审核', exact: true }).click());
+    await expect(page.getByTestId('payroll-material-task')).toContainText('草稿已保存，待送审');
+    const release = await post(page, `/parameters/standard/${draft.id}/submit`, () => page.getByTestId('payroll-material-task').getByRole('button', { name: '提交主管审核', exact: true }).click());
     expect(release.reviewerId).toBe(f.users.manager); return release;
   }
   let release = await makeDraft('12000', 'fictional original signed salary evidence');
@@ -165,11 +165,11 @@ test('UI: personal copy locks employee; approved shared rules clear personal fac
     await field(person, '累计来源版本').locator('input').fill(`fictional-person-${index}-opening`);
     await field(person, '累计期初依据').locator('input').fill(`fictional-person-${index}-signed-opening`);
     for (const label of ['累计收入', '累计已扣个税', '累计免税收入', '累计减除费用', '累计专项扣除', '累计专项附加扣除', '累计其他依法扣除', '累计减免税额']) await field(person, label).locator('input').fill('0');
-    await person.getByText('已核对本员工累计期初及其依据', { exact: true }).click();
     await person.getByRole('button', { name: '累计台账接管', exact: true }).click();
     for (const label of ['接管前外部已扣个人社保', '接管前外部已扣个人公积金', '基准月既有免税收入', '基准月既有减除费用', '基准月既有专项扣除', '基准月既有专项附加扣除', '基准月既有其他依法扣除', '基准月既有减免税额']) await field(person, label).locator('input').fill('0');
     await person.getByRole('button', { name: '本月累计扣除额度', exact: true }).click();
     for (const label of ['本月累计免税收入', '本月累计减除费用', '本月累计专项扣除', '本月累计专项附加扣除', '本月累计其他依法扣除', '本月累计减免税额']) await field(person, label).locator('input').fill('0');
+    await person.getByText('已核对本员工累计期初及其依据', { exact: true }).click();
     await person.getByRole('button', { name: '应用到本次草稿', exact: true }).click();
   }
   await bulk.getByRole('button', { name: '校验并预览', exact: true }).click();

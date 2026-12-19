@@ -6,15 +6,13 @@ const Module = require('node:module');
 const ts = require('typescript');
 const vue = require('vue');
 function store(read) {
-  const file = path.resolve(__dirname, '../src/stores/auth.store.ts'), m = new Module(file, module);
-  m.require = name => name === 'pinia' ? { defineStore: (_, config) => config }
-    : name === '@/api/auth.api' ? { authApi: {} }
-    : name === '@/api/payroll.api' ? { payrollApi: { access: read } }
-    : name === '@/stores/notification.store' ? { useNotificationStore: () => ({ setSession() {} }) }
-    : require(name);
   global.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
-  m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText, file);
-  return m.exports.useAuthStore.actions;
+  return require('./module-permissions-loader.cjs').loadSource('stores/auth.store.ts', {
+    pinia: { defineStore: (_, config) => config },
+    '@/api/auth.api': { authApi: {} },
+    '@/api/payroll.api': { payrollApi: { access: read } },
+    '@/stores/notification.store': { useNotificationStore: () => ({ setSession() {} }) },
+  }).useAuthStore.actions;
 }
 const allowed = { enabled: true, subjects: [{ id: 'subject', capabilities: ['payroll_view'] }] };
 const denied = { enabled: true, subjects: [] };

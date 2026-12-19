@@ -33,6 +33,57 @@ async function newTab(page: Page, click: () => Promise<void>) {
   expect(await dest.evaluate(() => window.opener === null)).toBe(true);
   return dest;
 }
+test('收起事项仍能看见进度、办理入口和下一步', async ({ page }) => {
+  await login(page);
+  await page.goto('/payroll/monthly?month=2026-12&stage=prepare');
+  await ready(page);
+  await page.getByRole('button', { name: '收起事项' }).click();
+  await expect(page.getByTestId('workspace-tasks')).toBeHidden();
+  const next = page.getByTestId('preparation-next-step');
+  await expect(next.getByRole('button', { name: '下一步：工资总表' })).toBeVisible();
+  await expect(next.getByRole('button', { name: '下一步：工资总表' })).toBeDisabled();
+  await expect(next).toContainText('4 家待准备');
+  await expect(step(page, '准备资料')).toContainText('待核对名单', { timeout: 1500 });
+  await expect(page.getByTestId('payroll-primary').getByRole('button')).toBeEnabled();
+  await step(page, '工资总表').click();
+  await page.getByRole('button', { name: '收起事项' }).click();
+  await expect(page.getByTestId('workspace-tasks')).toBeHidden();
+  const check = page.getByTestId('workspace-next-step').getByRole('button', { name: '下一步：核对结果' });
+  await expect(check).toBeVisible();
+  await expect(check).toBeDisabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('模拟一家公司缺少个人工资时，定位展开对应事项，刷新后可继续', async ({ page }) => {
+  await login(page);
+  await october(page);
+  const target = page.getByTestId('preparation-step-standards').locator('.company-task').filter({ hasText: '发薪公司乙' });
+  const id = (await target.getAttribute('data-return-row'))!.split('.')[0];
+  const url = (value: URL) => value.pathname === '/api/v1/payroll/monthly' && value.searchParams.get('subjectId') === id;
+  await page.route(url, async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const standard = body.data.steps.find((item: { key: string }) => item.key === 'standards');
+    Object.assign(standard, { status: 'pending', count: 1, detail: '虚构员工工资标准待核对' });
+    await route.fulfill({ response, json: body });
+  });
+  await page.getByRole('button', { name: '刷新本月工资' }).click();
+  const next = page.getByTestId('preparation-next-step');
+  await expect(next).toContainText('3 家已就绪，1 家待准备');
+  await page.getByRole('button', { name: '收起事项' }).click();
+  await page.getByRole('button', { name: '定位事项' }).click();
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  await expect(target).toContainText('虚构员工工资标准待核对');
+  await page.unroute(url);
+  await page.getByRole('button', { name: '刷新本月工资' }).click();
+  await expect(next.getByRole('button')).toBeEnabled();
+  await page.getByRole('button', { name: '收起事项' }).click();
+  await next.getByRole('button').click();
+  await expect(step(page, '工资总表')).toHaveAttribute('aria-current', 'step');
+  await expect(page.getByTestId('payroll-month-data')).toBeVisible();
+});
+
 test('首屏按权显示当月职责，按公司定位名单，前置未满足不催核算', async ({ page }) => {
   await login(page);
   await expect(page.getByTestId('payroll-current-role')).toContainText('工资经办');
