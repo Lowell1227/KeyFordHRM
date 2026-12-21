@@ -26,7 +26,11 @@ test('recruitment file transfers tolerate the measured slow public connection', 
   const file = new File(['fictional'], 'portfolio.pdf', { type: 'application/pdf' });
   assert.equal(timeout, 900000);
   await uploadApi.upload(file, 'talent-resume');
-  await uploadApi.download('/storage/download?key=fictional', timeout);
+  const { signal } = new AbortController();
+  const onDownloadProgress = () => {};
+  await uploadApi.download('/storage/download?key=fictional', timeout, { signal, onDownloadProgress });
+  assert.equal(calls.at(-1).options.signal, signal);
+  assert.equal(calls.at(-1).options.onDownloadProgress, onDownloadProgress);
   await recruitmentIntakesApi.upload('fictional', 1, file);
   await recruitmentIntakesApi.file('fictional', 'attachment');
   await talentResumeApi.start(file, 'new');

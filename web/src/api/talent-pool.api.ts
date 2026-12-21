@@ -20,6 +20,8 @@ import type {
   TalentInterviewQueueQuery,
 } from '@/types/talent.types';
 
+const recruitmentRead = { timeout: 60000 };
+
 /**
  * 人才库 API（需求 v2）。候选人不是员工：独立表、独立接口。
  * 除 viewShare / downloadShareFile 外，全部要求人才库权限（后端强制）。
@@ -45,12 +47,12 @@ export const talentPoolApi = {
 
   /** GET /talents 列表。 */
   list(query: TalentQuery): Promise<Paginated<TalentCandidateListItem>> {
-    return http.get('/talents', { params: query }) as unknown as Promise<Paginated<TalentCandidateListItem>>;
+    return http.get('/talents', { params: query, ...recruitmentRead }) as unknown as Promise<Paginated<TalentCandidateListItem>>;
   },
 
   /** GET /talents/:id 详情（含简历、跟进、分享记录）。 */
   detail(id: string): Promise<TalentCandidateDetail> {
-    return http.get(`/talents/${id}`) as unknown as Promise<TalentCandidateDetail>;
+    return http.get(`/talents/${id}`, recruitmentRead) as unknown as Promise<TalentCandidateDetail>;
   },
 
   /** POST /talents 新增；手机号重复返回 409（data.reason = TALENT_PHONE_EXISTS）。 */
@@ -98,7 +100,7 @@ export const talentPoolApi = {
 
   /** GET /talents/:id/follow-ups 跟进列表（倒序，附记录人姓名）。 */
   listFollowUps(id: string): Promise<TalentFollowUp[]> {
-    return http.get(`/talents/${id}/follow-ups`) as unknown as Promise<TalentFollowUp[]>;
+    return http.get(`/talents/${id}/follow-ups`, recruitmentRead) as unknown as Promise<TalentFollowUp[]>;
   },
 
   /** GET /talents/share-recipients，按当前业务资格搜索接收人。 */
@@ -142,13 +144,13 @@ export const talentInterviewsApi = {
     return http.get('/talent-interviews/participants', { params: query, skipErrorMessage: true }) as unknown as Promise<Paginated<TalentInterviewParticipant>>;
   },
   list(query: TalentInterviewQueueQuery): Promise<TalentInterviewView[]> {
-    return http.get('/talent-interviews', { params: query }) as unknown as Promise<TalentInterviewView[]>;
+    return http.get('/talent-interviews', { params: query, ...recruitmentRead }) as unknown as Promise<TalentInterviewView[]>;
   },
   queue(query: TalentInterviewQueueQuery): Promise<Paginated<TalentInterviewView>> {
-    return http.get('/talent-interviews/queue', { params: query, skipErrorMessage: true }) as unknown as Promise<Paginated<TalentInterviewView>>;
+    return http.get('/talent-interviews/queue', { params: query, skipErrorMessage: true, ...recruitmentRead }) as unknown as Promise<Paginated<TalentInterviewView>>;
   },
   detail(id: string): Promise<TalentInterviewView> {
-    return http.get(`/talent-interviews/${id}`) as unknown as Promise<TalentInterviewView>;
+    return http.get(`/talent-interviews/${id}`, recruitmentRead) as unknown as Promise<TalentInterviewView>;
   },
   create(body: TalentInterviewInput): Promise<TalentInterviewView> {
     return http.post('/talent-interviews', body) as unknown as Promise<TalentInterviewView>;

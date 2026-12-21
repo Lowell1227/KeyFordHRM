@@ -190,7 +190,9 @@ async function loadDetail() {
     unavailable.value = status === 403 || status === 404;
     if (unavailable.value) detail.value = null;
     loadError.value = status === 404 ? '人才记录已删除或不存在，请返回列表重新选择。'
-      : status === 403 ? '当前账号无权查看这份人才资料，请返回列表。' : '人才详情读取失败，请重试。';
+      : status === 403 ? '当前账号无权查看这份人才资料，请返回列表。'
+      : isAxiosError(error) && ['ECONNABORTED', 'ETIMEDOUT'].includes(error.code || '') ? '人才详情读取超时，请重试。'
+      : '人才详情读取失败，请重试。';
   } finally {
     if (id === requestId) loading.value = false;
   }
@@ -401,7 +403,7 @@ function onShareChanged(context: { candidateId: string; session: number }) {
       </div>
 
       <h4 class="talent-detail__section-title">简历文件（{{ detail.files.length }}）</h4>
-      <TalentFileList ref="fileList" :candidate-id="detail.id" :files="detail.files" :editable="canEdit" @changed="loadDetail" />
+      <TalentFileList ref="fileList" :candidate-id="detail.id" :files="detail.files" :editable="canEdit" :active="activeTab === 'profile' && visible" @changed="loadDetail" />
       <TalentReceiptHistory :key="detail.id" :candidate-id="detail.id" :enabled="canEdit"/>
 
 

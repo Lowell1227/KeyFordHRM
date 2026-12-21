@@ -1,6 +1,6 @@
 import http from './http';
 import type { Attachment } from '@/types/api.types';
-import type { AxiosProgressEvent, AxiosResponse } from 'axios';
+import type { AxiosProgressEvent, AxiosRequestConfig, AxiosResponse } from 'axios';
 
 // A 20 MiB recruitment file can take several minutes over the production tunnel.
 export const RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS = 15 * 60 * 1000;
@@ -19,8 +19,8 @@ export const uploadApi = {
     }) as unknown as Promise<Attachment>;
   },
 
-  async download(url: string, timeout?: number): Promise<Blob> {
-    const response = await http.get(url, { responseType: 'blob', ...(timeout ? { timeout } : {}) }) as unknown as AxiosResponse<Blob>;
+  async download(url: string, timeout?: number, options?: Pick<AxiosRequestConfig, 'signal' | 'onDownloadProgress'>): Promise<Blob> {
+    const response = await http.get(url, { responseType: 'blob', ...(timeout ? { timeout } : {}), ...options }) as unknown as AxiosResponse<Blob>;
     return response.data;
   },
 };
