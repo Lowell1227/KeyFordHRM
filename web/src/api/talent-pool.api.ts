@@ -146,11 +146,11 @@ export const talentInterviewsApi = {
   list(query: TalentInterviewQueueQuery): Promise<TalentInterviewView[]> {
     return http.get('/talent-interviews', { params: query, ...recruitmentRead }) as unknown as Promise<TalentInterviewView[]>;
   },
-  queue(query: TalentInterviewQueueQuery): Promise<Paginated<TalentInterviewView>> {
-    return http.get('/talent-interviews/queue', { params: query, skipErrorMessage: true, ...recruitmentRead }) as unknown as Promise<Paginated<TalentInterviewView>>;
+  queue(query: TalentInterviewQueueQuery, signal?: AbortSignal): Promise<Paginated<TalentInterviewView>> {
+    return http.get('/talent-interviews/queue', { params: query, skipErrorMessage: true, ...recruitmentRead, signal }) as unknown as Promise<Paginated<TalentInterviewView>>;
   },
-  detail(id: string): Promise<TalentInterviewView> {
-    return http.get(`/talent-interviews/${id}`, recruitmentRead) as unknown as Promise<TalentInterviewView>;
+  detail(id: string, signal?: AbortSignal): Promise<TalentInterviewView> {
+    return http.get(`/talent-interviews/${id}`, { ...recruitmentRead, signal }) as unknown as Promise<TalentInterviewView>;
   },
   create(body: TalentInterviewInput): Promise<TalentInterviewView> {
     return http.post('/talent-interviews', body) as unknown as Promise<TalentInterviewView>;

@@ -10,8 +10,8 @@ const base = '/talent-recruitment';
 const localError = { skipErrorMessage: true };
 const recruitmentRead = { timeout: 60000 };
 export const talentRecruitmentApi = {
-  queue(query: TalentApplicationQueueQuery): Promise<Paginated<TalentApplicationQueueItem>> {
-    return http.get(`${base}/applications`, { params: query, ...localError, ...recruitmentRead }) as unknown as Promise<Paginated<TalentApplicationQueueItem>>;
+  queue(query: TalentApplicationQueueQuery, signal?: AbortSignal): Promise<Paginated<TalentApplicationQueueItem>> {
+    return http.get(`${base}/applications`, { params: query, ...localError, ...recruitmentRead, signal }) as unknown as Promise<Paginated<TalentApplicationQueueItem>>;
   },
   workbench(): Promise<{ groups: RecruitmentWorkbenchGroup[] }> {
     return http.get(`${base}/workbench`, localError) as unknown as Promise<{ groups: RecruitmentWorkbenchGroup[] }>;
