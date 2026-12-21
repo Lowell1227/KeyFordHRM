@@ -79,7 +79,7 @@ export const talentPoolApi = {
 
   /** POST /talents/:id/files 绑定已上传文件（先走 uploadApi.upload(file, 'talent-resume')）。 */
   bindFile(id: string, body: BindTalentFileBody) {
-    return http.post(`/talents/${id}/files`, body);
+    return http.post(`/talents/${id}/files`, body, { skipErrorMessage: true });
   },
 
   /** DELETE /talents/:id/files/:fileId 移除附件记录（对象存储不删）。 */

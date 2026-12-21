@@ -41,6 +41,7 @@ function form(t, { api = {}, resumeApi = {}, parseResume = async () => ({ fields
     '@/utils/talent-salary': salaryModule.exports,
     './talent-file-upload': {
       TALENT_MAX_FILES: 3, TALENT_FILE_EXTENSIONS: ['pdf', 'jpg', 'png'], TALENT_MAX_FILE_BYTES: 20 * 1024 * 1024,
+      talentFileUploadError: error => error?.response?.data?.message || '附件传输或关联未完成，请检查网络后重试。',
       talentFileExtension: name => name.split('.').pop().toLowerCase(),
       prepareTalentFile: async (file, state) => state.file ?? (state.file = await prepareFile(file)),
       uploadAndBindTalentFile: async (id, file, state, current) => {
