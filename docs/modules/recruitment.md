@@ -12,3 +12,5 @@
 [需求恢复及归并](../superpowers/plans/2026-12-15-recruitment-demand-restore.md)、[收件与重复投递](../acceptance/2026-12-08-recruitment-intake-merge.md)、[收件规则](../acceptance/2026-12-04-resume-intake-manual20-release.md) 和 [录用衔接](../acceptance/2026-11-25-recruitment-workflow-rollout.md) 分别记录各批交付与限制。恢复流程真人办理仍需签收。
 
 [本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)区分钉钉拒绝与 HRM 退回。前者不再提示等待或核对映射；后者按原权限修改重提。钉钉状态用隔离样本验证，实际原单仍待业务核对。
+
+[作品集上传修复](../acceptance/2026-12-21-talent-portfolio-upload-release.md) 将人才人工上传等待时间调整为 120 秒，提供进度及失败重试，沿用单份 20 MiB 和每人 3 份附件限制。Web 已发布，实际作品集待经办验收。
