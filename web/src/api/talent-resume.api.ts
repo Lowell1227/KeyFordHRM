@@ -1,4 +1,5 @@
 import http from './http';
+import { RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS } from './upload.api';
 import type { AxiosResponse } from 'axios';
 
 export type ResumeField = 'name' | 'phone' | 'email' | 'gender' | 'birthYear' | 'birthMonth' | 'reportedAge' | 'currentCompany' | 'currentPosition'
@@ -38,7 +39,7 @@ export const talentResumeApi = {
     const body = new FormData();
     body.append('file', file);
     return http.post('/talent-resume/tasks', body, {
-      headers: { 'X-Resume-Context': context }, skipErrorMessage: true,
+      headers: { 'X-Resume-Context': context }, timeout: RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS, skipErrorMessage: true,
     }) as unknown as Promise<ResumeTask>;
   },
   get(id: string): Promise<ResumeTask> {
@@ -49,7 +50,7 @@ export const talentResumeApi = {
   },
   async file(id: string): Promise<Blob> {
     const response = await http.get(`/talent-resume/tasks/${encodeURIComponent(id)}/file`, {
-      responseType: 'blob', skipErrorMessage: true,
+      responseType: 'blob', timeout: RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS, skipErrorMessage: true,
     }) as unknown as AxiosResponse<Blob>;
     return response.data;
   },

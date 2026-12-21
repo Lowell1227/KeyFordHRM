@@ -12,6 +12,16 @@ for (const width of [1440, 390]) {
     await page.addInitScript(() => {
       localStorage.setItem('token', 'synthetic-portfolio');
       localStorage.setItem('expiresAt', String(Date.now() + 600000));
+      const timeouts: number[] = [];
+      const descriptor = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'timeout')!;
+      Object.defineProperty(XMLHttpRequest.prototype, 'timeout', {
+        ...descriptor,
+        set(value: number) {
+          timeouts.push(value);
+          descriptor.set!.call(this, value);
+        },
+      });
+      Object.defineProperty(window, '__portfolioTimeouts', { value: timeouts });
     });
     await page.route('**/api/v1/**', async route => {
       const path = new URL(route.request().url()).pathname.replace('/api/v1', '');
@@ -46,6 +56,10 @@ for (const width of [1440, 390]) {
       element.dispatchEvent(new Event('change', { bubbles: true }));
     }, { size, fileName });
     await expect(list.getByRole('status')).toContainText('正在上传');
+    // The measured public transfer was 131 seconds for 16.5 MiB. Verify the
+    // timeout set on the actual browser request rather than just the helper.
+    expect(await page.evaluate(() => (window as unknown as { __portfolioTimeouts: number[] }).__portfolioTimeouts))
+      .toContain(900000);
     await expect(list.getByRole('alert')).toContainText('附件关联暂不可用', { timeout: 30000 });
     await expect(list.getByText(fileName, { exact: true })).toBeVisible();
     await list.getByRole('button', { name: '重试上传', exact: true }).click();

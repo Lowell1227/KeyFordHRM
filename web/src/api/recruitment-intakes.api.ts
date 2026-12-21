@@ -1,4 +1,5 @@
 import http from './http';
+import { RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS } from './upload.api';
 import type {MailboxAutomationStatus,MailboxAutomationUpdate,MailboxCleanupPreview,MailboxRun} from '@/types/mailbox-automation.types';
 import type { RecruitmentMailReview } from '@/types/recruitment-intake.types';
 import type { Paginated } from '@/types/api.types';
@@ -26,10 +27,10 @@ export const recruitmentIntakesApi = {
   update(id: string, body: IntakeUpdate): Promise<RecruitmentIntake> { return http.patch(`${base}/${encodeURIComponent(id)}`, body, silent) as unknown as Promise<RecruitmentIntake>; },
   upload(id: string, expectedRevision: number, file: File): Promise<RecruitmentIntake> {
     const body = new FormData(); body.append('file', file); body.append('expectedRevision', String(expectedRevision));
-    return http.post(`${base}/${encodeURIComponent(id)}/files`, body, { ...silent, timeout: 120000 }) as unknown as Promise<RecruitmentIntake>;
+    return http.post(`${base}/${encodeURIComponent(id)}/files`, body, { ...silent, timeout: RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS }) as unknown as Promise<RecruitmentIntake>;
   },
   async file(id: string, fileId: string): Promise<Blob> {
-    const result = await http.get(`${base}/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, { ...silent, responseType: 'blob' }) as unknown as { data: Blob };
+    const result = await http.get(`${base}/${encodeURIComponent(id)}/files/${encodeURIComponent(fileId)}`, { ...silent, responseType: 'blob', timeout: RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS }) as unknown as { data: Blob };
     return result.data;
   },
   parse(id: string, expectedRevision: number, fileId?: string): Promise<RecruitmentIntake> { return http.post(`${base}/${encodeURIComponent(id)}/parse`, { expectedRevision, ...(fileId ? { fileId } : {}) }, silent) as unknown as Promise<RecruitmentIntake>; },

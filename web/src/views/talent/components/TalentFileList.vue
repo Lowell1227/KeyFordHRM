@@ -2,7 +2,7 @@
 import { onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { talentPoolApi } from '@/api/talent-pool.api';
-import { uploadApi } from '@/api/upload.api';
+import { RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS, uploadApi } from '@/api/upload.api';
 import type { TalentResumeFile } from '@/types/talent.types';
 import { isImageFile } from '@/utils/image-compress';
 import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
@@ -130,7 +130,7 @@ function downloadUrl(file: TalentResumeFile): string {
 }
 
 async function preview(file: TalentResumeFile) {
-  const blob = await uploadApi.download(downloadUrl(file));
+  const blob = await uploadApi.download(downloadUrl(file), RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS);
   const url = URL.createObjectURL(blob);
   if (isImageRecord(file)) {
     previewUrl.value = url;
@@ -142,7 +142,7 @@ async function preview(file: TalentResumeFile) {
 }
 
 async function download(file: TalentResumeFile) {
-  const blob = await uploadApi.download(downloadUrl(file));
+  const blob = await uploadApi.download(downloadUrl(file), RECRUITMENT_FILE_TRANSFER_TIMEOUT_MS);
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -156,8 +156,8 @@ async function download(file: TalentResumeFile) {
   <div ref="listElement" class="talent-file-list">
     <el-alert v-if="uploadError" :title="uploadError" type="error" :closable="false" />
     <div v-if="uploading" class="talent-file-list__transfer" role="status">
-      <span>正在上传 {{ currentFileName }}<template v-if="progress === 100">，正在保存附件</template></span>
-      <el-progress v-if="progress !== null" :percentage="progress" />
+      <span>正在上传 {{ currentFileName }}<template v-if="progress === 100">，等待服务器接收并保存，大附件可能需要数分钟</template></span>
+      <el-progress v-if="progress !== null && progress < 100" :percentage="progress" />
     </div>
     <div v-else-if="pending.length && editable" class="talent-file-list__transfer">
       <span v-for="item in pending" :key="item.file.name + item.file.size">{{ item.file.name }}</span>

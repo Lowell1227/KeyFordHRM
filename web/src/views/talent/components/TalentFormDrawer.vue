@@ -854,7 +854,7 @@ async function submit() {
         </div>
         <div v-if="fileError" role="alert" class="talent-form__error">{{ fileError }}</div>
         <div v-if="pendingUploading" role="status" class="talent-form__hint">
-          正在上传 {{ pendingUploadName }}<template v-if="pendingUploadProgress !== null"> · {{ pendingUploadProgress }}%</template><template v-if="pendingUploadProgress === 100">，正在保存附件</template>
+          正在上传 {{ pendingUploadName }}<template v-if="pendingUploadProgress !== null && pendingUploadProgress < 100"> · {{ pendingUploadProgress }}%</template><template v-if="pendingUploadProgress === 100">，等待服务器接收并保存，大附件可能需要数分钟</template>
         </div>
         <template v-if="editFiles.length + pendingFiles.length < TALENT_MAX_FILES || pendingFiles.length">
           <div v-for="file in pendingFiles" :key="file.name + file.size" class="talent-form__pending">
