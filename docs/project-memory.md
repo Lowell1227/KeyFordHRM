@@ -4,7 +4,7 @@
 
 ## 接手位置
 
-- 最近一次有完整回执的功能基线为 0.9.3，[人才附件预览续修](acceptance/2026-12-21-talent-portfolio-upload-release.md#同日人才附件预览续修) 的 Web 对应 `ac70462b`，API 为[预计转正日期联动](acceptance/2026-12-21-probation-date-linkage-release.md) 的 `e2c39fce`，保留此前[人员办理与权限恢复](superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执) 及[薪酬页面](superpowers/plans/2026-12-15-payroll-monthly-journey.md#月度工资导航与批量纠错发布回执)。版本号无法区分各次发布，部署前分别核对运行镜像与主线差异。
+- 最近一次有完整回执的功能基线为 0.9.3，[应聘列表读取续修](acceptance/2026-12-21-talent-portfolio-upload-release.md#同日应聘列表读取续修) 的 Web 对应 `93894e04`，API 为[预计转正日期联动](acceptance/2026-12-21-probation-date-linkage-release.md) 的 `e2c39fce`，保留此前[人员办理与权限恢复](superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执) 及[薪酬页面](superpowers/plans/2026-12-15-payroll-monthly-journey.md#月度工资导航与批量纠错发布回执)。版本号无法区分各次发布，部署前分别核对运行镜像与主线差异。
 - 工程改进从 [AGENTS.md](../AGENTS.md) 进入。已有计划或验收记录即任务卡。开发、提交、上线和业务签收分别核验，分支或镜像存在只能证明其中一部分。
 - 业务信息以 HRM 已确认档案为准。薪酬、人员、招聘和绩效授权分开判断。真实资料、授权、外发、审批、生产操作按本次任务核定范围。
 - 生产使用 `kayford-deploy`。本机虚构预览固定在 5173，[先检查占用和归属](development-preview.md)。不要因检查报告或阅读本页启动、替换服务。
