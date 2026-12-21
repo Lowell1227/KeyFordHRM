@@ -171,7 +171,7 @@ describe('company directory at employee write boundaries', () => {
       contractSubjectId: subjectId, company: null, companyText: 'Original subject' });
     await expect((f.reviews as any).applyProfile(f.tx, request, operator)).resolves.toBe('user');
     expect(f.tx.employmentRecord.update).toHaveBeenCalledWith({ where: { id: 'employment' }, data: {
-      effectiveFrom: new Date('2020-01-01'), effectiveTo: null, entryDate: new Date('2020-01-01'),
+      effectiveFrom: new Date('2020-01-01'), effectiveTo: null, entryDate: new Date('2020-01-01'), plannedRegularDate: null,
     } });
   });
 

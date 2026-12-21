@@ -1,3 +1,4 @@
+import { PreserveInvalidCalendarDay } from './onboarding-calendar-date.transform';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -24,6 +25,7 @@ export class ContractReferenceDto {
 }
 
 export class EmployeeReentryFieldsDto {
+  @ValidateIf((_, value) => value !== undefined) @IsIn(['auto', 'manual']) plannedRegularDateMode?: 'auto' | 'manual';
   @IsOptional() @IsUUID('4') talentCandidateId?: string;
   @IsOptional() @IsUUID('4') talentApplicationId?: string;
   @IsOptional() @IsUUID('4') contractSubjectId?: string | null;
@@ -41,11 +43,11 @@ export class EmployeeReentryFieldsDto {
   @IsOptional()
   @IsUUID(undefined, { message: '绩效直属上级信息无效，请重新选择' })
   performanceManagerId?: string | null;
-  @Type(() => Date) @IsDate() effectiveDate!: Date;
+  @Type(() => Date) @PreserveInvalidCalendarDay() @IsDate() effectiveDate!: Date;
   @IsOptional() @Type(() => Date) @IsDate() effectiveTo?: Date | null;
   @IsIn([UserStatus.active, UserStatus.probation]) employeeStatus!: UserStatus;
   @IsIn(Object.values(EmploymentType)) employmentType!: EmploymentType;
-  @IsOptional() @Type(() => Date) @IsDate() plannedRegularDate?: Date | null;
+  @IsOptional() @Type(() => Date) @PreserveInvalidCalendarDay() @IsDate() plannedRegularDate?: Date | null;
   @IsOptional() @IsInt() @Min(0) @Max(60) probationMonths?: number | null;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ContractReferenceDto)
   contractReferences?: ContractReferenceDto[];
@@ -74,7 +76,9 @@ export class ConfirmEmployeeArrivalDto {
   @IsInt() @Min(1) requestVersion!: number;
 }
 
-export class ReviseEmployeeArrivalDateDto extends ConfirmEmployeeArrivalDto {}
+export class ReviseEmployeeArrivalDateDto extends ConfirmEmployeeArrivalDto {
+  @ValidateIf((_, value) => value !== undefined) @IsIn(['auto', 'manual']) plannedRegularDateMode?: 'auto' | 'manual';
+}
 
 export class IdentitySnapshotDto {
   @IsString() @MaxLength(50) name!: string;

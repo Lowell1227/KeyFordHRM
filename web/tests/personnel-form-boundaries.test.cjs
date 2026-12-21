@@ -105,6 +105,100 @@ function archive(id = 'employee-a') {
     currentEmployment, employmentHistory: [currentEmployment], employeeContracts: [] };
 }
 
+test('new-hire automatic regular date follows entry date rather than an older effective date', async t => {
+  const opened = await mount(t, 'EmployeeCreateDrawer.vue', {});
+  opened.state.form.entryDate = '2037-12-17';
+  opened.state.form.effectiveFrom = '2037-12-17';
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2038-03-17');
+  opened.state.form.entryDate = '2037-12-21';
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2038-03-21');
+  opened.state.form.employee.probationMonths = 2;
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2038-02-21');
+});
+
+test('switching only regular-date mode persists even when the date does not change', async t => {
+  const restored = draft();
+  Object.assign(restored.proposedValue.employee, { entryDate: '2037-12-17', effectiveFrom: '2037-12-17',
+    probationMonths: 3, plannedRegularDate: '2038-03-17' });
+  restored.proposedValue.draftMeta = { plannedRegularDateMode: 'manual' };
+  const writes = [];
+  const opened = await mount(t, 'EmployeeCreateDrawer.vue', { draft: restored }, {
+    saveEmployeeCreateDraft: async body => { writes.push(body); return { ...restored, requestVersion: 2 }; },
+  });
+  opened.state.restorePlannedRegularDate();
+  await opened.state.persistDraft();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].employee.plannedRegularDate, '2038-03-17');
+  assert.equal(writes[0].plannedRegularDateMode, 'auto');
+});
+
+test('existing reentry with missing probation months does not invent three months on open', async t => {
+  const request = draft({ intakeType: 'reentry', sourceType: 'manual_reentry' });
+  Object.assign(request.proposedValue.employee, { effectiveDate: '2037-12-17', probationMonths: null, plannedRegularDate: null });
+  request.proposedValue.draftMeta = { plannedRegularDateMode: 'auto' };
+  const opened = await mount(t, 'EmployeeReentryDrawer.vue', { employee: { id: 'employee-a', name: 'Fictional' } }, {
+    getCurrentReentry: async () => request, getLifecycleProfile: async () => archive(),
+  });
+  assert.equal(opened.state.form.probationMonths, null);
+  assert.equal(opened.state.form.plannedRegularDate, '');
+  assert.equal(opened.state.body().probationMonths, null);
+});
+
+test('explicit manual regular date survives reopening even when it equals the original automatic date', async t => {
+  const restored = draft();
+  Object.assign(restored.proposedValue.employee, { entryDate: '2037-12-17', effectiveFrom: '2037-12-17',
+    probationMonths: 3, plannedRegularDate: '2038-03-17', actualRegularDate: '2038-04-01' });
+  restored.proposedValue.draftMeta = { plannedRegularDateMode: 'manual' };
+  const opened = await mount(t, 'EmployeeCreateDrawer.vue', { draft: restored });
+  opened.state.form.entryDate = '2037-12-21';
+  opened.state.form.effectiveFrom = '2037-12-21';
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2038-03-17');
+  assert.equal(opened.state.requestBody().plannedRegularDateMode, 'manual');
+  opened.state.restorePlannedRegularDate();
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2038-03-21');
+  assert.equal(opened.state.requestBody().plannedRegularDateMode, 'auto');
+  assert.equal(opened.state.form.employee.actualRegularDate, '2038-04-01');
+});
+
+test('automatic regular date handles leap-month ends and missing probation months without retaining a stale date', async t => {
+  const opened = await mount(t, 'EmployeeCreateDrawer.vue', {});
+  opened.state.form.entryDate = '2036-01-31'; opened.state.form.effectiveFrom = '2036-01-31';
+  opened.state.form.employee.probationMonths = 1;
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2036-02-29');
+  opened.state.form.employee.probationMonths = null;
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '');
+  opened.state.form.employee.probationMonths = 0;
+  await settle();
+  assert.equal(opened.state.form.employee.plannedRegularDate, '2036-01-31');
+});
+
+test('reentry regular date responds to probation-month edits and keeps an explicit manual override', async t => {
+  const request = draft({ intakeType: 'reentry', sourceType: 'manual_reentry' });
+  Object.assign(request.proposedValue.employee, { effectiveDate: '2037-12-17', probationMonths: 3, plannedRegularDate: '2038-03-17' });
+  request.proposedValue.draftMeta = { plannedRegularDateMode: 'auto' };
+  const opened = await mount(t, 'EmployeeReentryDrawer.vue', { employee: { id: 'employee-a', name: 'Fictional' } }, {
+    getCurrentReentry: async () => request, getLifecycleProfile: async () => archive(),
+  });
+  opened.state.form.probationMonths = 2;
+  await settle();
+  assert.equal(opened.state.form.plannedRegularDate, '2038-02-17');
+  opened.state.form.plannedRegularDate = '2038-04-11'; opened.state.markPlannedRegularDateManual();
+  opened.state.form.effectiveDate = '2037-12-21';
+  await settle();
+  assert.equal(opened.state.form.plannedRegularDate, '2038-04-11');
+  assert.equal(opened.state.body().plannedRegularDateMode, 'manual');
+  opened.state.restorePlannedRegularDate();
+  await settle();
+  assert.equal(opened.state.form.plannedRegularDate, '2038-02-21');
+});
+
 test('accepted recruitment prefill populates only new onboarding fields and leaves existing drafts authoritative', async t => {
   const input = { initialName: 'Fictional accepted applicant', initialPhone: '13800000000', initialRecruitment: { deptId: 'recruitment-dept', positionId: 'position-b', expectedEntryDate: '2037-01-11' } };
   const fresh = await mount(t, 'EmployeeCreateDrawer.vue', input);

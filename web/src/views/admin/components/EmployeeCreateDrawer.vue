@@ -30,6 +30,7 @@ import type { Department, User } from '@/types/api.types';
 import EmployeeReentryNameMatches from './EmployeeReentryNameMatches.vue';
 import { useAuthStore } from '@/stores/auth.store';
 import { hasModuleCapability } from '@/utils/module-permissions';
+import { calculatePlannedRegularDate, inferPlannedRegularDateMode } from '@/utils/planned-regular-date';
 import type { RecruitmentOnboardingPrefill } from '@/views/talent/application-presentation';
 
 const auth = useAuthStore();
@@ -91,7 +92,7 @@ let draftSavePromise: Promise<boolean> | null = null;
 let generation = 0;
 let lastSavedSnapshot = '';
 function draftSnapshot() {
-  return JSON.stringify({ form, talentCandidateId: sourceTalentId.value, talentApplicationId: sourceTalentApplicationId.value, step: currentStep.value, phoneDuplicateAcknowledged: phoneDuplicateAcknowledged.value });
+  return JSON.stringify({ form, plannedRegularDateAuto: plannedRegularDateAuto.value, talentCandidateId: sourceTalentId.value, talentApplicationId: sourceTalentApplicationId.value, step: currentStep.value, phoneDuplicateAcknowledged: phoneDuplicateAcknowledged.value });
 }
 
 type ContractDraft = Record<string, any> & { __key: string };
@@ -271,12 +272,9 @@ function reset() {
     actualRegularDate: dateValue(employee.actualRegularDate),
     leaveDate: dateValue(employee.leaveDate),
   });
-  const probationStartDate = form.effectiveFrom || form.entryDate;
-  const automaticRegularDate = probationStartDate && form.employee.probationMonths != null
-    ? dayjs(probationStartDate).add(form.employee.probationMonths, 'month').format('YYYY-MM-DD')
-    : '';
-  plannedRegularDateAuto.value = !form.employee.plannedRegularDate
-    || form.employee.plannedRegularDate === automaticRegularDate;
+  plannedRegularDateAuto.value = inferPlannedRegularDateMode({ mode: draftMeta.plannedRegularDateMode,
+    entryDate: form.entryDate, legacyStartDate: form.effectiveFrom, months: form.employee.probationMonths,
+    plannedDate: form.employee.plannedRegularDate }) === 'auto';
   Object.assign(form.profile, {
     gender: profile.gender ?? '', birthDate: dateValue(profile.birthDate), ethnicity: profile.ethnicity ?? '',
     education: profile.education ?? '', educationId: profile.educationId ?? null, professionalTitle: profile.professionalTitle ?? '', school: profile.school ?? '',
@@ -359,8 +357,8 @@ watch(() => form.positionId, (positionId) => {
   form.employee.jobFamilyId = position?.jobFamilyId ?? null;
 });
 watch(() => form.entryDate, (entryDate) => {
-  if (!entryDate || hydrating.value) return;
-  if (!form.effectiveFrom) form.effectiveFrom = entryDate;
+  if (hydrating.value) return;
+  if (entryDate && !form.effectiveFrom) form.effectiveFrom = entryDate;
   fillPlannedRegularDate();
 });
 watch(() => form.effectiveFrom, () => {
@@ -370,6 +368,7 @@ watch(() => form.employee.probationMonths, () => {
   if (!hydrating.value) fillPlannedRegularDate();
 });
 watch(form, scheduleAutosave, { deep: true });
+watch(plannedRegularDateAuto, scheduleAutosave);
 watch(form, () => {
   const errors = validateOnboardingStep(validationPayload(), currentStep.value);
   for (const path of Object.keys(fieldErrors)) {
@@ -381,9 +380,16 @@ watch(form, () => {
 watch(currentStep, scheduleAutosave);
 
 function fillPlannedRegularDate() {
-  const probationStartDate = form.effectiveFrom || form.entryDate;
-  if (!plannedRegularDateAuto.value || !probationStartDate || form.employee.probationMonths == null) return;
-  form.employee.plannedRegularDate = dayjs(probationStartDate).add(form.employee.probationMonths, 'month').format('YYYY-MM-DD');
+  if (!plannedRegularDateAuto.value) return;
+  form.employee.plannedRegularDate = calculatePlannedRegularDate(form.entryDate, form.employee.probationMonths);
+}
+function markPlannedRegularDateManual() {
+  if (!form.employee.plannedRegularDate) restorePlannedRegularDate();
+  else plannedRegularDateAuto.value = false;
+}
+function restorePlannedRegularDate() {
+  plannedRegularDateAuto.value = true;
+  fillPlannedRegularDate();
 }
 
 function normalizedPhone(): string {
@@ -549,7 +555,8 @@ function validationPayload(): EmployeeCreateDraftPayload {
 }
 
 function requestBody(): EmployeeCreateDraftPayload {
-  return { ...validationPayload(), draftStep: currentStep.value, draftLayoutVersion: 2, completedSteps: completedSteps.value };
+  return { ...validationPayload(), draftStep: currentStep.value, draftLayoutVersion: 2, completedSteps: completedSteps.value,
+    plannedRegularDateMode: plannedRegularDateAuto.value ? 'auto' : 'manual' };
 }
 
 function scheduleAutosave() {
@@ -925,7 +932,11 @@ onBeforeUnmount(() => { generation++; contractUploads.clear(); if (autosaveTimer
             </template>
             <el-form-item v-if="form.effectiveTo || fieldErrors['employee.effectiveTo']" data-archive-field="employee.effectiveTo" label="任职结束" :error="fieldErrors['employee.effectiveTo']"><el-date-picker v-model="form.effectiveTo" type="date" value-format="YYYY-MM-DD" /></el-form-item>
             <el-form-item data-archive-field="employee.probationMonths" label="试用期（月）" :error="fieldErrors['employee.probationMonths']"><el-input-number v-model="form.employee.probationMonths" :min="0" :max="12" /><small v-if="form.employee.probationMonths === null">未提供月数，保持空值，可核实后补充。</small></el-form-item>
-            <el-form-item data-archive-field="employee.plannedRegularDate" label="预计转正日期" :error="fieldErrors['employee.plannedRegularDate']"><el-date-picker v-model="form.employee.plannedRegularDate" type="date" value-format="YYYY-MM-DD" @change="plannedRegularDateAuto = false" /></el-form-item>
+            <el-form-item data-archive-field="employee.plannedRegularDate" label="预计转正日期" :error="fieldErrors['employee.plannedRegularDate']">
+              <el-date-picker v-model="form.employee.plannedRegularDate" type="date" value-format="YYYY-MM-DD" @change="markPlannedRegularDateManual" />
+              <small class="field-help">{{ plannedRegularDateAuto ? '按入职日期和试用期自动计算，可手动指定。' : '已手动指定，修改入职日期或试用期时保留。' }}</small>
+              <el-button v-if="!plannedRegularDateAuto" link type="primary" @click="restorePlannedRegularDate">恢复自动计算</el-button>
+            </el-form-item>
             <el-form-item v-if="form.employee.actualRegularDate || fieldErrors['employee.actualRegularDate']" data-archive-field="employee.actualRegularDate" label="实际转正日期" :error="fieldErrors['employee.actualRegularDate']"><el-date-picker v-model="form.employee.actualRegularDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
             <el-form-item v-if="form.employee.leaveDate || fieldErrors['employee.leaveDate']" data-archive-field="employee.leaveDate" label="离职日期" :error="fieldErrors['employee.leaveDate']"><el-date-picker v-model="form.employee.leaveDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
           </div>

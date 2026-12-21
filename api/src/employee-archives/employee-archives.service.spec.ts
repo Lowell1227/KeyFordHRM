@@ -1079,7 +1079,7 @@ describe('EmployeeArchivesService', () => {
           }),
           contracts: [expect.objectContaining({ contractType: 'contract', name: '劳动合同' })],
           performance: { managerId: '20000000-0000-4000-8000-000000000002' },
-          draftMeta: { currentStep: 4, completedSteps: [0, 1, 2, 3], layoutVersion: 1 },
+          draftMeta: { currentStep: 4, completedSteps: [0, 1, 2, 3], layoutVersion: 1, plannedRegularDateMode: 'auto' },
         }),
       }),
     });
@@ -1156,6 +1156,8 @@ describe('EmployeeArchivesService', () => {
         requestVersion: 4,
         updatedAt,
         proposedValue: {
+          employee: { entryDate: '2026-09-18', probationMonths: 3, plannedRegularDate: '2026-12-18' },
+          draftMeta: { plannedRegularDateMode: 'auto' },
           profile: {
             idNumberEncrypted: 'encrypted-id-number',
             idNumberFingerprint: 'id-number-fingerprint',
@@ -1189,13 +1191,13 @@ describe('EmployeeArchivesService', () => {
       name: '草稿员工',
       company: CompanyCode.fuede,
       deptId: 'dept-1',
-      entryDate: new Date('2026-09-18T00:00:00.000Z'),
-      effectiveFrom: new Date('2026-09-18T00:00:00.000Z'),
+      entryDate: new Date('2026-09-21T00:00:00.000Z'),
+      effectiveFrom: new Date('2026-09-21T00:00:00.000Z'),
       employmentType: EmploymentType.full_time,
       employeeStatus: UserStatus.probation,
       profile: { educationId: '60000000-0000-4000-8000-000000000002', education: '本科', idNumber: '', bankAccount: '' },
       contracts: [],
-      employee: {},
+      employee: { probationMonths: 3, plannedRegularDate: '2026-12-18' },
       performance: {},
     } as any, hrOperator);
 
@@ -1214,6 +1216,8 @@ describe('EmployeeArchivesService', () => {
       data: expect.objectContaining({
         requestVersion: { increment: 1 },
         proposedValue: expect.objectContaining({
+          employee: expect.objectContaining({ plannedRegularDate: '2026-12-21' }),
+          draftMeta: { plannedRegularDateMode: 'auto' },
           profile: expect.objectContaining({
             education: '本科',
             idNumberEncrypted: 'encrypted-id-number',

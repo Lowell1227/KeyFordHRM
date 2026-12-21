@@ -312,7 +312,7 @@ test('cancelled unarrived new hire resubmits its original date and identity with
   await state.confirmArrival();
   await state.submitDate();
   assert.deepEqual(confirmations, []);
-  assert.deepEqual(revisions, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5 }]]);
+  assert.deepEqual(revisions, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5, plannedRegularDateMode: 'auto' }]]);
   assert.deepEqual(events.find(event => event[0] === 'confirmed'), ['confirmed', updated]);
 });
 
@@ -354,7 +354,7 @@ test('returned pre-created new hire keeps date revision and cannot confirm befor
   await state.confirmArrival();
   assert.deepEqual(confirmations, []);
   await state.submitDate();
-  assert.deepEqual(calls, [['request-1', { arrivalDate: '2026-11-14', requestVersion: 5 }]]);
+  assert.deepEqual(calls, [['request-1', { arrivalDate: '2026-11-14', requestVersion: 5, plannedRegularDateMode: 'auto' }]]);
   assert.equal(events.find(event => event[0] === 'confirmed')[1].profileReviewStatus, 'pending');
 });
 
@@ -390,7 +390,7 @@ function viewHandlers(context) {
   const filename = path.join(root, 'src/views/admin/UserManageView.vue');
   const { descriptor } = parse(fs.readFileSync(filename, 'utf8'));
   const ast = ts.createSourceFile(filename + '.ts', descriptor.scriptSetup.content, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const names = ['continueDraft', 'resumeApplication', 'openPendingOnboarding'];
+  const names = ['continueDraft', 'resumeApplication', 'openPendingOnboarding', 'editablePerformanceReturn'];
   const functions = ast.statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text));
   const source = `export function bind(context) { const { ${Object.keys(context).join(', ')} } = context; let archiveLoadGeneration = 0; ${functions.map(node => node.getText(ast)).join('\n')} return { ${names.join(', ')} }; }`;
   return evaluate(filename, source).bind(context);
@@ -554,7 +554,7 @@ test('discovering and opening cancelled first hire only reopens after explicit r
   assert.deepEqual(revisions, []);
   assert.equal(request.onboardingStatus, 'cancelled');
   await panel.state.submitDate();
-  assert.deepEqual(revisions, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5 }]]);
+  assert.deepEqual(revisions, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5, plannedRegularDateMode: 'auto' }]]);
 });
 
 test('matched pending identity keeps finding reopened submitted and pending-entry first hires', async t => {
@@ -588,7 +588,7 @@ test('reopening preserves backend performance review status without adding it to
     });
     state.editDate();
     await state.submitDate();
-    assert.deepEqual(calls, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5 }]]);
+    assert.deepEqual(calls, [['request-1', { arrivalDate: '2026-11-13', requestVersion: 5, plannedRegularDateMode: 'auto' }]]);
     const result = events.find(event => event[0] === 'confirmed')[1];
     assert.equal(result.profileReviewStatus, 'pending');
     assert.equal(result.performanceReviewStatus, performanceReviewStatus);
@@ -663,4 +663,42 @@ test('pending employee list action resolves cancelled first hire through the rec
   await handlers.openPendingOnboarding({ id: 'employee-1', status: 'pending_entry' });
   assert.deepEqual(lookups, ['employee-1']);
   assert.deepEqual(opened, ['request-1']);
+});
+
+test('arrival revision previews automatic regular date, preserves manual mode and recovers from a failed save', async t => {
+  const request = returnedArrival({ proposedValue: { employee: {
+    entryDate: '2037-12-17', effectiveFrom: '2037-12-17', probationMonths: 3, plannedRegularDate: '2038-03-17',
+  }, draftMeta: { plannedRegularDateMode: 'manual' } } });
+  const calls = [];
+  const { state, events } = mountSetup(t, 'EmployeeArrivalConfirmation.vue', {
+    request, canEdit: true, canConfirm: false,
+  }, { reviseArrivalDate: async (...args) => {
+    calls.push(args);
+    if (calls.length === 1) throw new Error('Synthetic temporary failure');
+    return { ...request, requestVersion: 6, profileReviewStatus: 'pending' };
+  } });
+  state.editDate(); state.proposedDate.value = '2037-12-21';
+  assert.equal(state.regularDatePreview.value, '2038-03-17');
+  state.restorePlannedRegularDate();
+  assert.equal(state.regularDatePreview.value, '2038-03-21');
+  await state.submitDate();
+  assert.equal(state.proposedDate.value, '2037-12-21');
+  assert.equal(state.editingDate.value, true);
+  assert.ok(state.error.value);
+  await state.submitDate();
+  assert.equal(state.error.value, '');
+  assert.equal(state.editingDate.value, false);
+  assert.equal(events.filter(event => event[0] === 'confirmed').length, 1);
+  assert.equal(calls[1][1].plannedRegularDateMode, 'auto');
+});
+
+test('legacy ISO regular dates remain automatic when revising a reentry arrival', async t => {
+  const request = returnedArrival({ intakeType: 'reentry', proposedValue: { employee: {
+    entryDate: '2037-12-17T00:00:00.000Z', effectiveDate: '2037-12-17T00:00:00.000Z',
+    probationMonths: 3, plannedRegularDate: '2038-03-17T00:00:00.000Z',
+  } } });
+  const { state } = mountSetup(t, 'EmployeeArrivalConfirmation.vue', { request, canEdit: true, canConfirm: false });
+  state.editDate(); state.proposedDate.value = '2037-12-21';
+  assert.equal(state.plannedRegularDateMode.value, 'auto');
+  assert.equal(state.regularDatePreview.value, '2038-03-21');
 });

@@ -102,9 +102,9 @@ export function resolvePreviewOrigin(value = 'http://localhost:5173') {
 // discovery on the alternate stack to suites that support independent fixtures.
 export function previewSpecScope(origin) {
   if (resolvePreviewOrigin(origin) === 'http://localhost:5173') {
-    return { testIgnore: /[\\/](?:hr-dingtalk-binding|module-permissions|payroll-october-reconciliation)\.spec\.ts$/ };
+    return { testIgnore: /[\\/](?:hr-dingtalk-binding|module-permissions|onboarding-regular-date|payroll-october-reconciliation)\.spec\.ts$/ };
   }
-  return { testMatch: /[\\/](?:hr-dingtalk-binding|module-permissions|cycle-termination-real|payroll-grants|payroll-october-(?:monthly|reconciliation|role-entry))\.spec\.ts$/ };
+  return { testMatch: /[\\/](?:hr-dingtalk-binding|module-permissions|onboarding-regular-date|cycle-termination-real|payroll-grants|payroll-october-(?:monthly|reconciliation|role-entry))\.spec\.ts$/ };
 }
 
 export function assertGrantsTarget(origin, container = 'hrm-api-1') {

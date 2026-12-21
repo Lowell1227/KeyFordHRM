@@ -5,6 +5,7 @@ import { ElMessage } from 'element-plus';
 import { Back, Check, EditPen, Refresh } from '@element-plus/icons-vue';
 import { employeeArchivesApi, type EmployeeDataReview, type EmployeeOnboardingResult } from '@/api/employee-archives.api';
 import { arrivalConfirmationError, canReviseArrivalDate, hasSplitFirstHireDates, isCancelledNewHireArrival, isPendingArrival, reviewedArrivalDate } from '@/utils/employee-lifecycle';
+import { calculatePlannedRegularDate, inferPlannedRegularDateMode, type PlannedRegularDateMode } from '@/utils/planned-regular-date';
 
 const props = defineProps<{ request: EmployeeDataReview; canConfirm: boolean; canEdit: boolean; busy?: boolean }>();
 const emit = defineEmits<{ confirmed: [request: EmployeeOnboardingResult]; busy: [value: boolean]; refresh: [] }>();
@@ -13,6 +14,16 @@ const error = ref('');
 const editingDate = ref(false);
 const dateReviewRequired = ref(false);
 const proposedDate = ref('');
+const plannedRegularDateMode = ref<PlannedRegularDateMode>('auto');
+const employee = computed(() => props.request.proposedValue?.employee ?? {});
+const originalRegularDateMode = computed(() => inferPlannedRegularDateMode({
+  mode: props.request.proposedValue?.draftMeta?.plannedRegularDateMode,
+  entryDate: employee.value.entryDate as string, legacyStartDate: reviewedArrivalDate(props.request),
+  months: employee.value.probationMonths as number | null, plannedDate: employee.value.plannedRegularDate as string,
+}));
+const regularDatePreview = computed(() => plannedRegularDateMode.value === 'auto'
+  ? calculatePlannedRegularDate(proposedDate.value, employee.value.probationMonths as number | null)
+  : typeof employee.value.plannedRegularDate === 'string' ? employee.value.plannedRegularDate.slice(0, 10) : '');
 const pendingArrival = computed(() => isPendingArrival(props.request));
 const reopening = computed(() => isCancelledNewHireArrival(props.request));
 const title = computed(() => reopening.value ? '重新办理入职' : pendingArrival.value ? '确认到岗' : '修订到岗日期');
@@ -25,23 +36,29 @@ watch(() => [props.request.id, props.request.requestVersion], () => { error.valu
 function editDate() {
   if (!canReviseDate.value || saving.value || props.busy) return;
   proposedDate.value = splitDates.value ? '' : date.value;
+  plannedRegularDateMode.value = originalRegularDateMode.value;
   editingDate.value = true;
   error.value = '';
 }
+function restorePlannedRegularDate() { plannedRegularDateMode.value = 'auto'; }
 
 async function submitDate() {
   if (!canReviseDate.value || saving.value || props.busy) return;
-  if (!proposedDate.value || (!reopening.value && !splitDates.value && !dateReviewRequired.value && proposedDate.value === date.value)) {
+  const regularDateChanged = plannedRegularDateMode.value !== originalRegularDateMode.value
+    || regularDatePreview.value !== (typeof employee.value.plannedRegularDate === 'string' ? employee.value.plannedRegularDate.slice(0, 10) : '');
+  if (!proposedDate.value || (!reopening.value && !splitDates.value && !dateReviewRequired.value && proposedDate.value === date.value && !regularDateChanged)) {
     error.value = '请核对并选择拟到岗日期。';
     return;
   }
   if (!Number.isInteger(props.request.requestVersion)) { error.value = '缺少申请版本，请刷新后重试。'; return; }
   const request = props.request;
   const restoring = reopening.value;
+  error.value = '';
   saving.value = true;
   emit('busy', true);
   try {
-    const updated = await employeeArchivesApi.reviseArrivalDate(request.id, { arrivalDate: proposedDate.value, requestVersion: request.requestVersion! });
+    const updated = await employeeArchivesApi.reviseArrivalDate(request.id, { arrivalDate: proposedDate.value, requestVersion: request.requestVersion!,
+      plannedRegularDateMode: plannedRegularDateMode.value });
     if (props.request.id !== request.id) return;
     emit('confirmed', updated);
     editingDate.value = false;
@@ -94,6 +111,11 @@ async function confirmArrival() {
       </el-form-item>
       <el-form-item v-else label="重新提交的拟到岗日期" :error="error">
         <el-date-picker v-model="proposedDate" type="date" value-format="YYYY-MM-DD" :disabled="saving || busy" />
+      </el-form-item>
+      <el-form-item v-if="editingDate" label="预计转正日期">
+        <el-input :model-value="regularDatePreview || '未填写'" readonly aria-label="预计转正日期" />
+        <small v-if="plannedRegularDateMode === 'auto'">{{ regularDatePreview ? '按本次入职日期和试用期自动计算。' : '需填写入职日期和试用期月数后才能计算。' }}</small>
+        <template v-else><small>保留人事原指定的日期。</small><el-button link type="primary" :disabled="saving || busy" @click="restorePlannedRegularDate">恢复自动计算</el-button></template>
       </el-form-item>
       <p v-if="splitDates">原日期不一致，须核对拟到岗日期并重新审核。</p>
       <p v-else-if="reopening">重新提交后须审核，可沿用原拟到岗日期。</p>

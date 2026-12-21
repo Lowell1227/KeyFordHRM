@@ -28,6 +28,8 @@ describe('SubmitEmployeeArchiveDraftDto with the production validation pipe', ()
   });
 });
 
+import { CreateEmployeeReentryDto, ReviseEmployeeArrivalDateDto } from './employee-onboarding.dto';
+
 describe('CreateEmployeeDto', () => {
   const pipe = new ValidationPipe({
     whitelist: true,
@@ -45,6 +47,48 @@ describe('CreateEmployeeDto', () => {
     const body = (length: number) => ({ ...base, [section]: section === 'contracts' ? [{ [key]: 'x'.repeat(length) }] : { [key]: 'x'.repeat(length) } });
     await expect(pipe.transform(body(limit), { type: 'body', metatype: CreateEmployeeDto })).resolves.toBeDefined();
     await expect(pipe.transform(body(limit + 1), { type: 'body', metatype: CreateEmployeeDto })).rejects.toThrow();
+  });
+
+  it.each([SaveEmployeeCreateDraftDto, CreateEmployeeDto, CreateEmployeeReentryDto, ReviseEmployeeArrivalDateDto])(
+    'validates probation date mode on %p', async metatype => {
+      const body = metatype === ReviseEmployeeArrivalDateDto ? { arrivalDate: '2026-12-21', requestVersion: 2 }
+        : metatype === CreateEmployeeReentryDto ? { effectiveDate: '2026-12-21', employmentType: 'full_time', employeeStatus: 'probation' }
+        : { name: 'Synthetic', deptId: '30000000-0000-4000-8000-000000000001',
+          entryDate: '2026-12-21', effectiveFrom: '2026-12-21', employmentType: 'full_time', employeeStatus: 'probation' };
+      for (const plannedRegularDateMode of ['auto', 'manual']) {
+        await expect(pipe.transform({ ...body, plannedRegularDateMode }, { type: 'body', metatype }))
+          .resolves.toMatchObject({ plannedRegularDateMode });
+      }
+      await expect(pipe.transform({ ...body, plannedRegularDateMode: 'unexpected' }, { type: 'body', metatype })).rejects.toThrow();
+    });
+
+  it.each(['entryDate', 'effectiveFrom'])('rejects a normalized impossible first-hire %s', async field => {
+    const body = { name: 'Synthetic', deptId: '30000000-0000-4000-8000-000000000001',
+      entryDate: '2037-02-28', effectiveFrom: '2037-02-28', employmentType: 'full_time', employeeStatus: 'probation' };
+    for (const metatype of [CreateEmployeeDto, SaveEmployeeCreateDraftDto]) {
+      for (const invalid of ['2037-02-31', ' 2037-02-31 ', '2037-2-31']) {
+        await expect(pipe.transform({ ...body, [field]: invalid }, { type: 'body', metatype })).rejects.toThrow();
+      }
+      for (const [valid, expected] of [['2037-02-28T00:00:00.000Z', '2037-02-28'], [' 2037-02-28 ', '2037-02-28'], ['2037-2-8', '2037-02-08']]) {
+        await expect(pipe.transform({ ...body, [field]: valid }, { type: 'body', metatype })).resolves.toMatchObject({ [field]: new Date(expected) });
+      }
+    }
+  });
+
+  it.each(['effectiveDate', 'plannedRegularDate'])('rejects a normalized impossible reentry %s', async field => {
+    const body = { effectiveDate: '2037-02-28', plannedRegularDate: '2037-05-28', employmentType: 'full_time', employeeStatus: 'probation' };
+    for (const invalid of ['2037-02-31', ' 2037-02-31 ', '2037-2-31']) {
+      await expect(pipe.transform({ ...body, [field]: invalid }, { type: 'body', metatype: CreateEmployeeReentryDto })).rejects.toThrow();
+    }
+    for (const [valid, expected] of [['2037-02-28T00:00:00.000Z', '2037-02-28'], [' 2037-02-28 ', '2037-02-28'], ['2037-2-8', '2037-02-08']]) {
+      await expect(pipe.transform({ ...body, [field]: valid }, { type: 'body', metatype: CreateEmployeeReentryDto })).resolves.toMatchObject({ [field]: new Date(expected) });
+    }
+  });
+
+  it.each([['', null], ['  ', null], [null, null], [0, 0], ['0', 0]])('keeps blank probation months distinct from zero (%j)', async (input, expected) => {
+    const result = await pipe.transform({ name: 'Synthetic', employee: { probationMonths: input } },
+      { type: 'body', metatype: SaveEmployeeCreateDraftDto });
+    expect(result.employee.probationMonths).toBe(expected);
   });
 
   it('accepts the real name-only wizard draft payload with unfilled optional dates and department', async () => {

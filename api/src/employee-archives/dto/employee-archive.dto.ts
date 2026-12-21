@@ -1,3 +1,4 @@
+import { PreserveInvalidCalendarDay } from './onboarding-calendar-date.transform';
 import { Transform, Type } from 'class-transformer';
 import {
   IsBoolean,
@@ -40,7 +41,7 @@ export class EmployeeCreateDetailsDto {
   @IsOptional() @IsUUID('4') jobFamilyId?: string | null;
   @IsOptional() @IsString() @MaxLength(100) workLocation?: string | null;
   @IsOptional() @IsUUID('4') workLocationId?: string | null;
-  @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(12) probationMonths?: number | null;
+  @BlankToNull() @IsOptional() @Type(() => Number) @IsInt() @Min(0) @Max(12) probationMonths?: number | null;
   @BlankToNull() @IsOptional() @IsDateString({ strict: true, strictSeparator: true }) @MaxLength(10) plannedRegularDate?: string | null;
   @BlankToNull() @IsOptional() @IsDateString({ strict: true, strictSeparator: true }) @MaxLength(10) actualRegularDate?: string | null;
   @BlankToNull() @IsOptional() @IsDateString({ strict: true, strictSeparator: true }) @MaxLength(10) leaveDate?: string | null;
@@ -128,6 +129,7 @@ class EmployeeCreatePerformanceDto {
 }
 
 export class CreateEmployeeDto {
+  @ValidateIf((_, value) => value !== undefined) @IsIn(['auto', 'manual']) plannedRegularDateMode?: 'auto' | 'manual';
   @IsOptional() @IsUUID('4') talentCandidateId?: string;
   @IsOptional() @IsUUID('4') talentApplicationId?: string;
   @IsOptional()
@@ -174,11 +176,13 @@ export class CreateEmployeeDto {
 
   @BlankToNull()
   @Type(() => Date)
+  @PreserveInvalidCalendarDay()
   @IsDate()
   entryDate!: Date;
 
   @BlankToNull()
   @Type(() => Date)
+  @PreserveInvalidCalendarDay()
   @IsDate()
   effectiveFrom!: Date;
 

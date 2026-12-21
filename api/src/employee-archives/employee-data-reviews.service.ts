@@ -787,7 +787,9 @@ export class EmployeeDataReviewsService {
       }
       // Date-only correction reuses the already reviewed identity and employment.
       if (employment) {
-        await tx.employmentRecord.update({ where: { id: employment.id }, data: { effectiveFrom, effectiveTo, entryDate } });
+        await tx.employmentRecord.update({ where: { id: employment.id }, data: { effectiveFrom, effectiveTo, entryDate,
+          ...(employee.plannedRegularDate !== undefined ? { plannedRegularDate } : {}),
+        } });
         return request.userId;
       }
       const reopened = Array.isArray(request.revisionHistory) && request.revisionHistory

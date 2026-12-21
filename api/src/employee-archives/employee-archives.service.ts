@@ -1,3 +1,4 @@
+import { applyPlannedRegularDate } from './planned-regular-date';
 import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { cancelledOnboardingIds, firstHireArrivalCount, firstHireArrivalUnconfirmed } from './cancelled-onboarding-directory';
 import { cancelledFirstHireIdentity } from './cancelled-first-hire-identity';
@@ -183,6 +184,7 @@ export class EmployeeArchivesService {
       if (previousIdentity.userId && previousIdentity.userId !== firstHireIdentity?.userId) throw new ConflictException('原待入职身份已变化，请核对原档案');
       if (firstHireIdentity?.issue) throw new ConflictException(firstHireIdentity.issue);
       const requiresArrivalConfirmation = !(input.employeeStatus === UserStatus.resigned || (input.effectiveTo && input.effectiveTo < shanghaiBusinessDate()));
+      applyPlannedRegularDate(proposedValue, input.plannedRegularDateMode, savedDraft ? this.record(savedDraft.proposedValue) : undefined, !requiresArrivalConfirmation);
       if (requiresArrivalConfirmation && input.entryDate.getTime() !== input.effectiveFrom.getTime()) {
         const message = '首次入职日期不一致，请核对并选择本次拟到岗日期';
         throw new BadRequestException({ code: ERROR_CODE.PARAM_INVALID, message, data: { fieldErrors: { 'employee.entryDate': message } } });
@@ -343,6 +345,7 @@ export class EmployeeArchivesService {
         draftVersion = draft.requestVersion;
       }
       await assertCurrentModuleCapability(tx, operator, source || savedDraft?.sourceSystem === 'archive_assistant_pilot' ? 'employee_archive_edit' : 'employee_lifecycle_manage');
+      applyPlannedRegularDate(proposed, input.plannedRegularDateMode, savedDraft ? this.record(savedDraft.proposedValue) : undefined, Boolean(source || savedDraft?.sourceSystem === 'archive_assistant_pilot' || input.employeeStatus === UserStatus.resigned || (input.effectiveTo && input.effectiveTo < shanghaiBusinessDate())));
       await this.normalizeSubjectPayload(tx, proposed, {}, this.record(savedDraft?.proposedValue));
       const talentCandidateId = await resolveTalentSource(tx, input.talentCandidateId, savedDraft as any, undefined, input.talentApplicationId);
       const talentApplicationId = await resolveTalentApplicationSource(tx, talentCandidateId, input.talentApplicationId, savedDraft as any);

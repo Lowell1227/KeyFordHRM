@@ -1,3 +1,4 @@
+import { applyPlannedRegularDate } from './planned-regular-date';
 import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { normalizeEmployeePosition } from './employee-position-reference';
 import { canOmitPerformanceManager } from './employee-archive-validation';
@@ -139,10 +140,12 @@ export class EmployeeOnboardingService {
       const renewed = reopening ? await this.employeeNumbers.renewReleasedReservation(tx, requestId, request.userId!) : null;
       const employeeNo = renewed?.employeeNo ?? request.employeeNo;
       if (reopening) await syncTalentApplicationOnboarding(tx, request, 'onboarding', operator.id);
+      const next = { ...proposed, employee: { ...employee, employeeNo, [dateKey]: input.arrivalDate, entryDate: input.arrivalDate } };
+      applyPlannedRegularDate(next, input.plannedRegularDateMode, proposed);
       const updated = await tx.employeeDataChangeRequest.update({ where: { id: requestId, requestVersion: input.requestVersion,
         arrivalConfirmedAt: null, archivedAt: null, onboardingStatus: request.onboardingStatus,
         cancelledAt: reopening ? { not: null } : null }, data: {
-        proposedValue: this.json({ ...proposed, employee: { ...employee, employeeNo, [dateKey]: input.arrivalDate, entryDate: input.arrivalDate } }),
+        proposedValue: this.json(next),
         onboardingStatus: OnboardingStatus.submitted, profileReviewStatus: 'pending', profileReviewedAt: null, profileReviewedById: null,
         recordStatus: 'submitted', rejectedReason: null, appliedAt: null, requestVersion: { increment: 1 },
         ...(reopening ? { employeeNo, cancelledAt: null, cancelledById: null, cancelledReason: null } : {}),
@@ -295,8 +298,10 @@ export class EmployeeOnboardingService {
       const talentCandidateId = await resolveTalentSource(tx, input.talentCandidateId, undefined, userId);
       const talentApplicationId = await resolveTalentApplicationSource(tx, talentCandidateId, input.talentApplicationId);
 
-      const warnings = this.buildWarnings(input);
       const employee = this.normalizedEmployee(input);
+      const proposed = { employee };
+      applyPlannedRegularDate(proposed, input.plannedRegularDateMode, undefined, historicalOnly);
+      const warnings = this.buildWarnings(input, employee.plannedRegularDate);
       await this.normalizePosition(tx, employee, this.record(user.employmentHistory[0]));
       await normalizeContractSubject(tx, employee, {}, 'companyText');
       await validateContractSubject(tx, employee, {}, 'companyText');
@@ -324,6 +329,7 @@ export class EmployeeOnboardingService {
             performance: { managerId: user.directManagerId },
           }),
           proposedValue: this.json({
+            ...proposed,
             referenceSnapshotVersion: 1,
             employee,
             performance: { managerId: input.performanceManagerId ?? null },
@@ -346,6 +352,7 @@ export class EmployeeOnboardingService {
         data: {
           employeeNo,
           proposedValue: this.json({
+            ...proposed,
             referenceSnapshotVersion: 1,
             employee: { ...employee, employeeNo },
             performance: { managerId: input.performanceManagerId ?? null },
@@ -442,6 +449,7 @@ export class EmployeeOnboardingService {
         payloadHash: this.hashPayload(input),
       };
       if (!performanceOnly) {
+        applyPlannedRegularDate(next, input.plannedRegularDateMode, this.record(request.proposedValue), historicalOnly);
         await this.normalizePosition(tx, next.employee as Record<string, unknown>,
           referenceBase,
           this.record(request.proposedValue).referenceSnapshotVersion === 1 ? this.reentryPositionSnapshot(request) : {});
@@ -468,7 +476,7 @@ export class EmployeeOnboardingService {
             ...(reviewedEmployment ? { reviewedEmploymentCompany: companyBase } : {}),
           }) } : {}),
           proposedValue: this.json(next),
-          validationWarnings: performanceOnly ? request.validationWarnings ?? [] : this.json(this.buildWarnings(input)),
+          validationWarnings: performanceOnly ? request.validationWarnings ?? [] : this.json(this.buildWarnings(input, this.record(next.employee).plannedRegularDate)),
           requestVersion: { increment: 1 },
           revisionHistory: this.json([...revisions, {
             version: request.requestVersion,
@@ -667,6 +675,8 @@ export class EmployeeOnboardingService {
       const talentCandidateId = await resolveTalentSource(tx, input.talentCandidateId, undefined, matchedEmployeeId);
       const talentApplicationId = await resolveTalentApplicationSource(tx, talentCandidateId, input.talentApplicationId);
       const employee = this.normalizedEmployee(input);
+      const proposed = { employee };
+      applyPlannedRegularDate(proposed, input.plannedRegularDateMode, undefined, Boolean(input.effectiveTo && input.effectiveTo < shanghaiBusinessDate()));
       const previousEmployment = matchedEmployeeId ? await tx.employmentRecord.findFirst({
         where: { userId: matchedEmployeeId, ...approvedEmploymentSourceWhere }, orderBy: { effectiveFrom: 'desc' },
       }) : null;
@@ -684,6 +694,7 @@ export class EmployeeOnboardingService {
         talentApplicationId,
         baseValue: this.json(matchedEmployeeId ? { employee: { latestEmployment: previousEmployment } } : {}),
         proposedValue: this.json({
+          ...proposed,
           payloadHash,
           identitySnapshot: {
             name: input.identitySnapshot.name.trim(),
@@ -694,7 +705,7 @@ export class EmployeeOnboardingService {
           matchCandidates: candidates,
           employee,
         }),
-        validationErrors: this.json([]), validationWarnings: this.json(this.buildWarnings(input)),
+        validationErrors: this.json([]), validationWarnings: this.json(this.buildWarnings(input, employee.plannedRegularDate)),
         recordStatus: 'draft', profileReviewStatus: 'pending', performanceReviewStatus: 'not_required',
         createdById: operatorId,
       } });
@@ -763,8 +774,9 @@ export class EmployeeOnboardingService {
         jobGrade: this.stringOrNull(employee.jobGrade), jobGradeId: this.stringOrNull(employee.jobGradeId),
         workLocation: this.stringOrNull(employee.workLocation), workLocationId: this.stringOrNull(employee.workLocationId),
         employmentType: employee.employmentType as any, employeeStatus: employee.employeeStatus as any,
-        entryDate: effectiveFrom, plannedRegularDate: this.dateOrNull(employee.plannedRegularDate),
-        probationMonths: typeof employee.probationMonths === 'number' ? employee.probationMonths : null,
+        entryDate: effectiveFrom,
+        ...(!existing || employee.plannedRegularDate !== undefined ? { plannedRegularDate: this.dateOrNull(employee.plannedRegularDate) } : {}),
+        ...(!existing || employee.probationMonths !== undefined ? { probationMonths: typeof employee.probationMonths === 'number' ? employee.probationMonths : null } : {}),
       };
       if (existing) {
         await tx.employmentRecord.update({ where: { id: existing.id }, data: employmentData });
@@ -867,10 +879,10 @@ export class EmployeeOnboardingService {
     };
   }
 
-  private buildWarnings(input: EmployeeReentryFieldsDto) {
+  private buildWarnings(input: EmployeeReentryFieldsDto, plannedRegularDate: unknown = input.plannedRegularDate) {
     const warnings: Array<{ field: string; message: string }> = [];
     if (!input.contractReferences?.length) warnings.push({ field: 'contractReferences', message: '尚未关联新合同，可提交后补充' });
-    if (input.employeeStatus === UserStatus.probation && !input.plannedRegularDate) warnings.push({ field: 'plannedRegularDate', message: '试用期员工尚未填写计划转正日' });
+    if (input.employeeStatus === UserStatus.probation && !plannedRegularDate) warnings.push({ field: 'plannedRegularDate', message: '试用期员工尚未填写计划转正日' });
     if (!input.rosterManagerId) warnings.push({ field: 'rosterManagerId', message: '尚未设置花名册直属主管，可提交后补充' });
     if (!input.performanceManagerId) warnings.push({ field: 'performanceManagerId', message: '尚未设置绩效直属上级，可提交后补充' });
     if (input.effectiveDate < this.startOfTodayInShanghai()) warnings.push({ field: 'effectiveDate', message: '该日期将作为历史补录处理' });

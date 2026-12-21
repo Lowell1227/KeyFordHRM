@@ -142,6 +142,7 @@ export interface EmployeeIdentityLookupResult {
 }
 
 export interface EmployeeCreatePayload {
+  plannedRegularDateMode?: 'auto' | 'manual';
   talentCandidateId?: string;
   talentApplicationId?: string;
   draftId?: string;
@@ -167,6 +168,7 @@ export interface EmployeeCreatePayload {
 }
 
 export type EmployeeCreateDraftPayload = Omit<Partial<EmployeeCreatePayload>, 'company' | 'employmentType' | 'employeeStatus'> & {
+  plannedRegularDateMode?: 'auto' | 'manual';
   company?: string | null;
   employmentType?: string | null;
   employeeStatus?: string | null;
@@ -177,6 +179,7 @@ export type EmployeeCreateDraftPayload = Omit<Partial<EmployeeCreatePayload>, 'c
 };
 
 export interface EmployeeReentryBody {
+  plannedRegularDateMode?: 'auto' | 'manual';
   talentCandidateId?: string;
   talentApplicationId?: string;
   contractSubjectId?: string | null;
@@ -453,7 +456,7 @@ export const employeeArchivesApi = {
     return http.post(`/employee-archives/applications/${requestId}/confirm-arrival`, body, { skipErrorMessage: true }) as unknown as Promise<EmployeeOnboardingResult>;
   },
 
-  reviseArrivalDate(requestId: string, body: { arrivalDate: string; requestVersion: number }): Promise<EmployeeOnboardingResult> {
+  reviseArrivalDate(requestId: string, body: { arrivalDate: string; requestVersion: number; plannedRegularDateMode?: 'auto' | 'manual' }): Promise<EmployeeOnboardingResult> {
     return http.patch(`/employee-archives/applications/${requestId}/arrival-date`, body, { skipErrorMessage: true }) as unknown as Promise<EmployeeOnboardingResult>;
   },
 

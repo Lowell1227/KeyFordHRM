@@ -130,6 +130,91 @@ function setup(intakeType: 'new_hire' | 'reentry' = 'new_hire') {
 }
 
 describe('onboarding revision and cancelled-arrival recovery', () => {
+  it.each([
+    [undefined, '2027-03-17', '2027-03-21', 'auto'],
+    [undefined, '2027-03-30', '2027-03-30', 'manual'],
+    ['manual', '2027-03-17', '2027-03-17', 'manual'],
+    ['auto', '2027-03-30', '2027-03-21', 'auto'],
+  ])('revises arrival according to the stored probation date mode %s', async (mode, planned, expected, expectedMode) => {
+    const f = setup();
+    Object.assign(f.request.proposedValue.employee, { entryDate: '2026-12-17', effectiveFrom: '2026-12-17', plannedRegularDate: planned,
+      actualRegularDate: '2027-04-01' });
+    if (mode) f.request.proposedValue.draftMeta = { plannedRegularDateMode: mode, currentStep: 4 };
+    const view = await f.onboarding.reviseArrivalDate('r1', { arrivalDate: '2026-12-21', requestVersion: 2 }, editor);
+    expect(view.proposedValue).toMatchObject({ employee: { plannedRegularDate: expected, actualRegularDate: '2027-04-01' },
+      draftMeta: { plannedRegularDateMode: expectedMode } });
+    expect(f.request.revisionHistory[0].proposedValue.employee.plannedRegularDate).toBe(planned);
+    expect(f.records[0].plannedRegularDate).toEqual(new Date('2027-02-10'));
+  });
+
+  it('carries a date correction through first-hire profile reapproval and arrival', async () => {
+    const f = setup();
+    f.records[0].actualRegularDate = new Date('2027-03-01');
+    await f.reopen();
+    expect(f.records[0].plannedRegularDate).toEqual(new Date('2027-02-10'));
+    expect((await f.approve()).failed).toEqual([]);
+    expect(f.records[0]).toMatchObject({ plannedRegularDate: new Date('2027-02-11'), actualRegularDate: new Date('2027-03-01') });
+    await f.onboarding.confirmArrival('r1', { arrivalDate: '2026-11-11', requestVersion: f.request.requestVersion }, reviewer);
+    expect(f.user).toMatchObject({ plannedRegularDate: new Date('2027-02-11'), actualRegularDate: new Date('2027-03-01') });
+  });
+
+  it('keeps the approved employment date when an old application omits both probation fields', async () => {
+    const f = setup();
+    delete f.request.proposedValue.employee.plannedRegularDate;
+    delete f.request.proposedValue.employee.probationMonths;
+    const revised = await f.reopen();
+    expect(revised.proposedValue.employee).not.toHaveProperty('plannedRegularDate');
+    expect((await f.approve()).failed).toEqual([]);
+    expect(f.records[0].plannedRegularDate).toEqual(new Date('2027-02-10'));
+  });
+
+  it.each([undefined, null])('distinguishes an omitted legacy date from an explicit clear on first-hire reapproval (%s)', async value => {
+    const f = setup();
+    await f.reopen();
+    if (value === undefined) delete f.request.proposedValue.employee.plannedRegularDate;
+    else f.request.proposedValue.employee.plannedRegularDate = value;
+    expect((await f.approve()).failed).toEqual([]);
+    expect(f.records[0].plannedRegularDate).toEqual(value === undefined ? new Date('2027-02-10') : null);
+  });
+
+  it.each([undefined, null])('keeps legacy omitted reentry probation fields distinct from explicit clears (%s)', async value => {
+    const f = setup('reentry');
+    if (value === undefined) {
+      delete f.request.proposedValue.employee.plannedRegularDate;
+      delete f.request.proposedValue.employee.probationMonths;
+    } else {
+      f.request.proposedValue.employee.plannedRegularDate = value;
+      f.request.proposedValue.employee.probationMonths = value;
+    }
+    const draft = await f.reopen();
+    expect(draft.proposedValue.draftMeta).toMatchObject({ plannedRegularDateMode: 'auto' });
+    expect((await f.approve()).failed).toEqual([]);
+    const expectedDate = value === undefined ? new Date('2027-02-10') : null;
+    expect(f.records[0]).toMatchObject({ plannedRegularDate: expectedDate, probationMonths: value === undefined ? 3 : null });
+    await f.onboarding.confirmArrival('r1', { arrivalDate: '2026-11-11', requestVersion: f.request.requestVersion }, reviewer);
+    expect(f.user).toMatchObject({ plannedRegularDate: expectedDate });
+  });
+
+  it('restores automatic calculation on a pending reentry and clamps to leap-day', async () => {
+    const f = setup('reentry');
+    f.request.proposedValue.draftMeta = { plannedRegularDateMode: 'manual', currentStep: 4 };
+    Object.assign(f.request.proposedValue.employee, { probationMonths: 1, plannedRegularDate: '2027-03-22' });
+    const view = await f.onboarding.reviseArrivalDate('r1', {
+      arrivalDate: '2028-01-31', requestVersion: 2, plannedRegularDateMode: 'auto',
+    } as any, editor);
+    expect(view.proposedValue).toMatchObject({ employee: { plannedRegularDate: '2028-02-29' },
+      draftMeta: { plannedRegularDateMode: 'auto', currentStep: 4 } });
+  });
+
+  it.each([[null, null], [0, '2027-01-31']])('keeps missing probation months distinct from zero (%s)', async (months, expected) => {
+    const f = setup();
+    f.request.proposedValue.employee.probationMonths = months;
+    const view = await f.onboarding.reviseArrivalDate('r1', {
+      arrivalDate: '2027-01-31', requestVersion: 2, plannedRegularDateMode: 'auto',
+    } as any, editor);
+    expect(view.proposedValue).toMatchObject({ employee: { plannedRegularDate: expected }, draftMeta: { plannedRegularDateMode: 'auto' } });
+  });
+
   function returnedFirstHire() {
     const f = setup();
     Object.assign(f.request, { onboardingStatus: 'effective', performanceReviewStatus: 'rejected',

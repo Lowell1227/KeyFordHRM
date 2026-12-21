@@ -8,6 +8,8 @@
 
 ## 接手
 
+[预计转正日期联动](../acceptance/2026-12-18-probation-date-linkage-preview.md)已完成隔离预览验证，尚未发布。首次/再入职及到岗改期默认按入职日和试用月数计算，手工日期保留、可恢复自动；计算方式随申请保存，重审及到岗投影保持同一计划日期，实际转正日不联动。真实员工与历史记录没有批量回填。
+
 查 [入职状态](../acceptance/2026-12-01-personnel-onboarding-status-release.md)、[批量办理与输入保护](../acceptance/2026-12-05-handoff-correctness.md)、[合同说明](../acceptance/2026-11-25-contract-issue-explanations-release.md) 和 [人员提醒](../acceptance/2026-11-24-personnel-digest.md)。账号开通与权限见[系统管理](administration.md)。
 
 [本批发布](../superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执)区分核对归属与立即更新。首次入职仅绩效关系退回时，从原单查看原因并重提绩效关系，已通过的资料只读，过期或被替代的申请须重新核对。待业务签收。

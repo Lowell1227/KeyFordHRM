@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue';
 import dayjs from 'dayjs';
+import { calculatePlannedRegularDate, inferPlannedRegularDateMode } from '@/utils/planned-regular-date';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import {
   employeeArchivesApi,
@@ -30,6 +31,7 @@ const emit = defineEmits<{
 }>();
 
 const loading = ref(false);
+const plannedRegularDateAuto = ref(true);
 const saving = ref(false);
 const cancelling = ref(false);
 const cancelDialogVisible = ref(false);
@@ -124,9 +126,11 @@ function setFormFromRequest(request: EmployeeDataReview | null, archive?: Employ
     employeeStatus: employee.employeeStatus ?? 'probation',
     employmentType: employee.employmentType ?? 'full_time',
     plannedRegularDate: dateValue(employee.plannedRegularDate),
-    probationMonths: typeof employee.probationMonths === 'number' ? employee.probationMonths : 3,
+    probationMonths: typeof employee.probationMonths === 'number' ? employee.probationMonths : request ? null : 3,
   });
-  savedSnapshot = JSON.stringify(form);
+  plannedRegularDateAuto.value = inferPlannedRegularDateMode({ mode: request?.proposedValue?.draftMeta?.plannedRegularDateMode,
+    entryDate: form.effectiveDate, months: form.probationMonths, plannedDate: form.plannedRegularDate }) === 'auto';
+  savedSnapshot = formSnapshot();
 }
 
 async function load() {
@@ -154,17 +158,30 @@ async function load() {
   finally { if (session === generation) loading.value = false; }
 }
 
-watch(() => form.effectiveDate, (date, oldDate) => {
-  if (!date || loading.value || form.probationMonths == null) return;
-  if (!form.plannedRegularDate || (oldDate && form.plannedRegularDate === dayjs(oldDate).add(form.probationMonths, 'month').format('YYYY-MM-DD'))) form.plannedRegularDate = dayjs(date).add(form.probationMonths, 'month').format('YYYY-MM-DD');
+watch(() => [form.effectiveDate, form.probationMonths], () => {
+  if (!loading.value && !performanceOnly.value && plannedRegularDateAuto.value) fillPlannedRegularDate();
 });
+function fillPlannedRegularDate() {
+  form.plannedRegularDate = calculatePlannedRegularDate(form.effectiveDate, form.probationMonths);
+}
+function markPlannedRegularDateManual() {
+  if (!form.plannedRegularDate) restorePlannedRegularDate();
+  else plannedRegularDateAuto.value = false;
+}
+function restorePlannedRegularDate() {
+  plannedRegularDateAuto.value = true;
+  fillPlannedRegularDate();
+}
+function formSnapshot() {
+  return JSON.stringify({ ...form, plannedRegularDateMode: plannedRegularDateAuto.value ? 'auto' : 'manual' });
+}
 
 async function beforeClose(done: () => void) {
   if (await prepareToLeave()) done();
 }
 async function prepareToLeave(): Promise<boolean> {
   if (saving.value || cancelling.value) return false;
-  if (savedSnapshot && savedSnapshot !== JSON.stringify(form)) {
+  if (savedSnapshot && savedSnapshot !== formSnapshot()) {
     try { await ElMessageBox.confirm('本次填写尚未提交，是否放弃？', '未提交的内容', { confirmButtonText: '放弃并关闭', cancelButtonText: '继续填写' }); }
     catch { return false; }
   }
@@ -178,6 +195,7 @@ onBeforeUnmount(() => { generation++; });
 
 function body(): EmployeeReentryBody & { jobFamily: string | null } {
   return {
+    plannedRegularDateMode: plannedRegularDateAuto.value ? 'auto' : 'manual',
     talentCandidateId: currentRequest.value?.talentCandidateId ?? props.talentCandidateId,
     talentApplicationId: currentRequest.value?.talentApplicationId ?? props.talentApplicationId,
     company: form.company,
@@ -203,7 +221,7 @@ async function submit() {
   if (saving.value || cancelling.value || loading.value || loadError.value) return;
   const session = generation;
   if (currentRequest.value && !performanceOnly.value && currentRequest.value.profileReviewStatus !== 'rejected' && currentRequest.value.performanceReviewStatus !== 'rejected'
-    && (!props.talentCandidateId || props.talentCandidateId === currentRequest.value.talentCandidateId) && savedSnapshot === JSON.stringify(form)) {
+    && (!props.talentCandidateId || props.talentCandidateId === currentRequest.value.talentCandidateId) && savedSnapshot === formSnapshot()) {
     ElMessage.info('未检测到变更，无需重新提交');
     return;
   }
@@ -225,7 +243,7 @@ async function submit() {
       : await employeeArchivesApi.createReentry(props.employee.id, body());
     if (session !== generation) return;
     currentRequest.value = request;
-    savedSnapshot = JSON.stringify(form);
+    savedSnapshot = formSnapshot();
     ElMessage.success(submittingPerformanceOnly ? '绩效关系已重新提交，已审核的任职保持不变' : '再入职申请已提交');
     saving.value = false;
     emit('update:modelValue', false);
@@ -295,7 +313,11 @@ async function cancelRequest(reason: string) {
           <el-form-item label="用工类型"><el-select v-model="form.employmentType" :disabled="performanceOnly"><el-option label="全职" value="full_time" /><el-option label="兼职" value="part_time" /><el-option label="实习" value="internship" /><el-option label="返聘" value="rehire" /><el-option label="外部" value="external" /></el-select></el-form-item>
           <el-form-item label="再入职日期" :required="!performanceOnly" :error="submitAttempted && !performanceOnly && !form.effectiveDate ? '请选择再入职日期' : ''"><el-date-picker v-model="form.effectiveDate" :disabled="performanceOnly" type="date" value-format="YYYY-MM-DD" /></el-form-item>
           <el-form-item label="员工状态"><el-select v-model="form.employeeStatus" :disabled="performanceOnly"><el-option label="试用期" value="probation" /><el-option label="在职" value="active" /></el-select></el-form-item>
-          <el-form-item v-if="form.employeeStatus === 'probation'" label="计划转正日"><el-date-picker v-model="form.plannedRegularDate" :disabled="performanceOnly" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+          <el-form-item v-if="form.employeeStatus === 'probation'" label="预计转正日期">
+            <el-date-picker v-model="form.plannedRegularDate" :disabled="performanceOnly" type="date" value-format="YYYY-MM-DD" @change="markPlannedRegularDateManual" />
+            <small>{{ plannedRegularDateAuto ? '按本次入职日期和试用期自动计算，可手动指定。' : '已手动指定，修改日期或试用期时保留。' }}</small>
+            <el-button v-if="!plannedRegularDateAuto && !performanceOnly" link type="primary" @click="restorePlannedRegularDate">恢复自动计算</el-button>
+          </el-form-item>
           <el-form-item v-if="form.employeeStatus === 'probation'" label="试用期（月）"><el-input-number v-model="form.probationMonths" :disabled="performanceOnly" :min="0" :max="60" /></el-form-item>
         </div>
       </el-form>
