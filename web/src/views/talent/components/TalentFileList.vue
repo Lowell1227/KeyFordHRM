@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { talentPoolApi } from '@/api/talent-pool.api';
 import { uploadApi } from '@/api/upload.api';
@@ -9,7 +9,9 @@ import { useRecruitmentLeaveGuard } from '../useRecruitmentLeaveGuard';
 import {
   TALENT_MAX_FILES,
   formatTalentFileSize,
+  talentFileUploadError,
   uploadAndBindTalentFile,
+  type TalentFileUploadState,
 } from './talent-file-upload';
 
 /**
@@ -29,13 +31,17 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   changed: [];
 }>();
-useRecruitmentLeaveGuard({ dirty: () => false, busy: () => uploading.value || Boolean(removing.value), discard: () => {} });
+useRecruitmentLeaveGuard({ dirty: () => pending.value.length > 0, busy: () => uploading.value || Boolean(removing.value), discard: discardPending });
 defineExpose({ previewFirst: () => props.files[0] ? preview(props.files[0]) : Promise.resolve(),
   focusFiles: () => listElement.value?.scrollIntoView({ block: 'center', behavior: 'smooth' }) });
 
 const uploading = ref(false);
 const removing = ref('');
 const uploadError = ref('');
+const pending = shallowRef<Array<{ file: File; state: TalentFileUploadState }>>([]);
+const currentFileName = ref('');
+const progress = ref<number | null>(null);
+let uploadSession = 0;
 const listElement = ref<HTMLElement>();
 const previewUrl = ref('');
 const previewName = ref('');
@@ -45,8 +51,19 @@ function isImageRecord(file: TalentResumeFile): boolean {
   return file.mimeType.startsWith('image/');
 }
 
+function discardPending() {
+  pending.value = [];
+  uploadError.value = '';
+}
+watch(() => props.candidateId, () => {
+  ++uploadSession;
+  uploading.value = false;
+  discardPending();
+});
+onBeforeUnmount(() => { ++uploadSession; });
+
 async function handleFiles(fileList: FileList | null) {
-  if (uploading.value || removing.value || !props.editable) return;
+  if (uploading.value || removing.value || !props.editable || pending.value.length) return;
   const picked = fileList ? Array.from(fileList) : [];
   if (!picked.length) return;
   const room = TALENT_MAX_FILES - props.files.length;
@@ -54,17 +71,35 @@ async function handleFiles(fileList: FileList | null) {
     ElMessage.warning(`每个候选人最多 ${TALENT_MAX_FILES} 个简历文件，当前已有 ${props.files.length} 个`);
     return;
   }
+  pending.value = picked.map(file => ({ file, state: {} }));
+  await uploadPending();
+}
+
+async function uploadPending() {
+  if (uploading.value || removing.value || !props.editable || !pending.value.length) return;
+  const session = ++uploadSession, candidateId = props.candidateId;
+  const isCurrent = () => session === uploadSession && candidateId === props.candidateId && props.editable;
   uploading.value = true;
   uploadError.value = '';
   try {
-    for (const file of picked) {
-      await uploadAndBindTalentFile(props.candidateId, file);
+    for (const item of pending.value) {
+      if (!isCurrent()) return;
+      currentFileName.value = item.file.name;
+      progress.value = item.state.uploaded ? 100 : null;
+      const bound = await uploadAndBindTalentFile(candidateId, item.file, item.state, isCurrent, percent => { progress.value = percent; });
+      if (!isCurrent()) return;
+      pending.value = pending.value.filter(entry => entry !== item);
+      if (!bound) uploadError.value = '有文件格式或大小不符合要求，请重新选择。';
     }
-  } catch {
-    uploadError.value = '简历上传未完成，请核对文件列表，再选择未完成的文件重试。';
+  } catch (error) {
+    if (isCurrent()) uploadError.value = talentFileUploadError(error);
   } finally {
-    uploading.value = false;
-    emit('changed');
+    if (session === uploadSession) {
+      uploading.value = false;
+      currentFileName.value = '';
+      progress.value = null;
+      emit('changed');
+    }
   }
 }
 
@@ -120,6 +155,15 @@ async function download(file: TalentResumeFile) {
 <template>
   <div ref="listElement" class="talent-file-list">
     <el-alert v-if="uploadError" :title="uploadError" type="error" :closable="false" />
+    <div v-if="uploading" class="talent-file-list__transfer" role="status">
+      <span>正在上传 {{ currentFileName }}<template v-if="progress === 100">，正在保存附件</template></span>
+      <el-progress v-if="progress !== null" :percentage="progress" />
+    </div>
+    <div v-else-if="pending.length && editable" class="talent-file-list__transfer">
+      <span v-for="item in pending" :key="item.file.name + item.file.size">{{ item.file.name }}</span>
+      <div><el-button size="small" type="primary" @click="uploadPending">重试上传</el-button>
+        <el-button size="small" @click="discardPending">取消待传</el-button></div>
+    </div>
     <div v-for="file in files" :key="file.id" class="talent-file-list__item">
       <el-icon class="talent-file-list__icon" :class="{ 'is-image': isImageRecord(file) }">
         <component :is="isImageRecord(file) ? 'Picture' : 'Document'" />
@@ -136,18 +180,18 @@ async function download(file: TalentResumeFile) {
     </div>
     <p v-if="!files.length" class="talent-file-list__empty">暂无简历文件</p>
     <div v-if="editable" class="talent-file-list__upload">
-      <input id="talent-file-input" type="file" class="talent-file-list__input" multiple :disabled="uploading"
+      <input id="talent-file-input" type="file" class="talent-file-list__input" multiple :disabled="uploading || pending.length > 0"
         accept=".pdf,.doc,.docx,image/*" @change="onPick" />
-      <input id="talent-camera-input" type="file" class="talent-file-list__input" accept="image/*" capture="environment" :disabled="uploading"
+      <input id="talent-camera-input" type="file" class="talent-file-list__input" accept="image/*" capture="environment" :disabled="uploading || pending.length > 0"
         @change="onPick" />
-      <label for="talent-file-input" class="el-button el-button--default talent-file-list__pick" :class="{ 'is-disabled': uploading }" :aria-disabled="uploading">
+      <label for="talent-file-input" class="el-button el-button--default talent-file-list__pick" :class="{ 'is-disabled': uploading || pending.length }" :aria-disabled="uploading || pending.length > 0">
         <el-icon><Plus /></el-icon><span>添加文件</span>
       </label>
       <label for="talent-camera-input" class="el-button el-button--primary talent-file-list__pick is-camera"
-        :class="{ 'is-disabled': uploading }" :aria-disabled="uploading">
+        :class="{ 'is-disabled': uploading || pending.length }" :aria-disabled="uploading || pending.length > 0">
         <el-icon><Camera /></el-icon><span>拍照上传</span>
       </label>
-      <span class="talent-file-list__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个；照片自动压缩后上传</span>
+      <span class="talent-file-list__hint">简历或作品集，支持 PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个；照片自动压缩后上传</span>
     </div>
     <el-dialog v-model="previewVisible" :title="previewName" append-to-body class="talent-file-preview-dialog">
       <img v-if="previewUrl" :src="previewUrl" class="talent-file-list__preview-image" :alt="previewName" />
@@ -198,6 +242,13 @@ async function download(file: TalentResumeFile) {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+.talent-file-list__transfer {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 13px;
 }
 .talent-file-list__input {
   position: absolute;

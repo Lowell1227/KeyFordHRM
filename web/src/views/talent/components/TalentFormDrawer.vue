@@ -35,6 +35,7 @@ import {
   TALENT_FILE_EXTENSIONS,
   formatTalentFileSize,
   talentFileExtension,
+  talentFileUploadError,
   prepareTalentFile,
   uploadAndBindTalentFile,
   type TalentFileUploadState,
@@ -88,6 +89,8 @@ const pendingFiles = ref<File[]>([]);
 const fileUploadStates = new Map<File, TalentFileUploadState>();
 const editFiles = ref<TalentResumeFile[]>([]);
 const pendingUploading = ref(false);
+const pendingUploadName = ref('');
+const pendingUploadProgress = ref<number | null>(null);
 const persistedCandidateId = ref<string | null>(null);
 const effectiveCandidateId = computed(() => props.candidateId ?? persistedCandidateId.value);
 const isEdit = computed(() => Boolean(effectiveCandidateId.value));
@@ -231,6 +234,8 @@ function invalidateLoad() {
   appliedTaskId = '';
   saving.value = false;
   pendingUploading.value = false;
+  pendingUploadName.value = '';
+  pendingUploadProgress.value = null;
   loadedCandidateId.value = null;
   loadedEditVersion.value = '';
   editConflict.value = false;
@@ -766,8 +771,11 @@ async function submit() {
         if (!isCurrentLoad(generation, targetId)) return;
         const state = fileUploadStates.get(file) ?? {};
         fileUploadStates.set(file, state);
-        const bound = await uploadAndBindTalentFile(candidateId, file, state, () => isCurrentLoad(generation, targetId));
-        if (!bound) throw new Error('Attachment not bound');
+        pendingUploadName.value = file.name;
+        pendingUploadProgress.value = state.uploaded ? 100 : null;
+        const bound = await uploadAndBindTalentFile(candidateId, file, state, () => isCurrentLoad(generation, targetId),
+          percent => { pendingUploadProgress.value = percent; });
+        if (!bound) throw new Error('附件格式或大小不符合要求');
         if (isCurrentLoad(generation, targetId)) {
           if (state.bound && !editFiles.value.some(item => item.id === state.bound!.id)) editFiles.value.push(state.bound);
           pendingFiles.value = pendingFiles.value.filter(item => item !== file);
@@ -790,7 +798,7 @@ async function submit() {
     if (!targetId) emit('created', { id: candidateId, name: candidateName });
   } catch (error) {
     if (isCurrentLoad(generation, targetId)) {
-      const message = captureConflict(error);
+      const message = pendingUploading.value ? talentFileUploadError(error) : captureConflict(error);
       saveError.value = savedCandidateId
         ? `人才资料已保存，附件未全部上传。${message ? `${message}。` : ''}未完成的文件已保留，可重试。`
         : editConflict.value ? '资料已更新，本次修改尚未保存，输入及待传文件已保留。'
@@ -801,6 +809,8 @@ async function submit() {
     if (isCurrentLoad(generation, targetId)) {
       saving.value = false;
       pendingUploading.value = false;
+      pendingUploadName.value = '';
+      pendingUploadProgress.value = null;
     }
   }
 }
@@ -843,6 +853,9 @@ async function submit() {
           <el-tooltip content="移除简历文件"><el-button :icon="Delete" :aria-label="`移除简历 ${file.fileName}`" :disabled="fileBusy" :loading="removingFileId === file.id" size="small" type="danger" plain @click="removeSavedFile(file)" /></el-tooltip>
         </div>
         <div v-if="fileError" role="alert" class="talent-form__error">{{ fileError }}</div>
+        <div v-if="pendingUploading" role="status" class="talent-form__hint">
+          正在上传 {{ pendingUploadName }}<template v-if="pendingUploadProgress !== null"> · {{ pendingUploadProgress }}%</template><template v-if="pendingUploadProgress === 100">，正在保存附件</template>
+        </div>
         <template v-if="editFiles.length + pendingFiles.length < TALENT_MAX_FILES || pendingFiles.length">
           <div v-for="file in pendingFiles" :key="file.name + file.size" class="talent-form__pending">
             <el-icon><component :is="isImageFile(file) ? 'Picture' : 'Document'" /></el-icon>
@@ -862,7 +875,7 @@ async function submit() {
             <label for="talent-form-camera-input" class="el-button el-button--primary talent-form__pick" :class="{ 'is-disabled': fileBusy }" :aria-disabled="fileBusy">
               <el-icon><Camera /></el-icon><span>拍照上传</span>
             </label>
-            <span class="talent-form__hint">PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，由 DeepSeek 解析</template></span>
+            <span class="talent-form__hint">简历或作品集，支持 PDF/DOC/DOCX/JPG/PNG，单个 ≤20MB，最多 {{ TALENT_MAX_FILES }} 个<template v-if="resumeEnabled">，简历可由 DeepSeek 解析</template></span>
           </div>
         </template>
         <div v-if="resumeTask" class="talent-form__resume-task" data-testid="resume-task">
