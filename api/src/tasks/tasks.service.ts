@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { assertCurrentModuleCapability } from '@/auth/current-module-capability';
 import { hasHrCapability } from '@/auth/hr-capabilities';
 import { usesFiveStepGoalWorkflow, nextGoalStep, goalNode, getGoalReviewActorId } from './goal-workflow';
@@ -43,6 +44,15 @@ import { resolveCalibrationRecipient } from '@/calibration/calibration-recipient
 import { canViewTask } from './task-access-policy';
 import { LegacyTaskAttachmentsService } from '@/storage/legacy-task-attachments.service';
 import { ACTIVE_LIFECYCLE, assertLifecycleActive, canManageLifecycle, lifecycleProjection, lifecycleWhere } from '@/performance-lifecycle/lifecycle-policy';
+
+type IndicatorReadback = {
+  updatedAt: Date;
+  ids: Set<string>;
+  departments: boolean;
+  users: boolean;
+  objectives: boolean;
+  parents: boolean;
+};
 
 type IndicatorBaselineSource = IndicatorInstance & {
   visibleDepartments: Array<{ departmentId: string }>;
@@ -469,41 +479,33 @@ export class TasksService {
 
   /** GET /tasks/:id — 权限校验 + D18 遮蔽。 */
   async findOne(id: string, viewer: AuthUser): Promise<TaskDetail> {
-    const task = await this.prisma.assessmentTask.findUnique({
-      where: { id },
+    return this.projectTaskDetail(await this.readDetail(id), viewer);
+  }
+
+  private taskDetailSelection(written?: IndicatorReadback) {
+    return {
       include: {
         employee: { select: { name: true, employeeNo: true, position: true } },
         dept: { select: { name: true } },
-        manager: { select: { id: true, name: true } },
-        deptHead: { select: { id: true, name: true } },
-        approver: { select: { id: true, name: true } },
         indicatorInstances: {
           where: { retiredAt: null },
           orderBy: { sortOrder: 'asc' },
           include: {
-            visibleDepartments: { select: { departmentId: true } },
-            visibleUsers: { select: { userId: true } },
+            visibleDepartments: written?.departments === false ? false : { select: { departmentId: true } },
+            visibleUsers: written?.users === false ? false : { select: { userId: true } },
             visibilityRules: {
               orderBy: { scope: 'asc' },
               select: { scope: true },
             },
-            objectiveAlignments: {
-              include: {
-                objective: {
-                  select: { id: true, title: true, level: true, ownerId: true },
-                },
-              },
-            },
-            childAlignments: {
+            objectiveAlignments: written?.objectives === false ? false : { select: { objectiveId: true } },
+            childAlignments: written?.parents === false ? false : {
               select: { parentIndicatorId: true },
             },
           },
         },
         selfEvalSummary: true,
         managerEvalSummary: true,
-        gradeResult: {
-          include: { vetoOperator: { select: { id: true, name: true } } },
-        },
+        gradeResult: true,
         periods: {
           orderBy: { sequence: 'asc' },
           select: {
@@ -524,7 +526,6 @@ export class TasksService {
         },
         flowRecords: {
           orderBy: { createdAt: 'desc' },
-          include: { actor: { select: { name: true } } },
         },
         cycle: {
           select: {
@@ -532,7 +533,6 @@ export class TasksService {
             workflowVersion: true,
             goalWorkflowVersion: true,
             hrOwnerId: true,
-            hrOwner: { select: { id: true, name: true } },
             publishVisibleFields: true,
             selfEvalOpenAt: true,
             deadlineIndicatorSetting: true,
@@ -546,13 +546,92 @@ export class TasksService {
           },
         },
       },
-    });
+    } satisfies Prisma.AssessmentTaskDefaultArgs;
+  }
 
-    if (!task) {
+  private queryTaskDetailRow(id: string, written?: IndicatorReadback) {
+    return this.prisma.assessmentTask.findUnique({
+      where: written ? { id, updatedAt: written.updatedAt } : { id },
+      ...this.taskDetailSelection(written),
+    });
+  }
+
+  private detailBatch?: {
+    requests: string[];
+    rows: Promise<Map<string, Awaited<ReturnType<TasksService['queryTaskDetailRow']>>>>;
+  };
+
+  // Coalesce only reads waiting to start. Never cache rows, caller permissions or masked responses.
+  private startDetailBatch() {
+    const requests: string[] = [];
+    const rows = new Promise<void>(resolve => setTimeout(resolve, 4)).then(async () => {
+      if (this.detailBatch?.requests === requests) this.detailBatch = undefined;
+      if (requests.length === 1) {
+        const row = await this.queryTaskDetailRow(requests[0]);
+        return new Map([[requests[0], row]]);
+      }
+      const found = await this.prisma.assessmentTask.findMany({
+        where: { id: { in: [...new Set(requests)] } },
+        ...this.taskDetailSelection(),
+      });
+      return new Map(found.map(row => [row.id, row]));
+    });
+    return { requests, rows };
+  }
+
+  private async readDetail(id: string) {
+    // Keep malformed or noncanonical UUIDs from affecting unrelated reads in a shared query.
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id)) return this.loadTaskDetailRow(id);
+    const batch = this.detailBatch ??= this.startDetailBatch();
+    batch.requests.push(id);
+    if (batch.requests.length >= 16) this.detailBatch = undefined;
+    const row = (await batch.rows).get(id);
+    if (!row) throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核任务不存在' });
+    return row;
+  }
+
+  private async loadTaskDetailRow(id: string, written?: IndicatorReadback) {
+    // Keep the post-commit read (and subsequent notification) independent of any GET batch.
+    let row = await this.queryTaskDetailRow(id, written);
+    // Prisma can fetch relations after the root row. A concurrent replacement can change
+    // the indicator IDs even if the version matched when the root was read.
+    if (written && (!row || row.updatedAt.getTime() !== written.updatedAt.getTime()
+      || row.indicatorInstances.length !== written.ids.size
+      || row.indicatorInstances.some(item => !written.ids.has(item.id)))) {
+      row = await this.queryTaskDetailRow(id);
+    }
+    if (!row) {
       throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核任务不存在' });
     }
+    return row;
+  }
 
-    this.assertCanView(task, viewer);
+  private async projectTaskDetail(
+    row: Awaited<ReturnType<TasksService['loadTaskDetailRow']>>,
+    viewer: AuthUser,
+  ): Promise<TaskDetail> {
+    this.assertCanView(row, viewer);
+
+    // Resolve name-only relations together, using the frozen IDs rather than today's reporting line.
+    const ids = new Set([
+      row.managerId, row.deptHeadId, row.approverId, row.cycle.hrOwnerId,
+      row.gradeResult?.vetoOperatorId, ...row.flowRecords.map(record => record.actorId),
+    ].filter((id): id is string => Boolean(id)));
+    const users = ids.size ? await this.prisma.user.findMany({
+      where: { id: { in: [...ids] } },
+      select: { id: true, name: true },
+    }) : [];
+    const byId = new Map(users.map(user => [user.id, user]));
+    const person = (id: string | null) => id ? byId.get(id) ?? null : null;
+    const task = {
+      ...row,
+      manager: person(row.managerId),
+      deptHead: person(row.deptHeadId),
+      approver: person(row.approverId),
+      cycle: { ...row.cycle, hrOwner: person(row.cycle.hrOwnerId) },
+      gradeResult: row.gradeResult && { ...row.gradeResult, vetoOperator: person(row.gradeResult.vetoOperatorId) },
+      flowRecords: row.flowRecords.map(record => ({ ...record, actor: person(record.actorId) })),
+    };
 
     const alignedObjectiveIds = [
       ...new Set(
@@ -564,19 +643,17 @@ export class TasksService {
     const canMaintainAlignment = viewer.id === task.employeeId
       || viewer.id === task.managerId
       || hasHrCapability(viewer, 'performance_global_manage');
-    const [visibleObjectives, alignmentCandidates] = await Promise.all([
-      this.objectivesService.findVisibleByIds(alignedObjectiveIds, viewer),
-      canMaintainAlignment
-        ? this.objectivesService.findIndicatorAlignmentCandidates(task.id, viewer)
-        : Promise.resolve({ items: [], owners: [], reason: null }),
-    ]);
-    const visibleParentIndicators = new Map(
-      alignmentCandidates.items.map((item) => [item.id, item] as const),
-    );
+    const parentIds = canMaintainAlignment ? [...new Set(task.indicatorInstances.flatMap(indicator =>
+      (indicator.childAlignments ?? []).map(link => link.parentIndicatorId),
+    ))] : [];
+    const objectives = alignedObjectiveIds.length
+      ? await this.objectivesService.findAlignedObjectives(alignedObjectiveIds, viewer) : [];
+    const parents = parentIds.length
+      ? await this.objectivesService.findAlignedParentIndicators(task, parentIds, viewer) : [];
     const detail = this.buildTaskDetail(
       task,
-      new Set(visibleObjectives.map((objective) => objective.id)),
-      visibleParentIndicators,
+      new Map(objectives.map(objective => [objective.id, objective])),
+      new Map(parents.map(parent => [parent.id, parent])),
     );
     detail.resultEvidence = buildResultEvidence(task.periods);
     detail.workflowContext = await this.buildWorkflowContext(task, viewer);
@@ -764,18 +841,19 @@ export class TasksService {
         error instanceof Error ? error.message : '目标节点异常',
       );
     }
-    const cycle = await tx.assessmentCycle.findUnique({
+    const final = next.status === 'goal_confirmed';
+    const cycle = final ? await tx.assessmentCycle.findUnique({
       where: { id: task.cycleId },
       select: { selfEvalOpenAt: true, workflowVersion: true },
-    });
+    }) : null;
     const now = new Date();
-    const final = next.status === 'goal_confirmed';
     const status: TaskStatus =
       final && (!cycle?.selfEvalOpenAt || cycle.selfEvalOpenAt <= now)
         ? 'self_eval'
         : next.status;
-    await tx.assessmentTask.update({
+    const updated = await tx.assessmentTask.update({
       where: { id: task.id },
+      select: { cycleId: true, status: true, lifecycleStatus: true, isExempt: true },
       data: {
         status,
         updatedAt,
@@ -793,6 +871,7 @@ export class TasksService {
       },
     });
     await tx.flowRecord.create({
+      select: { id: true },
       data: {
         taskId: task.id,
         cycleId: task.cycleId,
@@ -817,6 +896,7 @@ export class TasksService {
     });
     for (const skipped of next.skipped)
       await tx.flowRecord.create({
+        select: { id: true },
         data: {
           taskId: task.id,
           cycleId: task.cycleId,
@@ -863,7 +943,7 @@ export class TasksService {
           viewer.id,
         );
     }
-    await this.flowService.syncCycleStage(tx, task.cycleId);
+    await this.flowService.syncCycleStage(tx, task.cycleId, updated);
     return status;
   }
 
@@ -1214,14 +1294,7 @@ export class TasksService {
       });
     }
 
-    for (const item of validItems) {
-      await this.indicatorVisibility.validateSelection(item, task, viewer);
-      await this.objectivesService.assertIndicatorAlignmentCandidateIds(
-        task,
-        item.alignedParentIndicatorIds ?? [],
-        viewer,
-      );
-    }
+    await this.validateIndicatorItems(validItems, task, viewer);
 
     const record = await this.prisma.$transaction(async (tx) => {
       await claimTaskVersion(tx, task.id, task.updatedAt.toISOString(), task.status);
@@ -1267,8 +1340,11 @@ export class TasksService {
 
   /** PUT /tasks/:id/indicators */
   async setIndicators(id: string, dto: SetIndicatorsDto, viewer: AuthUser): Promise<TaskDetail> {
-    const task = await this.getTaskOrThrow(id);
-    const newGoalWorkflow = await this.isNewGoalWorkflow(task.cycleId);
+    const task = this.requireActiveTask(await this.prisma.assessmentTask.findUnique({
+      where: { id },
+      include: { cycle: { select: { goalWorkflowVersion: true } } },
+    }));
+    const newGoalWorkflow = usesFiveStepGoalWorkflow(task.cycle.goalWorkflowVersion);
     assertTaskVersion(task.updatedAt, dto.expectedUpdatedAt);
     const isEmployee = task.employeeId === viewer.id;
     const isManager = task.managerId === viewer.id;
@@ -1308,29 +1384,21 @@ export class TasksService {
       throw new ConflictException({ code: ERROR_CODE.CONFLICT, message: '提交目标前权重合计必须为 100%' });
     }
 
-    for (const item of validItems) {
-      await this.indicatorVisibility.validateSelection(item, task, viewer);
-      await this.objectivesService.assertIndicatorAlignmentCandidateIds(
-        task,
-        item.alignedParentIndicatorIds ?? [],
-        viewer,
-      );
-    }
+    await this.validateIndicatorItems(validItems, task, viewer);
 
     const note = dto.note?.trim() || undefined;
     let submittedToReview = false;
     let approvedForEmployeeConfirm = false;
+    let written: IndicatorReadback | undefined;
     await this.prisma.$transaction(async (tx) => {
       const claimedUpdatedAt = await claimTaskVersion(tx, task.id, dto.expectedUpdatedAt);
       if (hasHrCapability(viewer, 'performance_global_manage')) await assertCurrentModuleCapability(tx, viewer, 'performance_global_manage');
-      await this.replaceIndicatorInstances(tx, task.id, validItems);
+      written = await this.replaceIndicatorInstances(tx, task.id, validItems, claimedUpdatedAt);
 
       if (action === 'save') {
-        await tx.assessmentTask.update({
-          where: { id: task.id },
-          data: { updatedAt: claimedUpdatedAt },
-        });
+        // claimTaskVersion already persisted the new timestamp in this transaction.
         await tx.flowRecord.create({
+          select: { id: true },
           data: {
             taskId: task.id,
             cycleId: task.cycleId,
@@ -1397,8 +1465,11 @@ export class TasksService {
     });
 
     if (newGoalWorkflow && action === 'submit') {
-      const fresh = await this.getTaskOrThrow(id);
+      // Use one post-commit read for the current handler and the authorized detail response.
+      const fresh = await this.loadTaskDetailRow(id, written);
+      assertLifecycleActive(fresh);
       await this.notifyGoalHandler(fresh, viewer);
+      return this.projectTaskDetail(fresh, viewer);
     }
     if (approvedForEmployeeConfirm) {
       await this.notificationsService.create({
@@ -1425,7 +1496,7 @@ export class TasksService {
       });
     }
 
-    return this.findOne(id, viewer);
+    return this.projectTaskDetail(await this.loadTaskDetailRow(id, written), viewer);
   }
   /** PUT /tasks/:id/actual-value */
   async updateActualValues(
@@ -2082,11 +2153,15 @@ export class TasksService {
       where: { id },
       include,
     });
+    return this.requireActiveTask<AssessmentTask>(task);
+  }
+
+  private requireActiveTask<T extends AssessmentTask>(task: T | null): T {
     if (!task) {
       throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '考核任务不存在' });
     }
     assertLifecycleActive(task);
-    return task as AssessmentTask & { snapshot?: { snapshotData: Prisma.JsonValue } };
+    return task;
   }
 
   private assertEmployee(task: AssessmentTask, viewer: AuthUser): void {
@@ -2262,80 +2337,84 @@ export class TasksService {
     }));
   }
 
+  private async validateIndicatorItems(items: SetIndicatorItemDto[], task: AssessmentTask, viewer: AuthUser) {
+    await this.indicatorVisibility.validateSelection(items, task, viewer);
+    await this.objectivesService.assertIndicatorAlignmentCandidateIds(
+      task,
+      [...new Set(items.flatMap(item => item.alignedParentIndicatorIds ?? []))],
+      viewer,
+    );
+  }
+
   private async replaceIndicatorInstances(
     tx: Prisma.TransactionClient,
     taskId: string,
     items: SetIndicatorItemDto[],
-  ): Promise<void> {
+    readbackVersion?: Date,
+  ): Promise<IndicatorReadback | undefined> {
     await tx.indicatorInstance.deleteMany({ where: { taskId, retiredAt: null } });
     if (!items.length) return;
+    // Allocate IDs before inserting so every relation stays tied to its own row, regardless of sort order.
+    const rows = items.map((item, index) => ({
+      id: randomUUID(),
+      taskId,
+      templateIndicatorId: item.templateIndicatorId || null,
+      name: item.name.trim(),
+      description: item.description || null,
+      scoringStandard: item.scoringStandard || null,
+      dataSource: item.dataSource || null,
+      dataCaliber: item.dataCaliber || null,
+      targetValue: item.targetValue != null ? new Prisma.Decimal(item.targetValue.toString()) : null,
+      targetValueText: item.targetValueText || null,
+      unit: item.unit || null,
+      weight: new Prisma.Decimal((item.weight ?? 0).toString()),
+      indicatorType: item.indicatorType ?? 'kpi',
+      dimensionName: item.dimensionName || null,
+      dimensionWeight: new Prisma.Decimal((item.dimensionWeight ?? 1).toString()),
+      sortOrder: item.sortOrder ?? index,
+      visibilityScope: item.visibilityScope,
+    }));
+    await tx.indicatorInstance.createMany({ data: rows });
+
+    const rules: Prisma.IndicatorVisibilityRuleCreateManyInput[] = [];
+    const departments: Prisma.IndicatorVisibilityDepartmentCreateManyInput[] = [];
+    const users: Prisma.IndicatorVisibilityUserCreateManyInput[] = [];
+    const objectives: Prisma.IndicatorObjectiveAlignmentCreateManyInput[] = [];
+    const parents: Prisma.IndicatorInstanceAlignmentCreateManyInput[] = [];
     for (const [index, item] of items.entries()) {
-      const alignedParentIndicatorIds = item.alignedParentIndicatorIds ?? [];
-      await tx.indicatorInstance.create({
-        data: {
-          task: { connect: { id: taskId } },
-          templateIndicator: item.templateIndicatorId ? { connect: { id: item.templateIndicatorId } } : undefined,
-          name: item.name.trim(),
-          description: item.description || null,
-          scoringStandard: item.scoringStandard || null,
-          dataSource: item.dataSource || null,
-          dataCaliber: item.dataCaliber || null,
-          targetValue: item.targetValue != null ? new Prisma.Decimal(item.targetValue.toString()) : null,
-          targetValueText: item.targetValueText || null,
-          unit: item.unit || null,
-          weight: new Prisma.Decimal((item.weight ?? 0).toString()),
-          indicatorType: item.indicatorType ?? 'kpi',
-          dimensionName: item.dimensionName || null,
-          dimensionWeight: new Prisma.Decimal((item.dimensionWeight ?? 1).toString()),
-          sortOrder: item.sortOrder ?? index,
-          visibilityScope: item.visibilityScope,
-          visibilityRules: {
-            createMany: {
-              data: (item.visibilityScopes ?? [IndicatorVisibilityScope.supervisors]).map((scope) => ({ scope })),
-            },
-          },
-          visibleDepartments: item.visibleDepartmentIds.length
-            ? {
-                createMany: {
-                  data: item.visibleDepartmentIds.map((departmentId) => ({
-                    departmentId,
-                  })),
-                },
-              }
-            : undefined,
-          visibleUsers: item.visibleUserIds.length
-            ? {
-                createMany: {
-                  data: item.visibleUserIds.map((userId) => ({ userId })),
-                },
-              }
-            : undefined,
-          objectiveAlignments: item.alignedObjectiveIds.length
-            ? {
-                createMany: {
-                  data: item.alignedObjectiveIds.map((objectiveId) => ({
-                    objectiveId,
-                  })),
-                },
-              }
-            : undefined,
-          childAlignments: alignedParentIndicatorIds.length
-            ? {
-                createMany: {
-                  data: alignedParentIndicatorIds.map((parentIndicatorId) => ({
-                    parentIndicatorId,
-                  })),
-                },
-              }
-            : undefined,
-        },
-      });
+      const indicatorInstanceId = rows[index].id;
+      for (const scope of item.visibilityScopes ?? [IndicatorVisibilityScope.supervisors]) {
+        rules.push({ indicatorInstanceId, scope });
+      }
+      for (const departmentId of item.visibleDepartmentIds) departments.push({ indicatorInstanceId, departmentId });
+      for (const userId of item.visibleUserIds) users.push({ indicatorInstanceId, userId });
+      for (const objectiveId of item.alignedObjectiveIds) objectives.push({ indicatorInstanceId, objectiveId });
+      for (const parentIndicatorId of item.alignedParentIndicatorIds ?? []) {
+        parents.push({ childIndicatorId: indicatorInstanceId, parentIndicatorId });
+      }
     }
+    if (rules.length) await tx.indicatorVisibilityRule.createMany({ data: rules });
+    if (departments.length) await tx.indicatorVisibilityDepartment.createMany({ data: departments });
+    if (users.length) await tx.indicatorVisibilityUser.createMany({ data: users });
+    if (objectives.length) await tx.indicatorObjectiveAlignment.createMany({ data: objectives });
+    if (parents.length) await tx.indicatorInstanceAlignment.createMany({ data: parents });
+
+    // Links are created only with fresh instance IDs. Never reuse their contents or
+    // authorization decisions: nonempty relations may have changed through FK cascades.
+    if (!readbackVersion || (departments.length && users.length && objectives.length && parents.length)) return;
+    return {
+      updatedAt: readbackVersion,
+      ids: new Set<string>(rows.map(row => row.id)),
+      departments: departments.length > 0,
+      users: users.length > 0,
+      objectives: objectives.length > 0,
+      parents: parents.length > 0,
+    };
   }
 
   private buildTaskDetail(
     task: any,
-    visibleObjectiveIds = new Set<string>(),
+    visibleObjectives = new Map<string, TaskDetail['indicatorInstances'][number]['alignedObjectives'][number]>(),
     visibleParentIndicators = new Map<string, {
       id: string;
       name: string;
@@ -2424,13 +2503,10 @@ export class TasksService {
         visibleDepartmentIds: (ind.visibleDepartments ?? []).map((row: { departmentId: string }) => row.departmentId),
         visibleUserIds: (ind.visibleUsers ?? []).map((row: { userId: string }) => row.userId),
         alignedObjectives: (ind.objectiveAlignments ?? [])
-          .filter((alignment: { objectiveId: string }) => visibleObjectiveIds.has(alignment.objectiveId))
-          .map(({ objective }: any) => ({
-            id: objective.id,
-            title: objective.title,
-            level: objective.level,
-            ownerId: objective.ownerId,
-          })),
+          .flatMap(({ objectiveId }: { objectiveId: string }) => {
+            const objective = visibleObjectives.get(objectiveId);
+            return objective ? [objective] : [];
+          }),
         alignedParentIndicators: (ind.childAlignments ?? [])
           .flatMap((alignment: { parentIndicatorId: string }) => {
             const parent = visibleParentIndicators.get(alignment.parentIndicatorId);

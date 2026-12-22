@@ -1,4 +1,5 @@
-import { Controller, Get, Post, Body, HttpCode } from '@nestjs/common';
+import { Controller, Get, Post, Body, HttpCode, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import { AuthService } from './auth.service';
 import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -16,8 +17,19 @@ export class AuthController {
   @Public()
   @Post('login')
   @HttpCode(200)
-  async login(@Body() dto: LocalLoginDto) {
-    return this.authService.localLogin(dto);
+  async login(@Body() dto: LocalLoginDto, @Res({ passthrough: true }) response: Response) {
+    const client = new AbortController();
+    const disconnect = () => client.abort();
+    if (response.destroyed) disconnect();
+    response.once('close', disconnect);
+    // Leave two seconds of the web client's 15s budget for finishing work and returning a response.
+    const deadline = setTimeout(disconnect, 13_000);
+    try {
+      return await this.authService.localLogin(dto, client.signal);
+    } finally {
+      clearTimeout(deadline);
+      response.off('close', disconnect);
+    }
   }
 
   /** 当前登录用户信息。 */

@@ -894,6 +894,24 @@ export class ObjectivesService {
     };
   }
 
+  /** Detail displays only linked items; the picker still lists the full candidate set. */
+  async findAlignedParentIndicators(
+    task: IndicatorAlignmentTaskContext & { manager: { id: string; name: string } | null },
+    ids: string[],
+    viewer: AuthUser,
+  ) {
+    this.assertCanMaintainIndicatorAlignment(task, viewer);
+    const owner = task.manager;
+    if (!ids.length || lifecycleReadOnlyReason(task) || !owner || owner.id !== task.managerId) return [];
+
+    const where = await this.buildIndicatorAlignmentCandidateWhere(task);
+    const indicators = await this.prisma.indicatorInstance.findMany({
+      where: { AND: [where, { id: { in: ids } }] },
+      select: { id: true, name: true },
+    });
+    return indicators.map(indicator => ({ ...indicator, owner: { id: owner.id, name: owner.name } }));
+  }
+
   async assertIndicatorAlignmentCandidateIds(
     task: IndicatorAlignmentTaskContext,
     submittedIds: string[],
@@ -1599,8 +1617,7 @@ export class ObjectivesService {
     const uniqueIds = [...new Set(ids)];
     if (uniqueIds.length === 0) return;
 
-    const context = await this.getViewerContext(viewer);
-    const visibilityWhere = await this.buildWhere({}, viewer, context);
+    const visibilityWhere = await this.buildWhere({}, viewer);
     const count = await this.prisma.objective.count({
       where: { AND: [visibilityWhere, { id: { in: uniqueIds } }] },
     });
@@ -1610,6 +1627,15 @@ export class ObjectivesService {
         message: '无权访问所选目标',
       });
     }
+  }
+
+  async findAlignedObjectives(ids: string[], viewer: AuthUser) {
+    if (!ids.length) return [];
+    const visibilityWhere = await this.buildWhere({}, viewer);
+    return this.prisma.objective.findMany({
+      where: { AND: [visibilityWhere, { id: { in: ids } }] },
+      select: { id: true, title: true, level: true, ownerId: true },
+    });
   }
 
   async findVisibleByIds(ids: string[], viewer: AuthUser): Promise<ObjectiveNode[]> {

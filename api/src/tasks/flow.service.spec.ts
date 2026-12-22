@@ -301,6 +301,28 @@ describe('FlowService', () => {
   });
 
   describe('syncCycleStage 周期阶段同步', () => {
+    it('keeps the cycle lock but skips aggregation for a known pending goal written in this transaction', async () => {
+      tx.$queryRaw.mockResolvedValue([{ status: 'indicator_setting' }]);
+      await service.syncCycleStage(tx as unknown as Prisma.TransactionClient, 'cycle-1', {
+        cycleId: 'cycle-1', status: 'indicator_reviewing', isExempt: false, lifecycleStatus: 'active',
+      });
+      expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(tx.assessmentTask.groupBy).not.toHaveBeenCalled();
+      expect(tx.assessmentCycle.updateMany).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { cycleId: 'other' }, { lifecycleStatus: 'terminated' }, { isExempt: true }, { status: 'self_eval' },
+    ])('counts tasks normally when the written row cannot prove a pending goal: %j', async override => {
+      tx.$queryRaw.mockResolvedValue([{ status: 'indicator_setting' }]);
+      tx.assessmentTask.groupBy.mockResolvedValue([{ status: 'self_eval', _count: { _all: 1 } }]);
+      await service.syncCycleStage(tx as unknown as Prisma.TransactionClient, 'cycle-1', {
+        cycleId: 'cycle-1', status: 'indicator_reviewing', isExempt: false, lifecycleStatus: 'active', ...override,
+      } as Pick<AssessmentTask, 'cycleId' | 'status' | 'lifecycleStatus' | 'isExempt'>);
+      expect(tx.assessmentTask.groupBy).toHaveBeenCalledTimes(1);
+      expect(tx.assessmentCycle.updateMany).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['indicator_dept_reviewing', 'indicator_approving'])('keeps cycle in goal stage while %s remains', async (status) => {
       tx.$queryRaw.mockResolvedValue([{status: 'indicator_setting'}]);
       tx.assessmentTask.groupBy.mockResolvedValue([{status, _count: {_all: 1}}, {status:'self_eval', _count:{_all:1}}]);

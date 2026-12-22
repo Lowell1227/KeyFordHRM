@@ -9,6 +9,7 @@ describe('five step goal actions', () => {
   let task: any;
   let db: any;
   let activate: jest.Mock;
+  let notifications: { create: jest.Mock; getReminderCooldownUntil: jest.Mock };
   const actor = (id: string, sysRole: SysRole = SysRole.employee) =>
     ({ id, sysRole }) as AuthUser;
   beforeEach(() => {
@@ -28,7 +29,7 @@ describe('five step goal actions', () => {
     db = {
       $queryRaw: jest.fn().mockResolvedValue([]),
       assessmentTask: {
-        findUnique: jest.fn(async () => ({ ...task })),
+        findUnique: jest.fn(async () => ({ cycle: { goalWorkflowVersion: 2 }, ...task })),
         updateMany: jest.fn(async ({ where }: any) => ({
           count:
             task.updatedAt.getTime() === where.updatedAt.getTime() &&
@@ -66,11 +67,12 @@ describe('five step goal actions', () => {
     };
     db.$transaction = async (fn: any) => fn(db);
     activate = jest.fn();
+    notifications = { create: jest.fn(), getReminderCooldownUntil: jest.fn().mockResolvedValue(null) };
     service = Object.assign(Object.create(TasksService.prototype), {
       prisma: db,
       flowService: { syncCycleStage: jest.fn() },
       indicatorVersionService: { activateConfirmedV1: activate },
-      notificationsService: { create: jest.fn() },
+      notificationsService: notifications,
     });
   });
   const approve = (id: string) =>
@@ -240,14 +242,70 @@ describe('five step goal actions', () => {
     expect(db.flowRecord.create).toHaveBeenCalledWith(expect.objectContaining({data:expect.objectContaining({nodeType:'indicator_approval',extraData:expect.objectContaining({reason:'self_review_skipped'})})}));
   });
 
+  function prepareSubmission() {
+    Object.assign(service, {
+      indicatorVisibility: { validateSelection: jest.fn() },
+      objectivesService: { assertIndicatorAlignmentCandidateIds: jest.fn() },
+    });
+    Object.assign(task, { indicatorInstances: [], flowRecords: [], periods: [] });
+    db.user = { findMany: jest.fn().mockResolvedValue([{ id: 'm', name: 'Manager' }]) };
+    db.assessmentTask.updateMany.mockImplementation(async ({ where }: any) => ({
+      count: task.lifecycleStatus === where.lifecycleStatus && task.updatedAt.getTime() === where.updatedAt.getTime()
+        && (!where.status || task.status === where.status) ? 1 : 0,
+    }));
+    return jest.spyOn(service as any, 'replaceIndicatorInstances').mockResolvedValue(undefined);
+  }
+
+  const submitDraft = () => service.setIndicators('task', {
+    expectedUpdatedAt: task.updatedAt.toISOString(), action: 'submit',
+    instances: [{ name: 'Goal', weight: 1, visibilityScope: 'supervisors' }],
+  } as any, actor('e'));
+
+  it('shares the post-commit detail with the notification and uses the pre-write cycle version', async () => {
+    prepareSubmission();
+    task.status = 'indicator_drafting';
+    const result = await submitDraft();
+    expect(db.assessmentTask.findUnique).toHaveBeenCalledTimes(2);
+    expect(db.assessmentTask.findUnique.mock.calls[0][0].include.cycle.select).toEqual({ goalWorkflowVersion: true });
+    expect(db.assessmentCycle.findUnique).not.toHaveBeenCalled();
+    expect(db.flowRecord.create.mock.invocationCallOrder[0]).toBeLessThan(db.assessmentTask.findUnique.mock.invocationCallOrder[1]);
+    expect(notifications.create).toHaveBeenCalledTimes(1);
+    expect(notifications.create).toHaveBeenCalledWith(expect.objectContaining({
+      taskId: 'task', userId: 'm', senderId: 'e',
+    }));
+    expect(result).toMatchObject({
+      status: 'indicator_reviewing', updatedAt: task.updatedAt, managerName: 'Manager',
+      workflowContext: { currentHandler: { id: 'm', name: 'Manager' } },
+    });
+  });
+
+  it('does not notify if the post-commit task was terminated', async () => {
+    prepareSubmission();
+    task.status = 'indicator_drafting';
+    db.assessmentTask.findUnique.mockResolvedValueOnce({ ...task, cycle: { goalWorkflowVersion: 2 } })
+      .mockResolvedValueOnce({ ...task, lifecycleStatus: 'terminated' });
+    await expect(submitDraft()).rejects.toBeInstanceOf(ConflictException);
+    expect(notifications.create).not.toHaveBeenCalled();
+    expect(db.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('does not use the pre-write manager grant to disclose the post-commit detail', async () => {
+    prepareSubmission();
+    db.assessmentTask.findUnique.mockResolvedValueOnce({ ...task, cycle: { goalWorkflowVersion: 2 } })
+      .mockResolvedValueOnce({ ...task, status: 'indicator_dept_reviewing', managerId: 'replacement' });
+    await expect(service.setIndicators('task', {
+      expectedUpdatedAt: task.updatedAt.toISOString(), action: 'submit',
+      instances: [{ name: 'Goal', weight: 1, visibilityScope: 'supervisors' }],
+    } as any, actor('m'))).rejects.toBeInstanceOf(ForbiddenException);
+    expect(notifications.create).toHaveBeenCalledWith(expect.objectContaining({ userId: 'd' }));
+    expect(db.user.findMany).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale round A confirmation after round B has been submitted', async () => {
     await approve('m'); await approve('d');
     const roundA = task.updatedAt.toISOString();
     await service.rejectIndicators('task', '修改目标', actor('e'));
-    Object.assign(service, {indicatorVisibility:{validateSelection:jest.fn()}, objectivesService:{assertIndicatorAlignmentCandidateIds:jest.fn()}});
-    const replace = jest.spyOn(service as any,'replaceIndicatorInstances').mockResolvedValue(undefined);
-    jest.spyOn(service,'findOne').mockImplementation(async()=>({...task}));
-    db.assessmentTask.updateMany.mockImplementation(async({where}:any)=>({count:task.lifecycleStatus===where.lifecycleStatus&&task.updatedAt.getTime()===where.updatedAt.getTime()&&(!where.status||task.status===where.status)?1:0}));
+    const replace = prepareSubmission();
     await service.setIndicators('task',{expectedUpdatedAt:task.updatedAt.toISOString(),action:'submit',instances:[{name:'Round B revised target',weight:1,visibilityScope:'supervisors'}]} as any,actor('m'));
     expect(replace.mock.calls[0][2]).toEqual(expect.arrayContaining([expect.objectContaining({name:'Round B revised target'})]));
     await approve('d');
@@ -263,10 +321,7 @@ describe('five step goal actions', () => {
   });
   it('returns self-manager rework to drafting and resubmits without self approval', async () => {
     task.status='indicator_drafting';task.managerId='e';task.deptHeadId='e';
-    Object.assign(service, {indicatorVisibility:{validateSelection:jest.fn()}, objectivesService:{assertIndicatorAlignmentCandidateIds:jest.fn()}});
-    jest.spyOn(service as any,'replaceIndicatorInstances').mockResolvedValue(undefined);
-    jest.spyOn(service,'findOne').mockImplementation(async()=>({...task}));
-    db.assessmentTask.updateMany.mockImplementation(async({where}:any)=>({count:task.lifecycleStatus===where.lifecycleStatus&&task.updatedAt.getTime()===where.updatedAt.getTime()&&(!where.status||task.status===where.status)?1:0}));
+    prepareSubmission();
     const submit = () => service.setIndicators('task',{expectedUpdatedAt:task.updatedAt.toISOString(),action:'submit',instances:[{name:'调整后的目标',weight:1,visibilityScope:'supervisors'}]} as any,actor('e'));
     await submit();expect(task.status).toBe('indicator_confirming');
     await service.confirmIndicators('task',actor('e'),task.updatedAt.toISOString());

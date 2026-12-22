@@ -1,8 +1,10 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { AccountType, ExternalIdentityProvider, ExternalIdentityStatus, User, UserStatus } from '@prisma/client';
+import { AccountType, ExternalIdentityProvider, ExternalIdentityStatus, Prisma, User, UserStatus } from '@prisma/client';
 import { hashPersonalPassword, verifyPersonalPassword } from './personal-password';
+import { PasswordLoginTimings } from './password-login-timings';
+import { PasswordCheckQueue, requireLiveLogin } from './password-check-queue';
 import { accountLoginMode, canManageEmployeeAccounts, canUseCredentialProof, validatePersonalPassword, type AuthMethod, type LoginMode } from './account-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { DingtalkService } from '../dingtalk/dingtalk.service';
@@ -22,6 +24,8 @@ import { PayrollAccessService } from '../payroll/payroll-access.service';
 import { PayrollAccess } from '../payroll/payroll-access';
 
 type SystemPermission = 'standard_user' | 'hr_user' | 'hr_admin' | 'system_admin';
+type LoginUser = User & { dept?: { name: string } | null };
+type LoginProof = { loginMode: LoginMode; authMethod: AuthMethod; authenticatedAt: number };
 
 function toSystemPermission(sysRole: string): SystemPermission {
   if (sysRole === 'system_admin') return 'system_admin';
@@ -60,6 +64,9 @@ export interface LoginResponse {
 
 @Injectable()
 export class AuthService {
+  private readonly passwordLoginTimings?: PasswordLoginTimings;
+  private readonly passwordChecks = new PasswordCheckQueue();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
@@ -68,17 +75,22 @@ export class AuthService {
     private readonly businessCapabilities: BusinessCapabilitiesService,
     private readonly effectiveDates?: EmployeeEffectiveDateService,
     @Optional() private readonly payroll?: PayrollAccessService,
-  ) {}
+  ) {
+    if (config?.get?.<string>('HRM_PASSWORD_LOGIN_TIMINGS') === 'true') {
+      this.passwordLoginTimings = new PasswordLoginTimings();
+    }
+  }
 
   /** 工号+密码登录。 */
-  async localLogin(dto: LocalLoginDto): Promise<LoginResponse> {
+  async localLogin(dto: LocalLoginDto, signal?: AbortSignal): Promise<LoginResponse> {
+    requireLiveLogin(signal);
+    const timing = this.passwordLoginTimings?.start();
     const user = await this.prisma.user.findFirst({
       where: {
         employeeNo: dto.employeeNo,
         deletedAt: null,
         status: { not: UserStatus.resigned },
       },
-      include: { dept: true },
     });
 
     if (!user) {
@@ -88,32 +100,55 @@ export class AuthService {
       });
     }
 
+    requireLiveLogin(signal);
     let refreshedUser = user;
     if (this.effectiveDates && this.isEmployeeAccount(user)) {
-      await this.effectiveDates.refreshUserProjection(user.id);
-      refreshedUser = await this.prisma.user.findUnique({ where: { id: user.id }, include: { dept: true } }) as typeof user;
+      refreshedUser = await this.refreshLoginUser(user.id, new Date(), signal);
     }
-    if (!refreshedUser) throw new UnauthorizedException('账号不存在');
+    requireLiveLogin(signal);
     if (refreshedUser.employeeNo !== dto.employeeNo) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '请使用当前任职工号登录' });
     }
-    return this.prisma.$transaction(async tx => {
+    // Verify the expensive hash without a database lease, then fence the proof under the user lock.
+    if (!this.isCurrentAccount(refreshedUser)) throw new UnauthorizedException('工号或密码错误');
+    const mode = accountLoginMode(refreshedUser, dto.password);
+    timing?.mark('lookup');
+    const hash = refreshedUser.passwordHash;
+    if (mode === 'formal' && (!hash
+      || (refreshedUser.accountType !== AccountType.service && !refreshedUser.personalPasswordVerifiedAt)
+      || !await this.passwordChecks.run(() => verifyPersonalPassword(dto.password, hash), signal))) {
+      throw new UnauthorizedException('工号或密码错误');
+    }
+    timing?.mark('verifyIncludingQueue');
+    const signed = await this.prisma.$transaction(async tx => {
+      requireLiveLogin(signal);
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
-      const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: true } });
-      if (!current || current.employeeNo !== dto.employeeNo) throw new UnauthorizedException('工号或密码错误');
-      await this.assertLoginEligibility(current);
-      const mode = accountLoginMode(current, dto.password);
-      if (mode === 'formal' && (!current.passwordHash || (current.accountType !== AccountType.service && !current.personalPasswordVerifiedAt)
-        || !await verifyPersonalPassword(dto.password, current.passwordHash))) throw new UnauthorizedException('工号或密码错误');
-      return this.issueToken(current, false, { loginMode: mode,
+      requireLiveLogin(signal);
+      timing?.mark('transactionAndLockWait');
+      const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: { select: { name: true } } } });
+      if (!current || current.employeeNo !== dto.employeeNo || current.authVersion !== refreshedUser.authVersion
+        || current.accountType !== refreshedUser.accountType || current.accountAccessState !== refreshedUser.accountAccessState
+        || current.passwordHash !== refreshedUser.passwordHash
+        || current.personalPasswordVerifiedAt?.getTime() !== refreshedUser.personalPasswordVerifiedAt?.getTime()) {
+        throw new UnauthorizedException('工号或密码错误');
+      }
+      await this.assertLoginEligibility(current, new Date(), tx);
+      requireLiveLogin(signal);
+      return this.signLogin(current, { loginMode: mode,
         authMethod: current.accountType === AccountType.service ? 'service' : mode === 'test' ? 'test_password' : 'password', authenticatedAt: Date.now() });
     });
+    requireLiveLogin(signal);
+    if (!timing || mode !== 'formal') return this.loginResponse(signed);
+    timing.mark('lockedThroughCommit');
+    const response = await this.loginResponse(signed);
+    timing.complete();
+    return response;
   }
 
   /** 钉钉免密登录（结构占位）。 */
   async dingtalkLogin(dto: DingTalkLoginDto): Promise<LoginResponse> {
     const user = await this.resolveUserByAuthCode(dto.authCode, dto.loginMode);
-    return this.prisma.$transaction(async tx => {
+    const signed = await this.prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
       const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: true } });
       const binding = await tx.externalIdentityBinding.findFirst({ where: { id: user.authenticatedBindingId, userId: user.id, provider: ExternalIdentityProvider.dingtalk,
@@ -121,9 +156,10 @@ export class AuthService {
       if (!current || !binding || current.accountAccessState !== 'enabled' || current.accountType === AccountType.service) {
         throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
       }
-      await this.assertLoginEligibility(current);
-      return this.issueToken(current, false, { loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now() });
+      await this.assertLoginEligibility(current, new Date(), tx);
+      return this.signLogin(current, { loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now() });
     });
+    return this.loginResponse(signed);
   }
 
   /** 返回由后端开关控制的固定测试身份，不向浏览器下发任何密码。 */
@@ -226,8 +262,8 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({
       where: { id: userId, deletedAt: null },
       include: {
-        dept: true,
-        directManager: true,
+        dept: { select: { name: true, fullPath: true } },
+        directManager: { select: { name: true } },
       },
     });
 
@@ -272,7 +308,7 @@ export class AuthService {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user || user.authVersion !== session.authVersion) throw new UnauthorizedException('登录状态已更新，请重新登录');
-      await this.assertLoginEligibility(user);
+      await this.assertLoginEligibility(user, new Date(), tx);
       if (user.accountType !== AccountType.service && user.accountAccessState !== 'enabled') throw new ForbiddenException('账号尚未开通正式使用');
       const proof = user.accountType !== AccountType.service && canUseCredentialProof(session);
       if (!proof && (!dto.currentPassword || /^0+$/.test(dto.currentPassword) || !user.passwordHash
@@ -355,14 +391,18 @@ export class AuthService {
     return { ...refreshedBinding.user, authenticatedBindingId: refreshedBinding.id };
   }
 
+  private isCurrentAccount(user: User) {
+    return !user.deletedAt && !user.archivedAt && CURRENT_WORKER_STATUSES.includes(user.status);
+  }
+
   /** 所有真实登录方式都以员工主数据中的当前有效任职作为准入依据。 */
-  async assertLoginEligibility(user: User, at = new Date()): Promise<void> {
-    if (user.deletedAt || user.archivedAt || !CURRENT_WORKER_STATUSES.includes(user.status)) {
+  async assertLoginEligibility(user: User, at = new Date(), db: Prisma.TransactionClient = this.prisma): Promise<void> {
+    if (!this.isCurrentAccount(user)) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
     }
     if (!this.isEmployeeAccount(user)) return;
     const today = shanghaiBusinessDate(at);
-    const currentEmployment = await this.prisma.employmentRecord.findFirst({
+    const currentEmployment = await db.employmentRecord.findFirst({
       where: {
         userId: user.id,
         effectiveFrom: { lte: today },
@@ -386,24 +426,36 @@ export class AuthService {
     return user.accountType !== AccountType.service && user.accountType !== AccountType.test;
   }
 
+  private async refreshLoginUser(id: string, at: Date, signal?: AbortSignal): Promise<User> {
+    const unchanged = await this.effectiveDates?.readUnchangedEmployee?.(id, at);
+    if (unchanged) return unchanged;
+    requireLiveLogin(signal);
+    await this.effectiveDates?.refreshUserProjection(id, at);
+    requireLiveLogin(signal);
+    const refreshed = await this.prisma.user.findUnique({ where: { id } });
+    if (!refreshed) throw new UnauthorizedException('账号不存在');
+    return refreshed;
+  }
+
   /** Each protected request rechecks the approved employment state and current permissions. */
   async validateSession(payload: JwtPayload): Promise<AuthUser> {
     if (!payload.sub || !Object.prototype.hasOwnProperty.call(payload, 'employeeNo')) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '登录状态已更新，请重新登录' });
     }
-    let user = await this.prisma.user.findUnique({ where: { id: payload.sub } });
+    const at = new Date();
+    const unchanged = await this.effectiveDates?.readUnchangedEmployee?.(payload.sub, at);
+    let user = unchanged ?? await this.prisma.user.findUnique({ where: { id: payload.sub } });
     if (!user || user.deletedAt) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号不存在或已停用' });
     }
-    const at = new Date();
-    if (this.isEmployeeAccount(user) && this.effectiveDates) {
+    if (!unchanged && this.isEmployeeAccount(user) && this.effectiveDates) {
       await this.effectiveDates.refreshUserProjection(user.id, at);
       user = await this.prisma.user.findUnique({ where: { id: user.id } });
     }
     if (!user || payload.employeeNo !== user.employeeNo) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
     }
-    await this.assertLoginEligibility(user, at);
+    if (!unchanged) await this.assertLoginEligibility(user, at);
     if (user.authVersion !== undefined && (payload.authVersion !== user.authVersion
       || !payload.loginMode || !payload.authMethod)) throw new UnauthorizedException('登录状态已更新，请重新登录');
     if (user.accountType !== AccountType.service) {
@@ -423,13 +475,17 @@ export class AuthService {
 
   /** 签发 JWT 并组装登录响应（供本地登录与钉钉登录复用）。 */
   async issueToken(
-    user: User & { dept?: { name: string } | null },
+    user: LoginUser,
     passwordChangeRequired = false,
-    authentication: { loginMode: LoginMode; authMethod: AuthMethod; authenticatedAt: number } = {
+    authentication: LoginProof = {
       loginMode: user.accountType === AccountType.service ? 'formal' : 'test',
       authMethod: user.accountType === AccountType.service ? 'service' : 'preview', authenticatedAt: Date.now(),
     },
   ): Promise<LoginResponse> {
+    return this.loginResponse(await this.signLogin(user, authentication), passwordChangeRequired);
+  }
+
+  private async signLogin(user: LoginUser, authentication: LoginProof) {
     const payload: JwtPayload = {
       sub: user.id,
       employeeNo: user.employeeNo,
@@ -443,6 +499,14 @@ export class AuthService {
     };
 
     const token = await this.jwt.signAsync(payload);
+    return { token, user, authentication };
+  }
+
+  // Read-only login paths release their connection before assembling the business projections.
+  private async loginResponse(
+    { token, user, authentication }: { token: string; user: LoginUser; authentication: LoginProof },
+    passwordChangeRequired = false,
+  ): Promise<LoginResponse> {
     const expiresIn = this.resolveExpiresInSeconds();
     const businessCapabilities = await this.businessCapabilities.getForUser(user);
 

@@ -1,6 +1,32 @@
 import { EmployeeEffectiveDateService } from './employee-effective-date.service';
 
 describe('EmployeeEffectiveDateService', () => {
+  it('checks approved dates and pending onboarding on each read and only skips a provably unchanged projection', async () => {
+    const at = new Date('2026-12-21T16:00:01Z');
+    const today = new Date('2026-12-22');
+    const fields = { deptId: 'd', positionId: null, position: 'P', employmentType: 'full_time',
+      entryDate: new Date('2026-01-01'), plannedRegularDate: null, actualRegularDate: null, leaveDate: null };
+    const record = { ...fields, entryDate: new Date('2026-01-01'), employeeStatus: 'active' };
+    const user = { ...fields, id: 'u1', status: 'active', accountType: 'employee' };
+    const findUnique = jest.fn().mockResolvedValueOnce({ ...user, employmentHistory: [record] });
+    const service = new EmployeeEffectiveDateService({ user: { findUnique } } as any);
+    await expect(service.readUnchangedEmployee('u1', at)).resolves.toMatchObject(user);
+    expect(findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'u1', deletedAt: null, archivedAt: null,
+        status: { in: ['active', 'probation'] }, employeeChangeRequests: { none: { onboardingStatus: 'pending_entry' } } }),
+      include: { employmentHistory: expect.objectContaining({ take: 2,
+        where: { effectiveFrom: { lte: today }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: today } }],
+          AND: [expect.objectContaining({ OR: expect.any(Array) })] } }) },
+    }));
+    for (const history of [[], [record, record], [{ ...record, deptId: 'new' }], [{ ...record, employeeStatus: 'resigned' }],
+      [{ ...record, sourceRequestId: 'pending', sourceRequest: { appliedAt: null } }]]) {
+      findUnique.mockResolvedValueOnce({ ...user, employmentHistory: history });
+      await expect(service.readUnchangedEmployee('u1', at)).resolves.toBeNull();
+    }
+    findUnique.mockResolvedValueOnce(null);
+    await expect(service.readUnchangedEmployee('u1', at)).resolves.toBeNull();
+  });
+
   it.each(['batch', 'single'])('keeps the assignment snapshot after a catalog rename during %s refresh', async mode => {
     const employment = { id: 'employment', userId: 'u1', effectiveFrom: new Date('2026-01-01'), effectiveTo: null,
       deptId: 'd1', positionId: 'p1', position: 'Assigned position', entryDate: new Date('2026-01-01'),

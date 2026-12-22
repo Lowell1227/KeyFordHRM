@@ -4,6 +4,11 @@ import { PrismaService } from '@/prisma/prisma.service';
 import { ERROR_CODE } from '@/common/constants/error-codes';
 import { lockActiveTask } from '@/performance-lifecycle/lifecycle-lock';
 
+const OPEN_GOAL_STATES: TaskStatus[] = [
+  'pending', 'indicator_drafting', 'indicator_reviewing', 'indicator_setting', 'indicator_confirming',
+  'indicator_dept_reviewing', 'indicator_approving',
+];
+
 /** 流程转换定义。 */
 export interface FlowTransition {
   from: TaskStatus;
@@ -120,6 +125,7 @@ export class FlowService {
   async syncCycleStage(
     tx: Prisma.TransactionClient,
     cycleId: string,
+    justWritten?: Pick<AssessmentTask, 'cycleId' | 'status' | 'lifecycleStatus' | 'isExempt'>,
   ): Promise<void> {
     // Serialize aggregation for concurrent task submissions. Read the task counts only
     // after the preceding transaction commits, including when no stage write is needed.
@@ -131,6 +137,10 @@ export class FlowService {
     `;
     const guard: CycleStatus[] = ['indicator_setting', 'self_eval', 'manager_score', 'hr_calibration', 'approval'];
     if (!cycle || cycle.terminatedAt || !guard.includes(cycle.status)) return;
+    // A row returned by this transaction's UPDATE is still locked and satisfies the same blocker below.
+    if (cycle.status === 'indicator_setting' && justWritten?.cycleId === cycleId
+      && justWritten.lifecycleStatus === 'active' && justWritten.isExempt === false
+      && OPEN_GOAL_STATES.includes(justWritten.status)) return;
 
     const agg = await tx.assessmentTask.groupBy({
       by: ['status'],
@@ -139,9 +149,7 @@ export class FlowService {
     });
     const has = (...statuses: TaskStatus[]) => agg.some((g) => statuses.includes(g.status));
 
-    if (cycle.status === 'indicator_setting' && has(
-      'pending', 'indicator_drafting', 'indicator_reviewing', 'indicator_setting', 'indicator_confirming', 'indicator_dept_reviewing', 'indicator_approving',
-    )) return;
+    if (cycle.status === 'indicator_setting' && has(...OPEN_GOAL_STATES)) return;
 
     let target: CycleStatus | null = null;
     if (has('dept_review', 'hr_calibration')) target = 'hr_calibration';

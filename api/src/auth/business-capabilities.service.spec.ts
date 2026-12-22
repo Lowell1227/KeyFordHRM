@@ -1,14 +1,24 @@
 import { BusinessCapabilitiesService } from './business-capabilities.service';
+import { PUBLISHED_RESULT_WHERE } from '@/tasks/result-publication';
+
+const zeroCounts = {
+  subordinates: 0,
+  managedTasks: 0,
+  deptHeadTasks: 0,
+  approverTasks: 0,
+  hrOwnedCycles: 0,
+  probationReviewsAsManager: 0,
+};
 
 function createService() {
   const prisma = {
-    user: { count: jest.fn(), groupBy: jest.fn() },
-    department: { findMany: jest.fn() },
+    user: { count: jest.fn(), groupBy: jest.fn(), findFirst: jest.fn().mockResolvedValue({ _count: zeroCounts }), findUnique: jest.fn() },
+    department: { findMany: jest.fn().mockResolvedValue([]) },
     assessmentTask: { count: jest.fn(), groupBy: jest.fn() },
     assessmentCycle: { count: jest.fn(), groupBy: jest.fn() },
     performanceInterview: { count: jest.fn() },
     probationReview: { count: jest.fn() },
-    confirmationApplication: { count: jest.fn() },
+    confirmationApplication: { count: jest.fn().mockResolvedValue(0) },
   };
   return {
     service: new BusinessCapabilitiesService(prisma as never),
@@ -19,15 +29,9 @@ function createService() {
 describe('BusinessCapabilitiesService', () => {
   it('历史冻结关系保留查看入口，但不恢复办理权限或业务身份', async () => {
     const { service, prisma } = createService();
-    prisma.user.count.mockResolvedValue(0);
-    prisma.department.findMany.mockResolvedValue([]);
-    prisma.assessmentTask.count.mockImplementation(({ where }) =>
-      Promise.resolve(where.status.in && where.employeeId?.not === 'historical-user' ? 1 : 0));
-    prisma.assessmentCycle.count.mockImplementation(({ where }) =>
-      Promise.resolve(where.status === 'closed' ? 1 : 0));
-    prisma.performanceInterview.count.mockResolvedValue(0);
-    prisma.probationReview.count.mockResolvedValue(0);
-    prisma.confirmationApplication.count.mockResolvedValue(0);
+    prisma.user.findFirst
+      .mockResolvedValueOnce({ _count: zeroCounts })
+      .mockResolvedValueOnce({ _count: { deptHeadTasks: 1, approverTasks: 2, hrOwnedCycles: 3 } });
 
     await expect(service.getForUser({ id: 'historical-user', sysRole: 'employee', canViewAll: false })).resolves.toMatchObject({
       canViewDepartmentReview: true,
@@ -43,9 +47,41 @@ describe('BusinessCapabilitiesService', () => {
     });
   });
 
+  it.each([
+    ['deptHeadTasks', 'canViewDepartmentReview'],
+    ['approverTasks', 'canViewPerformanceApproval'],
+    ['hrOwnedCycles', 'canViewPerformanceCalibration'],
+  ] as const)('历史 %s 仅开放对应查看能力', async (relation, capability) => {
+    const { service, prisma } = createService();
+    prisma.user.findFirst
+      .mockResolvedValueOnce({ _count: zeroCounts })
+      .mockResolvedValueOnce({ _count: { ...zeroCounts, [relation]: 1 } });
+
+    const result = await service.getForUser({ id: 'historical-user', sysRole: 'employee', canViewAll: false });
+    expect(result).toMatchObject({
+      canViewDepartmentReview: capability === 'canViewDepartmentReview',
+      canViewPerformanceApproval: capability === 'canViewPerformanceApproval',
+      canViewPerformanceCalibration: capability === 'canViewPerformanceCalibration',
+      canReviewDepartment: false,
+      canOperatePerformanceApproval: false,
+      canHandleHrCycle: false,
+      canManageTeam: false,
+      canViewReports: false,
+      canManageObjectives: false,
+      identities: [],
+    });
+  });
+
   it('由实时组织关系和历史任务归属组合多个业务身份', async () => {
     const { service, prisma } = createService();
-    prisma.user.count.mockResolvedValue(2);
+    prisma.user.findFirst.mockResolvedValueOnce({ _count: {
+      subordinates: 2,
+      managedTasks: 3,
+      deptHeadTasks: 1,
+      approverTasks: 4,
+      hrOwnedCycles: 1,
+      probationReviewsAsManager: 1,
+    } });
     prisma.department.findMany.mockResolvedValue([
       {
         id: 'dept-led',
@@ -66,13 +102,6 @@ describe('BusinessCapabilitiesService', () => {
         approver: null,
       },
     ]);
-    prisma.assessmentTask.count
-      .mockResolvedValueOnce(3)
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(4);
-    prisma.assessmentCycle.count.mockResolvedValue(1);
-    prisma.performanceInterview.count.mockResolvedValue(1);
-    prisma.probationReview.count.mockResolvedValue(1);
     prisma.confirmationApplication.count.mockResolvedValue(1);
 
     await expect(service.getForUser({
@@ -100,26 +129,62 @@ describe('BusinessCapabilitiesService', () => {
       ],
     });
 
-    expect(prisma.assessmentTask.count).toHaveBeenNthCalledWith(1, {
-      where: expect.objectContaining({ managerId: 'user-1' }),
+    const active = {
+      status: { notIn: ['closed', 'exempted'] },
+      NOT: { status: 'confirmed', AND: [PUBLISHED_RESULT_WHERE] },
+      isExempt: false,
+    };
+    const historical = {
+      lifecycleStatus: 'active',
+      employeeId: { not: 'user-1' },
+      status: { in: ['confirmed', 'closed'] },
+      AND: [PUBLISHED_RESULT_WHERE],
+      isExempt: false,
+    };
+    expect(prisma.user.findFirst).toHaveBeenCalledTimes(2);
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
+    expect(prisma.user.findFirst).toHaveBeenNthCalledWith(1, {
+      where: { id: 'user-1' },
+      select: { _count: { select: {
+        subordinates: { where: { directManagerId: 'user-1', deletedAt: null, status: { in: ['active', 'probation'] } } },
+        managedTasks: { where: { managerId: 'user-1', ...active } },
+        deptHeadTasks: { where: { deptHeadId: 'user-1', ...active } },
+        approverTasks: { where: { approverId: 'user-1', ...active } },
+        hrOwnedCycles: { where: { hrOwnerId: 'user-1', status: { not: 'closed' } } },
+        probationReviewsAsManager: { where: { managerId: 'user-1', status: { not: 'closed' } } },
+      } } },
     });
-    expect(prisma.assessmentTask.count).toHaveBeenNthCalledWith(2, {
-      where: expect.objectContaining({ deptHeadId: 'user-1' }),
+    expect(prisma.user.findFirst).toHaveBeenNthCalledWith(2, {
+      where: { id: 'user-1' },
+      select: { _count: { select: {
+        deptHeadTasks: { where: { deptHeadId: 'user-1', ...historical } },
+        approverTasks: { where: { approverId: 'user-1', ...historical } },
+        hrOwnedCycles: { where: { hrOwnerId: 'user-1', status: 'closed' } },
+      } } },
     });
-    expect(prisma.assessmentTask.count).toHaveBeenNthCalledWith(3, {
-      where: expect.objectContaining({ approverId: 'user-1' }),
+    expect(prisma.department.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.department.findMany).toHaveBeenCalledWith({
+      where: { isActive: true },
+      select: { id: true, parentId: true, leaderId: true, approverId: true, leader: { select: { directManagerId: true } } },
     });
+    expect(prisma.confirmationApplication.count).toHaveBeenCalledTimes(1);
+    expect(prisma.confirmationApplication.count).toHaveBeenCalledWith({
+      where: {
+        workflowVersion: 2,
+        submissionVersion: { gt: 0 },
+        OR: [{ managerId: 'user-1' }, { hrId: 'user-1' }, { companyApproverId: 'user-1' }],
+      },
+    });
+    expect(prisma.user.count).not.toHaveBeenCalled();
+    expect(prisma.assessmentTask.count).not.toHaveBeenCalled();
+    expect(prisma.assessmentTask.groupBy).not.toHaveBeenCalled();
+    expect(prisma.assessmentCycle.count).not.toHaveBeenCalled();
+    expect(prisma.probationReview.count).not.toHaveBeenCalled();
+    expect(prisma.performanceInterview.count).not.toHaveBeenCalled();
   });
 
   it('canViewAll 只产生审批查看能力，不产生审批操作身份', async () => {
-    const { service, prisma } = createService();
-    prisma.user.count.mockResolvedValue(0);
-    prisma.department.findMany.mockResolvedValue([]);
-    prisma.assessmentTask.count.mockResolvedValue(0);
-    prisma.assessmentCycle.count.mockResolvedValue(0);
-    prisma.performanceInterview.count.mockResolvedValue(0);
-    prisma.probationReview.count.mockResolvedValue(0);
-    prisma.confirmationApplication.count.mockResolvedValue(0);
+    const { service } = createService();
 
     await expect(service.getForUser({
       id: 'viewer-1',
@@ -143,14 +208,7 @@ describe('BusinessCapabilitiesService', () => {
   });
 
   it('旧系统管理员也只有审批查看能力，不自动成为业务审批人', async () => {
-    const { service, prisma } = createService();
-    prisma.user.count.mockResolvedValue(0);
-    prisma.department.findMany.mockResolvedValue([]);
-    prisma.assessmentTask.count.mockResolvedValue(0);
-    prisma.assessmentCycle.count.mockResolvedValue(0);
-    prisma.performanceInterview.count.mockResolvedValue(0);
-    prisma.probationReview.count.mockResolvedValue(0);
-    prisma.confirmationApplication.count.mockResolvedValue(0);
+    const { service } = createService();
 
     const capabilities = await service.getForUser({
       id: 'admin-1',
@@ -190,5 +248,7 @@ describe('BusinessCapabilitiesService', () => {
       { type: 'performance_approver', label: '分管领导', count: 4 },
     ]);
     expect(prisma.user.count).not.toHaveBeenCalled();
+    expect(prisma.user.findFirst).not.toHaveBeenCalled();
+    expect(prisma.user.findUnique).not.toHaveBeenCalled();
   });
 });

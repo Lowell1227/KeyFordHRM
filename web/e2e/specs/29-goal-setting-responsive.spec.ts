@@ -160,6 +160,81 @@ async function mockGoalSetting(
 }
 
 test.describe('goal setting responsive workspace', () => {
+  for (const scenario of ['committed', 'draft-committed', 'manual-check', 'other-actor', 'unchanged', 'revoked'] as const) {
+    test(`indicator-write-reconciliation employee submit ${scenario}`, async ({ page, baseURL }) => {
+      // All API traffic is mocked; an unhandled request must not reach a backend.
+      await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL!).origin ? route.continue() : route.abort());
+      await page.route('**/api/v1/**', route => route.abort());
+      const original = goalTaskDetail(1);
+      await mockGoalSetting(page, [], original);
+      let reads = 0;
+      let writes = 0;
+      const writeVersions: string[] = [];
+      let latest: unknown = original;
+      const savedName = 'Fictional reconciliation goal';
+      await page.route('**/api/v1/tasks/task-goal-1', route => {
+        reads++;
+        if (writes && scenario === 'revoked') return route.fulfill({ status: 403, json: { message: 'Forbidden' } });
+        if (writes && scenario === 'manual-check' && reads === 2) return route.abort('internetdisconnected');
+        return route.fulfill({ json: apiResponse(latest) });
+      });
+      await page.route('**/api/v1/tasks/task-goal-1/indicators', route => {
+        writes++;
+        const body = route.request().postDataJSON();
+        writeVersions.push(body.expectedUpdatedAt);
+        if (scenario === 'unchanged') return route.abort('timedout');
+        const draft = scenario === 'draft-committed';
+        latest = {
+          ...original, status: draft ? original.status : 'indicator_reviewing', updatedAt: '2026-08-29T10:00:01.000Z',
+          indicatorInstances: body.instances.map((item: Record<string, unknown>) => ({
+            ...item, id: 'new-indicator', taskId: original.id, alignedObjectives: [], alignedParentIndicators: [],
+          })),
+          flowRecords: [{ id: 'new-flow', taskId: original.id, cycleId: original.cycleId, actorId: scenario === 'other-actor' ? 'manager-1' : 'employee-1',
+            nodeType: 'indicator_setting', action: draft ? 'comment' : 'submit', extraData: { type: draft ? 'indicator_draft_saved' : 'indicator_employee_submitted' }, createdAt: '2026-08-29T10:00:01.000Z' }],
+          workflowContext: draft ? original.workflowContext : { ...original.workflowContext, statusLabel: '待主管审核', currentHandler: { id: 'manager-1', name: 'Fictional manager', nodeType: 'manager' } },
+        };
+        return route.abort('timedout');
+      });
+      await page.goto('/tasks/task-goal-1?stage=goal-setting');
+      await page.getByTestId('goal-name-input-0').fill(savedName);
+      await page.getByRole('button', { name: scenario === 'draft-committed' ? '保存草稿' : '提交上级审核' }).click();
+      const notice = page.getByTestId('indicator-write-notice');
+      if (scenario === 'manual-check') {
+        await expect(notice).toContainText('暂时无法核对');
+        await expect(page.getByTestId('goal-name-input-0')).toHaveValue(savedName);
+        await expect(page.getByRole('button', { name: '提交上级审核' })).toBeDisabled();
+        await notice.getByRole('button', { name: '重新核对结果' }).click();
+      }
+      if (scenario === 'unchanged') {
+        await expect(notice).toContainText('服务器仍为原版本及原状态');
+        await expect(notice.getByRole('button', { name: '继续编辑' })).toHaveCount(0);
+        await notice.getByRole('button', { name: '重新核对结果' }).click();
+        await notice.getByRole('button', { name: '继续编辑' }).click();
+        await expect(page.getByTestId('goal-name-input-0')).toHaveValue(savedName);
+        await expect(page.getByRole('button', { name: '提交上级审核' })).toBeEnabled();
+        expect(writes).toBe(1);
+        await page.getByRole('button', { name: '提交上级审核' }).click();
+        await expect(notice).toContainText('服务器仍为原版本及原状态');
+        expect(writeVersions).toEqual([original.updatedAt, original.updatedAt]);
+        return;
+      } else if (scenario === 'other-actor' || scenario === 'revoked') {
+        await expect(notice).toContainText('请勿重复操作');
+        await expect(page.getByTestId('goal-name-input-0')).toHaveValue(savedName);
+        await expect(page.getByRole('button', { name: '提交上级审核' })).toBeDisabled();
+        if (scenario === 'revoked') await expect(notice.getByRole('button', { name: '重新核对结果' })).toHaveCount(0);
+      } else if (scenario === 'draft-committed') {
+        await expect(notice).toContainText('服务器目标内容与本次填写一致');
+        await expect(page.getByTestId('goal-name-input-0')).toHaveValue(savedName);
+        await expect(page.getByRole('button', { name: '提交上级审核' })).toBeEnabled();
+      } else {
+        await expect(notice).toContainText('服务器目标内容与本次填写一致');
+        await expect(notice).toContainText('Fictional manager');
+        await expect(page.getByRole('button', { name: '提交上级审核' })).toHaveCount(0);
+      }
+      expect(writes).toBe(1);
+      expect(reads).toBe(scenario === 'manual-check' ? 3 : 2);
+    });
+  }
   test('keeps goal setting visible when an unconfirmed monthly period was opened early', async ({ page }) => {
     const earlyPeriodTask = {
       ...goalTaskDetail(),

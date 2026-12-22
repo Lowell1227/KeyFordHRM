@@ -18,10 +18,12 @@ export interface EmploymentInterval {
 }
 
 // Database dates are calendar-day labels (UTC midnight), not UTC instants.
+const shanghaiCalendar = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+
 export function shanghaiBusinessDate(at = new Date()): Date {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(at);
+  const parts = shanghaiCalendar.formatToParts(at);
   const values = Object.fromEntries(parts.map((part) => [part.type, part.value]));
   return new Date(`${values.year}-${values.month}-${values.day}T00:00:00.000Z`);
 }

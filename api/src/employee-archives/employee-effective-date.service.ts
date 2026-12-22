@@ -1,15 +1,67 @@
 import { ConflictException, Injectable } from '@nestjs/common';
-import { EmployeeNumberStatus, ExternalIdentityProvider, ExternalIdentityStatus, OnboardingStatus, Prisma, SysRole } from '@prisma/client';
+import { EmployeeNumberStatus, ExternalIdentityProvider, ExternalIdentityStatus, OnboardingStatus, Prisma, SysRole, User } from '@prisma/client';
 import { PrismaService } from '@/prisma/prisma.service';
 import { approvedEmploymentSourceWhere, selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
 import { lockTalentSource, syncTalentApplicationOnboarding } from './employee-talent-source';
 import { terminateEmploymentPerformance } from '@/performance-lifecycle/lifecycle-employment';
+import { CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
 
 export const RESIGNATION_BINDING_DISABLED_REASON = '员工档案审核为离职';
+
+const projectionFields = {
+  deptId: true, positionId: true, position: true, entryDate: true, plannedRegularDate: true,
+  actualRegularDate: true, leaveDate: true, employmentType: true, employeeStatus: true,
+} as const;
+
+function employmentProjection(record: Prisma.EmploymentRecordGetPayload<{ select: typeof projectionFields }>) {
+  const { employeeStatus, ...fields } = record;
+  return {
+    deptId: fields.deptId, positionId: fields.positionId, position: fields.position,
+    entryDate: fields.entryDate, plannedRegularDate: fields.plannedRegularDate,
+    actualRegularDate: fields.actualRegularDate, leaveDate: fields.leaveDate,
+    employmentType: fields.employmentType, status: employeeStatus,
+  };
+}
+
+type Projection = ReturnType<typeof employmentProjection>;
+function matchesProjection(user: Pick<User, keyof Projection>, projection: Projection) {
+  return (Object.keys(projection) as (keyof Projection)[]).every(key => {
+    const value = projection[key];
+    const actual = user[key];
+    return value instanceof Date ? actual instanceof Date && actual.getTime() === value.getTime() : actual === value;
+  });
+}
 
 @Injectable()
 export class EmployeeEffectiveDateService {
   constructor(private readonly prisma: PrismaService) {}
+
+  // Only a single, already-applied current employment can skip the reconciliation transaction.
+  async readUnchangedEmployee(userId: string, at: Date): Promise<User | null> {
+    const today = shanghaiBusinessDate(at);
+    const user = await this.prisma.user.findUnique({
+      where: {
+        id: userId, accountType: 'employee', deletedAt: null, archivedAt: null,
+        status: { in: CURRENT_WORKER_STATUSES },
+        employeeChangeRequests: { none: { onboardingStatus: OnboardingStatus.pending_entry } },
+      },
+      include: {
+        employmentHistory: {
+          where: {
+            effectiveFrom: { lte: today },
+            OR: [{ effectiveTo: null }, { effectiveTo: { gte: today } }],
+            AND: [approvedEmploymentSourceWhere],
+          },
+          take: 2,
+          select: { ...projectionFields, sourceRequestId: true, sourceRequest: { select: { appliedAt: true } } },
+        },
+      },
+    });
+    if (!user || user.employmentHistory.length !== 1) return null;
+    const [record] = user.employmentHistory;
+    if (record.sourceRequestId && !record.sourceRequest?.appliedAt) return null;
+    return matchesProjection(user, employmentProjection(record)) ? user : null;
+  }
 
   async refreshEffectiveProjections(at = new Date()) {
     const dueUsers = await this.prisma.employeeDataChangeRequest.findMany({
@@ -73,13 +125,8 @@ export class EmployeeEffectiveDateService {
     const current = selection.current;
     const overlap = selection.matches.length > 1;
     if (!current || (user.status === 'resigned' && current.employeeStatus !== 'resigned')) return { updated: false, overlap };
-    const projection = {
-      deptId: current.deptId, positionId: current.positionId, position: current.position,
-      entryDate: current.entryDate, plannedRegularDate: current.plannedRegularDate,
-      actualRegularDate: current.actualRegularDate, leaveDate: current.leaveDate,
-      employmentType: current.employmentType, status: current.employeeStatus,
-    };
-    const updated = Object.entries(projection).some(([key, value]) => JSON.stringify((user as any)[key]) !== JSON.stringify(value));
+    const projection = employmentProjection(current);
+    const updated = !matchesProjection(user, projection);
     if (updated) {
       await tx.user.update({ where: { id: userId }, data: projection });
     }

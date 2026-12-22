@@ -37,6 +37,7 @@ import {
   type TaskStageState,
 } from './task-stage';
 import { employeeCanWithdrawIndicators } from './indicator-workflow-state';
+import { canContinueIndicatorEditing, currentIndicatorStatus, matchesIndicatorWrite, uncertainIndicatorWrite } from './indicator-write-reconciliation';
 
 const route = useRoute();
 const router = useRouter();
@@ -68,6 +69,13 @@ const task = computed(() => route.name === 'TaskDetail' && !isGoalMonitor.value 
 const lifecycleEnded = computed(() => !!task.value && lifecycleReadOnly(task.value));
 const writeGuard = useTaskWriteGuard(() => task.value?.id, () => task.value);
 const { blocked: writeBlocked, notice: writeNotice, ended: writeEnded, preventBlockedInteraction } = writeGuard;
+const pendingIndicatorWrite = ref<{ before: TaskDetail; body: SetIndicatorBody; actorId: string; canContinue: boolean } | null>(null);
+const indicatorWriteNotice = ref('');
+const indicatorWriteBlocked = computed(() => writeBlocked.value || !!pendingIndicatorWrite.value);
+function preventIndicatorInteraction(event: Event) {
+  if (pendingIndicatorWrite.value || (actionLoading.value && canEditIndicators.value)) { event.preventDefault(); event.stopImmediatePropagation(); }
+  else preventBlockedInteraction(event);
+}
 const loading = computed(() => taskStore.loading || cycleLoading.value);
 const workflowContext = computed(() => {
   const current = task.value;
@@ -340,6 +348,8 @@ onBeforeUnmount(() => {
 watch(
   () => [route.name, route.params.id, route.query.goalView],
   () => {
+    pendingIndicatorWrite.value = null;
+    indicatorWriteNotice.value = '';
     objectionVisible.value = false;
     objectionError.value = '';
     objectionReason.value = '';
@@ -356,7 +366,7 @@ function goBack() {
 
 async function handleConfirmIndicators() {
   const currentTask = task.value;
-  if (!currentTask || lifecycleEnded.value || writeBlocked.value || actionLoading.value) return;
+  if (!currentTask || lifecycleEnded.value || indicatorWriteBlocked.value || actionLoading.value) return;
   const context = writeGuard.capture();
   const isFiveStep = goalVersion.value >= 2;
   if (isFiveStep && !currentTask.updatedAt) {
@@ -384,7 +394,7 @@ async function handleConfirmIndicators() {
 
 async function handleRejectIndicators(reason: string) {
   const id = task.value?.id;
-  if (!id || lifecycleEnded.value || writeBlocked.value || actionLoading.value) return;
+  if (!id || lifecycleEnded.value || indicatorWriteBlocked.value || actionLoading.value) return;
   const context = writeGuard.capture();
   actionLoading.value = true;
   try {
@@ -402,20 +412,20 @@ async function handleRejectIndicators(reason: string) {
 async function handleSaveIndicators(body: Omit<SetIndicatorBody, 'expectedUpdatedAt'>, addNext = false) {
   const currentTask = task.value;
   const id = currentTask?.id;
-  if (!id || lifecycleEnded.value || writeBlocked.value || actionLoading.value || !currentTask.updatedAt) return;
+  if (!id || lifecycleEnded.value || indicatorWriteBlocked.value || actionLoading.value || !currentTask.updatedAt) return;
   const context = writeGuard.capture();
   if (!body.instances.length) {
     ElMessage.warning('请至少保留一条指标');
     return;
   }
   actionLoading.value = true;
+  indicatorWriteNotice.value = '';
+  const request = { ...body, expectedUpdatedAt: currentTask.updatedAt };
+  const actorId = authStore.user?.id ?? '';
   try {
     const beforeStatus = task.value?.status;
     const wasSelf = permission.isTaskSelf.value;
-    const savedTask = await tasksApi.setIndicators(id, {
-      ...body,
-      expectedUpdatedAt: currentTask.updatedAt,
-    });
+    const savedTask = await tasksApi.setIndicators(id, request, { skipErrorMessage: true });
     if (!context.isCurrent()) return;
     if (body.action === 'save') {
       ElMessage.success('目标已保存');
@@ -436,6 +446,12 @@ async function handleSaveIndicators(body: Omit<SetIndicatorBody, 'expectedUpdate
     );
     await loadDetail();
   } catch (error) {
+    if (context.isCurrent() && uncertainIndicatorWrite(error)) {
+      pendingIndicatorWrite.value = { before: currentTask, body: request, actorId, canContinue: false };
+      indicatorWriteNotice.value = '保存或提交结果待核对，当前输入已保留，请勿重复操作。';
+      await reconcileIndicatorWrite();
+      return;
+    }
     if (!(await writeGuard.handleFailure(error, context)) && context.isCurrent()) {
       ElMessage.error('目标尚未保存，当前页面输入仍保留，请核对后重试');
     }
@@ -444,9 +460,49 @@ async function handleSaveIndicators(body: Omit<SetIndicatorBody, 'expectedUpdate
   }
 }
 
+async function reconcileIndicatorWrite(manual = false) {
+  const pending = pendingIndicatorWrite.value;
+  if (!pending || pending.before.id !== task.value?.id || pending.actorId !== authStore.user?.id || writeBlocked.value) return;
+  const context = writeGuard.capture();
+  pending.canContinue = false;
+  actionLoading.value = true;
+  try {
+    const latest = await tasksApi.findOne(pending.before.id);
+    if (!context.isCurrent() || pendingIndicatorWrite.value !== pending) return;
+    if (canContinueIndicatorEditing(pending.before, pending.body, pending.actorId, latest)) {
+      pending.canContinue = manual && canEditIndicators.value;
+      indicatorWriteNotice.value = pending.canContinue ? '服务器仍为原版本及原状态，当前输入已保留。可继续编辑，保存或提交时仍校验原版本。' : '服务器仍为原版本及原状态，当前输入已保留。请手动重新核对后再继续编辑。';
+      return;
+    }
+    if (!matchesIndicatorWrite(pending.before, pending.body, pending.actorId, latest)) {
+      indicatorWriteNotice.value = `暂不能确认本次结果，${latest.id === pending.before.id ? `服务器状态：${currentIndicatorStatus(latest)}。` : ''}当前输入已保留，请勿重复操作。`;
+      return;
+    }
+    indicatorWriteNotice.value = `已核对原任务：服务器目标内容与本次填写一致。${currentIndicatorStatus(latest)}。`;
+    pendingIndicatorWrite.value = null;
+    actionLoading.value = false;
+    taskStore.setDetail(latest);
+  } catch (error) {
+    if (!context.isCurrent()) return;
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if ([401, 403, 404].includes(status ?? 0)) await writeGuard.handleFailure(error, context);
+    indicatorWriteNotice.value = '暂时无法核对原任务，当前输入已保留，请勿重复操作。';
+  } finally {
+    if (context.isCurrent()) actionLoading.value = false;
+  }
+}
+
+function continueIndicatorEditing() {
+  const pending = pendingIndicatorWrite.value;
+  if (!pending?.canContinue || actionLoading.value || writeBlocked.value || !canEditIndicators.value
+    || pending.actorId !== authStore.user?.id || task.value?.id !== pending.before.id || task.value?.updatedAt !== pending.body.expectedUpdatedAt) return;
+  pendingIndicatorWrite.value = null;
+  indicatorWriteNotice.value = '已恢复编辑，尚未重新保存或提交。';
+}
+
 async function handleWithdrawIndicators() {
   const currentTask = task.value;
-  if (!currentTask?.id || lifecycleEnded.value || writeBlocked.value || actionLoading.value || !currentTask.updatedAt) return;
+  if (!currentTask?.id || lifecycleEnded.value || indicatorWriteBlocked.value || actionLoading.value || !currentTask.updatedAt) return;
   const context = writeGuard.capture();
   try {
     await ElMessageBox.confirm(
@@ -457,7 +513,7 @@ async function handleWithdrawIndicators() {
   } catch {
     return;
   }
-  if (!context.isCurrent() || task.value !== currentTask || lifecycleEnded.value || writeBlocked.value) return;
+  if (!context.isCurrent() || task.value !== currentTask || lifecycleEnded.value || indicatorWriteBlocked.value) return;
   actionLoading.value = true;
   try {
     await tasksApi.withdrawIndicators(currentTask.id, { expectedUpdatedAt: currentTask.updatedAt });
@@ -725,13 +781,17 @@ async function handleRemind() {
 
           <div v-else-if="requestedPerformanceStage !== 'result'" class="task-preserved-workspace">
           <el-alert v-if="writeNotice" data-testid="task-write-notice" :title="writeNotice" type="warning" :closable="false" show-icon />
+          <el-alert v-if="indicatorWriteNotice" data-testid="indicator-write-notice" :title="indicatorWriteNotice" :type="pendingIndicatorWrite ? 'warning' : 'info'" :closable="false">
+            <el-button v-if="pendingIndicatorWrite && !writeBlocked" link type="primary" :disabled="actionLoading" @click="reconcileIndicatorWrite(true)">重新核对结果</el-button>
+            <el-button v-if="pendingIndicatorWrite?.canContinue && !writeBlocked" link type="primary" :disabled="actionLoading" @click="continueIndicatorEditing">继续编辑</el-button>
+          </el-alert>
           <a v-if="writeEnded" :href="route.fullPath" target="_blank" rel="noopener noreferrer" data-testid="task-saved-records">另页查看已保存记录</a>
           <fieldset
             class="task-input-preserver"
             data-testid="task-preserved-form"
-            :disabled="writeBlocked"
-            @click.capture="preventBlockedInteraction"
-            @keydown.capture="preventBlockedInteraction"
+            :disabled="indicatorWriteBlocked || (actionLoading && canEditIndicators)"
+            @click.capture="preventIndicatorInteraction"
+            @keydown.capture="preventIndicatorInteraction"
           >
           <IndicatorSnapshot
             ref="indicatorSnapshotRef"

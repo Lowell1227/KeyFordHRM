@@ -47,6 +47,7 @@ import {
 } from './task-stage';
 import { useTaskWorkspaceQuery } from './use-task-workspace-query';
 import { formatPerformanceCycleOption, resolvePerformanceCycle } from '@/utils/performance-cycle';
+import { canContinueIndicatorEditing, currentIndicatorStatus, matchesIndicatorWrite, uncertainIndicatorWrite } from './indicator-write-reconciliation';
 
 const router = useRouter();
 const route = useRoute();
@@ -78,6 +79,10 @@ const teamDetailError = ref('');
 const teamBatchRequestBusy = ref(false);
 const teamSingleRequestBusy = ref(false);
 const teamBatchBusy = computed(() => teamBatchRequestBusy.value || teamSingleRequestBusy.value);
+const pendingGoalSaves = ref(new Map<string, { payload: GoalReviewSavePayload; actorId: string; denied: boolean; canContinue: boolean; notice: string }>());
+const goalSaveNotices = ref(new Map<string, string>());
+const selectedPendingGoal = computed(() => pendingGoalSaves.value.get(workspaceQuery.state.value.taskId ?? ''));
+const selectedGoalNotice = computed(() => selectedPendingGoal.value?.notice ?? goalSaveNotices.value.get(workspaceQuery.state.value.taskId ?? '') ?? '');
 const teamStageCounts = ref<Record<TeamTaskStage, TeamTaskPage['counts'] | undefined>>({
   'goal-review': undefined,
   'manager-eval': undefined,
@@ -831,6 +836,7 @@ async function handleBatchRequestError(
 }
 
 async function executeTeamApproval(tasks: TeamTaskVersion[], actionLabel: string) {
+  if (tasks.some(({ taskId }) => pendingGoalSaves.value.has(taskId))) { ElMessage.warning('请先核对目标保存结果，再办理审核。'); return; }
   const labels = batchItemLabels(tasks);
   const contextKey = teamContextKey();
   teamBatchRequestBusy.value = true;
@@ -853,6 +859,7 @@ async function executeTeamRejection(
   reason: string,
   actionLabel: string,
 ) {
+  if (tasks.some(({ taskId }) => pendingGoalSaves.value.has(taskId))) { ElMessage.warning('请先核对目标保存结果，再办理审核。'); return; }
   const labels = batchItemLabels(tasks);
   const contextKey = teamContextKey();
   teamBatchRequestBusy.value = true;
@@ -901,6 +908,9 @@ async function rejectTeamTasks(tasks: TeamTaskVersion[]) {
 }
 
 async function saveSingleGoalReview(payload: GoalReviewSavePayload) {
+  if (pendingGoalSaves.value.has(payload.taskId) || teamBatchBusy.value) return;
+  const actorId = auth.user?.id ?? '';
+  goalSaveNotices.value.delete(payload.taskId);
   const busyRequestId = ++singleOperationSerial;
   const requestId = ++saveRequestSerial;
   latestSaveRequestByTask.set(payload.taskId, {
@@ -916,8 +926,8 @@ async function saveSingleGoalReview(payload: GoalReviewSavePayload) {
     const updatedTask = await tasksApi.setIndicators(payload.taskId, {
       ...payload.body,
       expectedUpdatedAt: payload.expectedUpdatedAt,
-    });
-    if (!isLatestTaskSave() || updatedTask.id !== payload.taskId) return;
+    }, { skipErrorMessage: true });
+    if (!isLatestTaskSave() || auth.user?.id !== actorId || updatedTask.id !== payload.taskId) return;
     const listItem = teamPage.value.items.find((item) => item.id === payload.taskId);
     if (listItem && updatedTask.updatedAt) listItem.updatedAt = updatedTask.updatedAt;
     if (hydratedTeamTask.value?.id === payload.taskId && updatedTask.updatedAt) {
@@ -933,6 +943,16 @@ async function saveSingleGoalReview(payload: GoalReviewSavePayload) {
       ElMessage.success('先前修改已保存，当前草稿仍有未保存内容');
     }
   } catch (error) {
+    if (isLatestTaskSave() && auth.user?.id === actorId && uncertainIndicatorWrite(error)) {
+      pendingGoalSaves.value.set(payload.taskId, { payload, actorId, denied: false, canContinue: false, notice: '指标保存结果待核对，当前输入已保留，请勿重复操作。' });
+      await reconcileGoalSave(payload.taskId);
+      return;
+    }
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    if (isLatestTaskSave() && [401, 403, 404].includes(status ?? 0)) {
+      pendingGoalSaves.value.set(payload.taskId, { payload, actorId, denied: true, canContinue: false, notice: '当前任务已不可办理或权限已变化，当前输入已保留。' });
+      return;
+    }
     if (
       isLatestTaskSave()
       && workspaceQuery.state.value.taskId === payload.taskId
@@ -942,11 +962,72 @@ async function saveSingleGoalReview(payload: GoalReviewSavePayload) {
   }
 }
 
+async function reconcileGoalSave(taskId: string, manual = false) {
+  const pending = pendingGoalSaves.value.get(taskId);
+  if (!pending || pending.denied || pending.actorId !== auth.user?.id || workspaceQuery.state.value.taskId !== taskId) return;
+  const requestId = ++singleOperationSerial;
+  pending.canContinue = false;
+  teamSingleRequestBusy.value = true;
+  const current = () => requestId === singleOperationSerial && pendingGoalSaves.value.get(taskId) === pending
+    && workspaceQuery.state.value.taskId === taskId && auth.user?.id === pending.actorId;
+  try {
+    const latest = await tasksApi.findOne(taskId);
+    if (!current()) return;
+    if (latest.id === taskId && latest.managerId !== pending.actorId) {
+      pending.denied = true;
+      pending.notice = '当前任务审核权限已变化，当前输入已保留。';
+      return;
+    }
+    const { payload } = pending;
+    const body = { ...payload.body, expectedUpdatedAt: payload.expectedUpdatedAt };
+    if (canContinueIndicatorEditing(payload.before, body, pending.actorId, latest)) {
+      pending.canContinue = manual;
+      pending.notice = manual ? '服务器仍为原版本及原状态，可继续编辑，保存时仍校验原版本。' : '服务器仍为原版本及原状态，请手动重新核对后再继续编辑。';
+      return;
+    }
+    if (!latest.updatedAt || !matchesIndicatorWrite(payload.before, body, pending.actorId, latest)) {
+      pending.notice = `暂不能确认本次结果，${latest.id === taskId ? `服务器状态：${currentIndicatorStatus(latest)}。` : ''}当前输入已保留，请勿重复操作。`;
+      return;
+    }
+    const acknowledgement = goalReviewRef.value?.acknowledgeReconciledTask(latest, payload);
+    if (acknowledgement === 'ignored' || !acknowledgement) {
+      pending.notice = '服务器目标内容与本次填写一致，但当前编辑页面已变化。请另页核对原任务。';
+      return;
+    }
+    const item = teamPage.value.items.find(row => row.id === taskId);
+    if (item) item.updatedAt = latest.updatedAt;
+    if (hydratedTeamTask.value?.id === taskId) hydratedTeamTask.value.updatedAt = latest.updatedAt;
+    goalSaveNotices.value.set(taskId, `已核对原任务：服务器目标内容与本次填写一致。${currentIndicatorStatus(latest)}。${acknowledgement === 'version-acknowledged' ? '当前另有未保存修改。' : ''}`);
+    pendingGoalSaves.value.delete(taskId);
+  } catch (error) {
+    if (!current()) return;
+    const status = (error as { response?: { status?: number } })?.response?.status;
+    pending.denied = [401, 403, 404].includes(status ?? 0);
+    pending.notice = pending.denied ? '当前任务已不可办理或权限已变化，当前输入已保留。' : '暂时无法核对原任务，当前输入已保留，请勿重复操作。';
+  } finally {
+    if (requestId === singleOperationSerial) teamSingleRequestBusy.value = false;
+  }
+}
+
+function continueGoalEditing() {
+  const taskId = workspaceQuery.state.value.taskId ?? '';
+  const pending = pendingGoalSaves.value.get(taskId);
+  if (!pending?.canContinue || pending.denied || pending.actorId !== auth.user?.id || teamBatchBusy.value) return;
+  if (!goalReviewRef.value?.resumeUnchangedSave(pending.payload)) {
+    pending.canContinue = false;
+    pending.notice = '当前编辑页面或版本已变化，请重新核对原任务。';
+    return;
+  }
+  pendingGoalSaves.value.delete(taskId);
+  goalSaveNotices.value.set(taskId, '已恢复编辑，尚未重新保存。');
+}
+
 async function executeSingleGoalReview(
   task: TeamTaskVersion,
   actionLabel: string,
   submit: () => Promise<BatchReviewResult>,
 ): Promise<boolean> {
+  if (pendingGoalSaves.value.has(task.taskId)) { ElMessage.warning('请先核对目标保存结果，再办理审核。'); return false; }
   const item = teamPage.value.items.find((candidate) => candidate.id === task.taskId)
     ?? (hydratedTeamTask.value?.id === task.taskId ? hydratedTeamTask.value : undefined);
   if (!item || !auth.user?.id || item.managerId !== auth.user.id) {
@@ -1300,6 +1381,12 @@ watch(
         :departments="teamPage.facets.departments"
         :users="teamPage.facets.employees"
         :busy="teamBatchBusy"
+        :write-blocked="!!selectedPendingGoal"
+        :write-notice="selectedGoalNotice"
+        :can-reconcile="!!selectedPendingGoal && !selectedPendingGoal.denied && selectedPendingGoal.actorId === auth.user?.id"
+        :can-continue="!!selectedPendingGoal?.canContinue && !selectedPendingGoal.denied && selectedPendingGoal.actorId === auth.user?.id"
+        @reconcile="reconcileGoalSave(workspaceQuery.state.value.taskId || '', true)"
+        @continue-editing="continueGoalEditing"
         @save="saveSingleGoalReview"
         @approve="approveSingleGoalReview"
         :reject-action="rejectSingleGoalReview"

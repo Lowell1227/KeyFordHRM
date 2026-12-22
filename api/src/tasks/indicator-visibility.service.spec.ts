@@ -177,6 +177,33 @@ describe('IndicatorVisibilityService', () => {
     },
   );
 
+  it('avoids employee-scope reads for non-custom selections but still validates objective IDs', async () => {
+    const row = selection({ visibilityScopes: ['supervisors'], visibleDepartmentIds: [], visibleUserIds: [] });
+    await service.validateSelection([row, row], task, viewer);
+    expect(dataScope.getVisibleEmployeeFilter).not.toHaveBeenCalled();
+    expect(objectives.assertVisibleIds).toHaveBeenCalledTimes(1);
+    expect(objectives.assertVisibleIds).toHaveBeenCalledWith(['objective-1'], viewer);
+  });
+
+  it('does not let another custom audience satisfy an empty row', async () => {
+    await expect(service.validateSelection([
+      selection(), selection({ visibleDepartmentIds: [], visibleUserIds: [] }),
+    ], task, viewer)).rejects.toBeInstanceOf(BadRequestException);
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+  });
+
+  it('checks a combined audience once per request and rejects loss of access to the second user', async () => {
+    const rows = [selection(), selection({ visibleUserIds: ['user-3'] })];
+    prisma.user.findMany.mockResolvedValueOnce([{ id: 'user-2' }, { id: 'user-3' }])
+      .mockResolvedValueOnce([{ deptId: 'dept-2' }])
+      .mockResolvedValueOnce([{ id: 'user-2' }]);
+    await service.validateSelection(rows, task, viewer);
+    expect(dataScope.getVisibleEmployeeFilter).toHaveBeenCalledTimes(1);
+    expect(prisma.user.findMany).toHaveBeenCalledTimes(2);
+    await expect(service.validateSelection(rows, task, viewer)).rejects.toBeInstanceOf(ForbiddenException);
+    expect(dataScope.getVisibleEmployeeFilter).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects a selected user outside the viewer employee scope', async () => {
     prisma.user.findMany.mockResolvedValue([]);
     prisma.department.findMany.mockResolvedValue([{ id: 'dept-2' }]);

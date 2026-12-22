@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { AssessmentTask, IndicatorInstance, Prisma, SysRole, TaskStatus } from '@prisma/client';
-import { TaskDetail, TasksService } from './tasks.service';
+import { TasksService } from './tasks.service';
 import { PrismaService } from '@/prisma/prisma.service';
 import { DataScopeService } from '@/common/services/data-scope.service';
 import { NotificationsService } from '@/notifications/notifications.service';
@@ -21,6 +21,7 @@ import { LegacyTaskAttachmentsService } from '@/storage/legacy-task-attachments.
 describe('TasksService', () => {
   let service: TasksService;
   let prisma: {
+    user: { findMany: jest.Mock };
     assessmentTask: {
       findUnique: jest.Mock;
       count: jest.Mock;
@@ -49,9 +50,9 @@ describe('TasksService', () => {
   };
   let indicatorVisibility: { validateSelection: jest.Mock };
   let objectivesService: {
-    findVisibleByIds: jest.Mock;
+    findAlignedObjectives: jest.Mock;
     assertIndicatorAlignmentCandidateIds: jest.Mock;
-    findIndicatorAlignmentCandidates: jest.Mock;
+    findAlignedParentIndicators: jest.Mock;
   };
   let indicatorVersionService: { activateConfirmedV1: jest.Mock };
   let taskAttachments: { assertCanAttach: jest.Mock };
@@ -69,8 +70,13 @@ describe('TasksService', () => {
       update: jest.Mock;
       findMany: jest.Mock;
       deleteMany: jest.Mock;
-      create: jest.Mock;
+      createMany: jest.Mock;
     };
+    indicatorVisibilityRule: { createMany: jest.Mock };
+    indicatorVisibilityDepartment: { createMany: jest.Mock };
+    indicatorVisibilityUser: { createMany: jest.Mock };
+    indicatorObjectiveAlignment: { createMany: jest.Mock };
+    indicatorInstanceAlignment: { createMany: jest.Mock };
     managerEvalSummary: { upsert: jest.Mock; update: jest.Mock };
     selfEvalSummary: { upsert: jest.Mock };
     gradeResult: { upsert: jest.Mock; findUnique: jest.Mock };
@@ -90,8 +96,13 @@ describe('TasksService', () => {
         update: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
         deleteMany: jest.fn(),
-        create: jest.fn(),
+        createMany: jest.fn(),
       },
+      indicatorVisibilityRule: { createMany: jest.fn() },
+      indicatorVisibilityDepartment: { createMany: jest.fn() },
+      indicatorVisibilityUser: { createMany: jest.fn() },
+      indicatorObjectiveAlignment: { createMany: jest.fn() },
+      indicatorInstanceAlignment: { createMany: jest.fn() },
       managerEvalSummary: { upsert: jest.fn(), update: jest.fn() },
       selfEvalSummary: { upsert: jest.fn() },
       gradeResult: { upsert: jest.fn(), findUnique: jest.fn().mockResolvedValue(null) },
@@ -100,6 +111,7 @@ describe('TasksService', () => {
       auditLog: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
     prisma = {
+      user: { findMany: jest.fn().mockResolvedValue([{ id: 'mgr-1', name: '主管A' }]) },
       assessmentTask: {
         findUnique: jest.fn(),
         count: jest.fn(),
@@ -133,9 +145,9 @@ describe('TasksService', () => {
       validateSelection: jest.fn().mockResolvedValue(undefined),
     };
     objectivesService = {
-      findVisibleByIds: jest.fn().mockResolvedValue([]),
+      findAlignedObjectives: jest.fn().mockResolvedValue([]),
       assertIndicatorAlignmentCandidateIds: jest.fn().mockResolvedValue(undefined),
-      findIndicatorAlignmentCandidates: jest.fn().mockResolvedValue({ items: [], reason: null }),
+      findAlignedParentIndicators: jest.fn().mockResolvedValue([]),
     };
     indicatorVersionService = { activateConfirmedV1: jest.fn().mockResolvedValue('version-1') };
     taskAttachments = { assertCanAttach: jest.fn().mockResolvedValue(undefined) };
@@ -183,6 +195,7 @@ describe('TasksService', () => {
     return {
       id: 'task-1',
       cycleId: 'cycle-1',
+      cycle: { goalWorkflowVersion: 1 },
       snapshotId: 'snap-1',
       employeeId: 'emp-1',
       deptId: 'dept-1',
@@ -308,7 +321,6 @@ describe('TasksService', () => {
       ...makeTask(status),
       employee: { name: '员工A', employeeNo: 'E001', position: '高级工程师' },
       dept: { name: '部门A' },
-      manager: { id: 'mgr-1', name: '主管A' },
       indicatorInstances: [makeIndicator()],
       selfEvalSummary: {
         achievements: '成就',
@@ -333,7 +345,6 @@ describe('TasksService', () => {
         isVeto: true,
         vetoReason: 'Policy breach',
         vetoOperatorId: 'mgr-1',
-        vetoOperator: { id: 'mgr-1', name: 'Manager A' },
         coefficient: new Prisma.Decimal(1.0),
         isPublished: ['published', 'confirmed', 'appealing', 'closed'].includes(status),
         employeeConfirmedAt: null,
@@ -406,6 +417,64 @@ describe('TasksService', () => {
   });
 
   describe('findOne', () => {
+    const a = '10000000-0000-4000-8000-000000000001';
+    const b = '10000000-0000-4000-8000-000000000002';
+    const missing = '10000000-0000-4000-8000-000000000003';
+
+    it('groups simultaneous detail reads by id without sharing decisions, masks or missing rows', async () => {
+      const first = { ...buildFullTask('hr_calibration'), id: a };
+      const second = { ...buildFullTask('indicator_drafting'), id: b, employeeId: 'emp-2' };
+      prisma.assessmentTask.findMany.mockResolvedValue([second, first]);
+      const emp = makeViewer({ id: 'emp-1' });
+      const found = await Promise.allSettled([
+        service.findOne(a, emp),
+        service.findOne(b, makeViewer({ id: 'emp-2' })),
+        service.findOne(a, makeViewer({ id: 'mgr-1' })),
+        service.findOne(b, emp),
+        service.findOne(missing, emp),
+      ]);
+      expect(prisma.assessmentTask.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.assessmentTask.findMany.mock.calls[0][0].where).toEqual({ id: { in: [a, b, missing] } });
+      expect(found[0]).toMatchObject({ status: 'fulfilled', value: { id: a, gradeResult: null } });
+      expect(found[1]).toMatchObject({ status: 'fulfilled', value: { id: b } });
+      expect(found[2]).toMatchObject({ status: 'fulfilled', value: { id: a, gradeResult: { rawGrade: 'B' } } });
+      expect(found[3]).toMatchObject({ status: 'rejected', reason: expect.any(ForbiddenException) });
+      expect(found[4]).toMatchObject({ status: 'rejected', reason: expect.any(NotFoundException) });
+      prisma.assessmentTask.findUnique.mockResolvedValue(null);
+      await expect(service.findOne(a, emp)).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('propagates a grouped database failure and retries with a fresh read only on request', async () => {
+      prisma.assessmentTask.findMany.mockRejectedValueOnce(new Error('unavailable'));
+      const read = (id: string) => service.findOne(id, makeViewer({ id: 'emp-1' }));
+      const results = await Promise.allSettled([read(a), read(b)]);
+      for (const result of results) expect(result).toMatchObject({ status: 'rejected', reason: new Error('unavailable') });
+      prisma.assessmentTask.findUnique.mockResolvedValueOnce({ ...buildFullTask('indicator_drafting'), id: a });
+      expect((await read(a)).id).toBe(a);
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(1);
+    });
+
+    it('rechecks a changed write version independently of a failed GET batch without replaying writes', async () => {
+      const task = { ...buildFullTask('indicator_drafting'), id: a };
+      const revised = { ...task, updatedAt: new Date(task.updatedAt.getTime() + 1) };
+      const fresh = { ...revised, status: 'indicator_reviewing' };
+      prisma.assessmentTask.findMany.mockRejectedValueOnce(new Error('unavailable'));
+      prisma.assessmentTask.findUnique.mockResolvedValueOnce(revised).mockResolvedValueOnce(fresh);
+      const [after, reads] = await Promise.all([
+        service['loadTaskDetailRow'](a, {
+          updatedAt: task.updatedAt, ids: new Set(['ind-1']),
+          departments: false, users: false, objectives: false, parents: false,
+        }),
+        Promise.allSettled([a, b].map(id => service.findOne(id, makeViewer({ id: 'emp-1' })))),
+      ]);
+      expect(after.status).toBe('indicator_reviewing');
+      expect(reads.map(result => result.status)).toEqual(['rejected', 'rejected']);
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(2);
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: a } }));
+      expect(prisma.assessmentTask.findMany.mock.calls[0][0].include.indicatorInstances.include.visibleUsers).toBeTruthy();
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('excludes retired current goals while retaining submitted period evidence', async () => {
       const task = buildFullTask('published');
       const active = { ...makeIndicator(), retiredAt: null };
@@ -579,9 +648,11 @@ describe('TasksService', () => {
     it('返回当前处理人、截止时间与催办能力', async () => {
       const deadline = new Date('2026-12-29T00:00:00.000Z');
       const task: any = buildFullTask('indicator_reviewing');
-      task.manager = { id: 'mgr-1', name: '王主管' };
-      task.deptHead = { id: 'head-1', name: '李负责人' };
-      task.approver = { id: 'vp-1', name: '陈审批人' };
+      prisma.user.findMany.mockResolvedValue([
+        { id: 'mgr-1', name: '王主管' },
+        { id: 'head-1', name: '李负责人' },
+        { id: 'vp-1', name: '陈审批人' },
+      ]);
       task.cycle = {
         ...task.cycle,
         name: '2027 Q1',
@@ -604,7 +675,7 @@ describe('TasksService', () => {
     it('详情返回冻结的部门复核人供页面识别真实操作身份', async () => {
       const task: any = buildFullTask('dept_review');
       task.deptHeadId = 'head-1';
-      task.deptHead = { id: 'head-1', name: '虚拟部门负责人' };
+      prisma.user.findMany.mockResolvedValue([{ id: 'head-1', name: '虚拟部门负责人' }]);
       prisma.assessmentTask.findUnique.mockResolvedValue(task);
       const result = await service.findOne('task-1', makeViewer({ id: 'head-1' }));
       expect(result).toMatchObject({ deptHeadId: 'head-1', deptHeadName: '虚拟部门负责人' });
@@ -707,7 +778,7 @@ describe('TasksService', () => {
         isVeto: true,
         vetoReason: 'Policy breach',
         vetoOperatorId: 'mgr-1',
-        vetoOperatorName: 'Manager A',
+        vetoOperatorName: '主管A',
       });
     });
 
@@ -779,6 +850,77 @@ describe('TasksService', () => {
   describe('visibility persistence and aligned objectives', () => {
     const updatedAt = new Date('2026-08-08T08:00:00.000Z');
 
+    const relationNames = (query: any) => Object.entries(query.include.indicatorInstances.include)
+      .filter(([, selection]) => Boolean(selection)).map(([name]) => name);
+
+    it.each(['save', 'submit'] as const)('omits only empty link reads on %s, with the same response as GET', async action => {
+      const viewer = makeViewer({ id: 'emp-1' });
+      const initial = { ...makeTask('indicator_drafting'), updatedAt, cycle: { goalWorkflowVersion: 2 } };
+      const committed = buildFullTask(action === 'save' ? 'indicator_drafting' : 'indicator_reviewing');
+      Object.assign(flowService, { syncCycleStage: jest.fn() });
+      prisma.assessmentTask.findUnique.mockResolvedValueOnce(initial).mockImplementation(async ({ include }) => {
+        const relations = include.indicatorInstances.include;
+        const [indicator] = transactionClient.indicatorInstance.createMany.mock.calls[0][0].data;
+        return {
+          ...committed,
+          cycle: initial.cycle,
+          updatedAt: transactionClient.assessmentTask.updateMany.mock.calls[0][0].data.updatedAt,
+          indicatorInstances: [{
+            ...makeIndicator(), ...indicator,
+            ...Object.fromEntries(Object.keys(relations).filter(key => relations[key]).map(key => [key, []])),
+            visibilityRules: [{ scope: 'company' }],
+          }],
+        };
+      });
+      const result = await service.setIndicators('task-1', {
+        expectedUpdatedAt: updatedAt.toISOString(), action,
+        instances: [{ name: 'Delivery', weight: 1, visibilityScope: 'company' }],
+      } as any, viewer);
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(2);
+      const readback = prisma.assessmentTask.findUnique.mock.calls[1][0];
+      expect(readback.where).toEqual({ id: 'task-1', updatedAt: result.updatedAt });
+      expect(relationNames(readback)).toEqual(['visibilityRules']);
+      expect(result).toEqual(await service.findOne('task-1', viewer));
+      expect(relationNames(prisma.assessmentTask.findUnique.mock.calls[2][0])).toHaveLength(5);
+      expect(notificationsService.create).toHaveBeenCalledTimes(action === 'submit' ? 1 : 0);
+      expect(transactionClient.flowRecord.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('rereads a populated link instead of echoing an audience removed after the write', async () => {
+      prisma.assessmentTask.findUnique.mockResolvedValueOnce({ ...makeTask('indicator_drafting'), updatedAt })
+        .mockImplementationOnce(async ({ where }) => ({
+          ...buildFullTask('indicator_drafting'), updatedAt: where.updatedAt,
+          indicatorInstances: [{ ...makeIndicator(), ...transactionClient.indicatorInstance.createMany.mock.calls[0][0].data[0],
+            visibleUsers: [], visibilityRules: [{ scope: 'custom' }] }],
+        }));
+      const result = await service.setIndicators('task-1', {
+        expectedUpdatedAt: updatedAt.toISOString(), action: 'save',
+        instances: [{ name: 'Delivery', visibilityScope: 'custom', visibleUserIds: ['removed'] }],
+      } as any, makeViewer({ id: 'emp-1' }));
+      expect(relationNames(prisma.assessmentTask.findUnique.mock.calls[1][0])).toEqual(['visibleUsers', 'visibilityRules']);
+      expect(result.indicatorInstances[0].visibleUserIds).toEqual([]);
+    });
+
+    it.each(['version', 'instances'])('falls back to full relations on concurrent %s change without replaying writes', async change => {
+      const newer = { ...buildFullTask('indicator_drafting'), indicatorInstances: [{
+        ...makeIndicator(), id: 'replacement', visibleDepartments: [{ departmentId: 'new-dept' }],
+      }] };
+      prisma.assessmentTask.findUnique.mockResolvedValueOnce({ ...makeTask('indicator_drafting'), updatedAt })
+        .mockResolvedValueOnce(change === 'version' ? null : buildFullTask('indicator_drafting'))
+        .mockResolvedValueOnce(newer);
+      const result = await service.setIndicators('task-1', {
+        expectedUpdatedAt: updatedAt.toISOString(), action: 'save',
+        instances: [{ name: 'Delivery', visibilityScope: 'company' }],
+      } as any, makeViewer({ id: 'emp-1' }));
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(3);
+      const fallback = prisma.assessmentTask.findUnique.mock.calls[2][0];
+      expect(fallback.where).toEqual({ id: 'task-1' });
+      expect(relationNames(fallback)).toHaveLength(5);
+      expect(result.indicatorInstances[0]).toMatchObject({ id: 'replacement', visibleDepartmentIds: ['new-dept'] });
+      expect(transactionClient.indicatorInstance.createMany).toHaveBeenCalledTimes(1);
+      expect(transactionClient.flowRecord.create).toHaveBeenCalledTimes(1);
+    });
+
     it('validates every visibility selection before saving an employee proposal', async () => {
       prisma.assessmentTask.findUnique.mockResolvedValue({
         ...makeTask('indicator_drafting'),
@@ -802,7 +944,7 @@ describe('TasksService', () => {
       );
 
       expect(indicatorVisibility.validateSelection).toHaveBeenCalledWith(
-        expect.objectContaining({ visibilityScopes: ['department', 'supervisors'] }),
+        [expect.objectContaining({ visibilityScopes: ['department', 'supervisors'] })],
         expect.objectContaining({ id: 'task-1' }),
         expect.objectContaining({ id: 'emp-1' }),
       );
@@ -813,7 +955,7 @@ describe('TasksService', () => {
         ...makeTask('indicator_drafting'),
         updatedAt,
       });
-      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'task-1' } as TaskDetail);
+      jest.spyOn(service as any, 'loadTaskDetailRow').mockResolvedValue(buildFullTask('indicator_drafting'));
 
       await expect(service.setIndicators(
         'task-1',
@@ -823,11 +965,11 @@ describe('TasksService', () => {
           instances: [{ name: 'Quarterly delivery', weight: 1, visibilityScope: 'company' }],
         } as any,
         makeViewer({ id: 'emp-1', sysRole: SysRole.hr }),
-      )).resolves.toEqual({ id: 'task-1' });
+      )).resolves.toMatchObject({ id: 'task-1' });
 
-      expect(transactionClient.indicatorInstance.create).toHaveBeenCalledWith(
+      expect(transactionClient.indicatorInstance.createMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({ name: 'Quarterly delivery' }),
+          data: [expect.objectContaining({ name: 'Quarterly delivery' })],
         }),
       );
     });
@@ -837,7 +979,6 @@ describe('TasksService', () => {
         ...makeTask('indicator_setting'),
         updatedAt,
       });
-      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'task-1' } as TaskDetail);
 
       await expect(service.setIndicators(
         'task-1',
@@ -866,7 +1007,7 @@ describe('TasksService', () => {
         ...makeTask('indicator_setting'),
         updatedAt,
       });
-      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'task-1' } as TaskDetail);
+      jest.spyOn(service as any, 'loadTaskDetailRow').mockResolvedValue(buildFullTask('indicator_setting'));
 
       await service.setIndicators(
         'task-1',
@@ -885,7 +1026,27 @@ describe('TasksService', () => {
         makeViewer({ id: 'emp-1' }),
       );
 
-      expect(transactionClient.indicatorInstance.create.mock.calls[0][0].data.weight.toString()).toBe('0.8');
+      expect(transactionClient.indicatorInstance.createMany.mock.calls[0][0].data[0].weight.toString()).toBe('0.8');
+    });
+
+    it('batches frozen roles and flow actors without loading unrelated alignment candidates', async () => {
+      const task = buildFullTask('indicator_drafting');
+      prisma.assessmentTask.findUnique.mockResolvedValue({
+        ...task, cycle: { ...task.cycle, hrOwnerId: 'hr-1' },
+        flowRecords: [{ actorId: 'mgr-1' }, { actorId: 'actor-1' }, { actorId: null }],
+      });
+      prisma.user.findMany.mockResolvedValue([{ id: 'mgr-1', name: 'Manager' }, { id: 'actor-1', name: 'Actor' }]);
+      const detail = await service.findOne('task-1', makeViewer({ id: 'mgr-1' }));
+      expect(detail.managerName).toBe('Manager');
+      expect(detail.flowRecords.map(record => record.actorName)).toEqual(['Manager', 'Actor', null]);
+      expect(prisma.user.findMany).toHaveBeenCalledTimes(1);
+      expect(prisma.user.findMany).toHaveBeenCalledWith({
+        where: { id: { in: ['mgr-1', 'head-1', 'vp-1', 'hr-1', 'actor-1'] } },
+        select: { id: true, name: true },
+      });
+      expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(1);
+      expect(objectivesService.findAlignedObjectives).not.toHaveBeenCalled();
+      expect(objectivesService.findAlignedParentIndicators).not.toHaveBeenCalled();
     });
 
     it('returns only aligned objectives that remain visible to the viewer', async () => {
@@ -937,19 +1098,23 @@ describe('TasksService', () => {
         } as any,
       ];
       prisma.assessmentTask.findUnique.mockResolvedValue(task);
-      objectivesService.findVisibleByIds.mockResolvedValue([{ id: 'objective-1' }]);
-      objectivesService.findIndicatorAlignmentCandidates.mockResolvedValue({
-        items: [{
+      objectivesService.findAlignedObjectives.mockResolvedValue([
+        { id: 'objective-1', title: 'Visible objective', level: 'department', ownerId: 'owner-1' },
+      ]);
+      objectivesService.findAlignedParentIndicators.mockResolvedValue([{
           id: 'parent-visible',
           name: 'Visible parent indicator',
           owner: { id: 'owner-1', name: 'Owner' },
-        }],
-        reason: null,
-      });
+      }]);
 
       const result = await service.findOne('task-1', makeViewer({ id: 'mgr-1' }));
 
-      expect(objectivesService.findVisibleByIds).toHaveBeenCalledWith(
+      expect(objectivesService.findAlignedParentIndicators).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'task-1', managerId: 'mgr-1' }),
+        ['parent-visible', 'parent-hidden'],
+        expect.objectContaining({ id: 'mgr-1' }),
+      );
+      expect(objectivesService.findAlignedObjectives).toHaveBeenCalledWith(
         ['objective-1', 'objective-2'],
         expect.objectContaining({ id: 'mgr-1' }),
       );
@@ -980,7 +1145,7 @@ describe('TasksService', () => {
         ...makeTask('indicator_reviewing'),
         updatedAt,
       });
-      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'task-1' } as TaskDetail);
+      jest.spyOn(service as any, 'loadTaskDetailRow').mockResolvedValue(buildFullTask('indicator_reviewing'));
 
       await service.setIndicators(
         'task-1',
@@ -1003,38 +1168,33 @@ describe('TasksService', () => {
       );
 
       expect(indicatorVisibility.validateSelection).toHaveBeenCalledWith(
-        expect.objectContaining({
+        [expect.objectContaining({
           visibilityScopes: ['supervisors', 'custom'],
           visibleDepartmentIds: ['dept-2'],
           visibleUserIds: ['user-2'],
           alignedObjectiveIds: ['objective-1'],
           alignedParentIndicatorIds: ['parent-indicator-1'],
-        }),
+        })],
         expect.objectContaining({ id: 'task-1' }),
         expect.objectContaining({ id: 'mgr-1' }),
       );
-      expect(transactionClient.indicatorInstance.create).toHaveBeenCalledWith(
-        expect.objectContaining({
-          data: expect.objectContaining({
-            visibilityScope: 'supervisors',
-            visibilityRules: {
-              createMany: {
-                data: [{ scope: 'supervisors' }, { scope: 'custom' }],
-              },
-            },
-            visibleDepartments: {
-              createMany: { data: [{ departmentId: 'dept-2' }] },
-            },
-            visibleUsers: { createMany: { data: [{ userId: 'user-2' }] } },
-            objectiveAlignments: {
-              createMany: { data: [{ objectiveId: 'objective-1' }] },
-            },
-            childAlignments: {
-              createMany: { data: [{ parentIndicatorId: 'parent-indicator-1' }] },
-            },
-          }),
-        }),
-      );
+      const [{ id: indicatorInstanceId, visibilityScope }] = transactionClient.indicatorInstance.createMany.mock.calls[0][0].data;
+      expect(visibilityScope).toBe('supervisors');
+      expect(transactionClient.indicatorVisibilityRule.createMany).toHaveBeenCalledWith({
+        data: [{ indicatorInstanceId, scope: 'supervisors' }, { indicatorInstanceId, scope: 'custom' }],
+      });
+      expect(transactionClient.indicatorVisibilityDepartment.createMany).toHaveBeenCalledWith({
+        data: [{ indicatorInstanceId, departmentId: 'dept-2' }],
+      });
+      expect(transactionClient.indicatorVisibilityUser.createMany).toHaveBeenCalledWith({
+        data: [{ indicatorInstanceId, userId: 'user-2' }],
+      });
+      expect(transactionClient.indicatorObjectiveAlignment.createMany).toHaveBeenCalledWith({
+        data: [{ indicatorInstanceId, objectiveId: 'objective-1' }],
+      });
+      expect(transactionClient.indicatorInstanceAlignment.createMany).toHaveBeenCalledWith({
+        data: [{ childIndicatorId: indicatorInstanceId, parentIndicatorId: 'parent-indicator-1' }],
+      });
       expect(objectivesService.assertIndicatorAlignmentCandidateIds).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'task-1' }),
         ['parent-indicator-1'],
@@ -1060,10 +1220,65 @@ describe('TasksService', () => {
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
     });
 
+    it('keeps same-sort rows distinct, checks all parent IDs once and records a single save', async () => {
+      prisma.assessmentTask.findUnique.mockResolvedValue({ ...makeTask('indicator_drafting'), updatedAt });
+      jest.spyOn(service as any, 'loadTaskDetailRow').mockResolvedValue(buildFullTask('indicator_drafting'));
+      const viewer = makeViewer({ id: 'emp-1' });
+      await service.setIndicators('task-1', {
+        expectedUpdatedAt: updatedAt.toISOString(), action: 'save',
+        instances: [
+          { name: 'One', sortOrder: 1, visibilityScope: 'company', alignedParentIndicatorIds: ['p1'] },
+          { name: 'Two', sortOrder: 1, visibilityScope: 'custom', visibleUserIds: ['u2'],
+            alignedParentIndicatorIds: ['p1', 'p2'], templateIndicatorId: 'template-2' },
+        ],
+      } as any, viewer);
+      expect(indicatorVisibility.validateSelection).toHaveBeenCalledTimes(1);
+      expect(objectivesService.assertIndicatorAlignmentCandidateIds).toHaveBeenCalledTimes(1);
+      expect(objectivesService.assertIndicatorAlignmentCandidateIds).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'task-1' }), ['p1', 'p2'], viewer,
+      );
+      expect(transactionClient.indicatorInstance.createMany).toHaveBeenCalledTimes(1);
+      const [one, two] = transactionClient.indicatorInstance.createMany.mock.calls[0][0].data;
+      expect(one.id).not.toEqual(two.id);
+      expect(two).toMatchObject({ taskId: 'task-1', templateIndicatorId: 'template-2', name: 'Two' });
+      expect(transactionClient.indicatorInstanceAlignment.createMany).toHaveBeenCalledWith({ data: [
+        { childIndicatorId: one.id, parentIndicatorId: 'p1' },
+        { childIndicatorId: two.id, parentIndicatorId: 'p1' },
+        { childIndicatorId: two.id, parentIndicatorId: 'p2' },
+      ] });
+      expect(transactionClient.indicatorVisibilityUser.createMany).toHaveBeenCalledWith({
+        data: [{ indicatorInstanceId: two.id, userId: 'u2' }],
+      });
+      expect(transactionClient.indicatorVisibilityDepartment.createMany).not.toHaveBeenCalled();
+      expect(transactionClient.assessmentTask.update).not.toHaveBeenCalled();
+      expect(transactionClient.flowRecord.create).toHaveBeenCalledTimes(1);
+      expect(transactionClient.flowRecord.create.mock.calls[0][0].data.extraData).toMatchObject({
+        type: 'indicator_draft_saved', count: 2, source: 'employee',
+      });
+    });
+
+    it('rejects a revoked global grant after claiming the task, before replacing or logging indicators', async () => {
+      const viewer = makeViewer({ id: 'admin', authVersion: 1, loginMode: 'formal',
+        hrCapabilities: ['performance_global_manage'] });
+      prisma.assessmentTask.findUnique.mockResolvedValue({ ...makeTask('indicator_reviewing'), updatedAt });
+      const lookup = jest.fn().mockResolvedValue({
+        ...viewer, status: 'active', accountAccessState: 'enabled', hrCapabilities: [],
+      });
+      Object.assign(transactionClient, { user: { findUnique: lookup } });
+      await expect(service.setIndicators('task-1', {
+        expectedUpdatedAt: updatedAt.toISOString(), action: 'save',
+        instances: [{ name: 'One', visibilityScope: 'company' }],
+      } as any, viewer)).rejects.toBeInstanceOf(ForbiddenException);
+      expect(transactionClient.assessmentTask.updateMany.mock.invocationCallOrder[0])
+        .toBeLessThan(lookup.mock.invocationCallOrder[0]);
+      expect(transactionClient.indicatorInstance.deleteMany).not.toHaveBeenCalled();
+      expect(transactionClient.flowRecord.create).not.toHaveBeenCalled();
+    });
+
     it('allows only one concurrent replacement to commit for the same task version', async () => {
       const task = { ...makeTask('indicator_reviewing'), updatedAt };
       prisma.assessmentTask.findUnique.mockResolvedValue(task);
-      jest.spyOn(service, 'findOne').mockResolvedValue({ id: 'task-1' } as TaskDetail);
+      jest.spyOn(service as any, 'loadTaskDetailRow').mockResolvedValue(buildFullTask('indicator_reviewing'));
 
       let storedVersion = updatedAt.toISOString();
       const committedIndicators: string[] = [];
@@ -1082,10 +1297,11 @@ describe('TasksService', () => {
           },
           indicatorInstance: {
             deleteMany: jest.fn(),
-            create: jest.fn(async ({ data }) => {
-              stagedIndicators.push(data.name);
+            createMany: jest.fn(async ({ data }) => {
+              stagedIndicators.push(...data.map(item => item.name));
             }),
           },
+          indicatorVisibilityRule: { createMany: jest.fn() },
           flowRecord: { create: jest.fn() },
         };
 

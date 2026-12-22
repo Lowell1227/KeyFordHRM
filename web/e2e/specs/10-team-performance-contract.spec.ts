@@ -655,6 +655,129 @@ async function mockGoalReviewWorkspace(
   });
 }
 
+test('indicator-write-reconciliation manager saves changes once and manually verifies', async ({ page, baseURL }) => {
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL!).origin ? route.continue() : route.abort());
+  await page.route('**/api/v1/**', route => route.abort());
+  await mockGoalReviewWorkspace(page);
+  let latest = structuredClone(goalReviewDetailFixture);
+  let writes = 0;
+  let verificationReads = 0;
+  await page.route('**/api/v1/tasks/task-1', route => {
+    if (writes && ++verificationReads === 1) return route.abort('internetdisconnected');
+    return route.fulfill({ json: apiResponse(latest) });
+  });
+  await page.route('**/api/v1/tasks/task-1/indicators', route => {
+    writes++;
+    const body = route.request().postDataJSON();
+    latest = {
+      ...latest, updatedAt: '2026-08-09T00:00:01.000Z',
+      indicatorInstances: latest.indicatorInstances.map((item, index) => ({ ...item, ...body.instances[index] })),
+      flowRecords: [...(latest.flowRecords ?? []), { id: 'new-save', taskId: latest.id, cycleId: latest.cycleId, actorId: 'manager-1',
+        nodeType: 'indicator_setting', action: 'comment', extraData: { type: 'indicator_review_saved' }, createdAt: '2026-08-09T00:00:01.000Z' }],
+    };
+    return route.abort('timedout');
+  });
+  await page.goto('/tasks?scope=team&stage=goal-review&cycleId=cycle-1&stageState=pending&taskId=task-1');
+  await page.getByTestId('goal-review-edit').click();
+  const name = page.getByTestId('indicator-details-ind-1').locator('input').first();
+  await name.fill('Fictional revised manager goal');
+  await page.getByTestId('goal-review-save').click();
+  const notice = page.getByTestId('goal-review-write-notice');
+  await expect(notice).toContainText('暂时无法核对');
+  await expect(name).toHaveValue('Fictional revised manager goal');
+  await expect(page.getByTestId('goal-review-save')).toBeDisabled();
+  await expect(page.getByTestId('goal-review-approve')).toBeDisabled();
+  await notice.getByRole('button', { name: '重新核对结果' }).click();
+  await expect(notice).toContainText('服务器目标内容与本次填写一致');
+  await expect(page.getByTestId('goal-review-approve')).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(verificationReads).toBe(2);
+});
+
+for (const committed of [true, false]) {
+  test(`indicator-write-reconciliation manager remount ${committed ? 'committed' : 'unchanged'}`, async ({ page, baseURL }) => {
+    await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL!).origin ? route.continue() : route.abort());
+    await page.route('**/api/v1/**', route => route.abort());
+    await mockGoalReviewWorkspace(page);
+    let latest = structuredClone(goalReviewDetailFixture);
+    let writes = 0;
+    let reads = 0;
+    await page.route('**/api/v1/tasks/task-1', route => {
+      if (writes && ++reads === 1) return route.abort('internetdisconnected');
+      return route.fulfill({ json: apiResponse(latest) });
+    });
+    await page.route('**/api/v1/tasks/task-1/indicators', route => {
+      writes++;
+      const body = route.request().postDataJSON();
+      expect(body.expectedUpdatedAt).toBe(goalReviewDetailFixture.updatedAt);
+      if (committed) latest = {
+        ...latest, updatedAt: '2026-08-09T00:00:01.000Z',
+        indicatorInstances: latest.indicatorInstances.map((item, index) => ({ ...item, ...body.instances[index] })),
+        flowRecords: [...(latest.flowRecords ?? []), { id: 'remount-save', taskId: latest.id, cycleId: latest.cycleId, actorId: 'manager-1', nodeType: 'indicator_setting', action: 'comment', extraData: { type: 'indicator_review_saved', count: 2 }, createdAt: '2026-08-09T00:00:01.000Z' }],
+      };
+      return route.abort('timedout');
+    });
+    await page.goto('/tasks?scope=team&stage=goal-review&cycleId=cycle-1&stageState=pending&taskId=task-1');
+    await page.getByTestId('goal-review-edit').click();
+    await page.getByTestId('indicator-details-ind-1').locator('input').first().fill('Fictional remounted draft');
+    await page.getByTestId('goal-review-save').click();
+    const notice = page.getByTestId('goal-review-write-notice');
+    await expect(notice).toContainText('暂时无法核对');
+    await page.getByTestId('team-task-workspace-back').click();
+    await expect(page.getByTestId('goal-review-workspace')).toHaveCount(0);
+    await expect(page.getByTestId('team-task-list')).toBeVisible();
+    await page.getByTestId('team-task-row-task-1').click();
+    await expect(notice).toBeVisible();
+    await notice.getByRole('button', { name: '重新核对结果' }).click();
+    if (committed) {
+      await expect(notice).toContainText('服务器目标内容与本次填写一致');
+      await expect(page.getByTestId('goal-review-approve')).toBeEnabled();
+    } else {
+      await notice.getByRole('button', { name: '继续编辑' }).click();
+      await expect(page.getByTestId('indicator-details-ind-1').locator('input').first()).toHaveValue('Fictional remounted draft');
+      await expect(page.getByTestId('goal-review-save')).toBeEnabled();
+    }
+    expect(writes).toBe(1);
+  });
+}
+
+test('indicator-write-reconciliation manager keeps newer draft and reconciles second save against first flow baseline', async ({ page, baseURL }) => {
+  await page.route('**/*', route => new URL(route.request().url()).origin === new URL(baseURL!).origin ? route.continue() : route.abort());
+  await page.route('**/api/v1/**', route => route.abort());
+  await mockGoalReviewWorkspace(page);
+  let latest = structuredClone(goalReviewDetailFixture);
+  let writes = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  await page.route('**/api/v1/tasks/task-1', route => route.fulfill({ json: apiResponse(latest) }));
+  await page.route('**/api/v1/tasks/task-1/indicators', async route => {
+    const body = route.request().postDataJSON();
+    expect(body.expectedUpdatedAt).toBe(latest.updatedAt);
+    writes++;
+    const updatedAt = `2026-08-09T00:00:0${writes}.000Z`;
+    latest = { ...latest, updatedAt,
+      indicatorInstances: latest.indicatorInstances.map((item, index) => ({ ...item, ...body.instances[index] })),
+      flowRecords: [...(latest.flowRecords ?? []), { id: `save-${writes}`, taskId: latest.id, cycleId: latest.cycleId, actorId: 'manager-1', nodeType: 'indicator_setting', action: 'comment', extraData: { type: 'indicator_review_saved', count: 2 }, createdAt: updatedAt }],
+    };
+    if (writes === 1) { await firstGate; return route.fulfill({ json: apiResponse(latest) }); }
+    return route.abort('timedout');
+  });
+  await page.goto('/tasks?scope=team&stage=goal-review&cycleId=cycle-1&stageState=pending&taskId=task-1');
+  await page.getByTestId('goal-review-edit').click();
+  const name = page.getByTestId('indicator-details-ind-1').locator('input').first();
+  await name.fill('Fictional first draft');
+  await page.getByTestId('goal-review-save').click();
+  await expect.poll(() => writes).toBe(1);
+  await name.fill('Fictional newer draft');
+  releaseFirst();
+  await expect(page.getByText('先前修改已保存，当前草稿仍有未保存内容')).toBeVisible();
+  await expect(name).toHaveValue('Fictional newer draft');
+  await page.getByTestId('goal-review-save').click();
+  await expect(page.getByTestId('goal-review-write-notice')).toContainText('服务器目标内容与本次填写一致');
+  await expect(page.getByTestId('goal-review-approve')).toBeEnabled();
+  expect(writes).toBe(2);
+});
+
 test.describe('team list manager workspace', () => {
   test.use({
     baseURL: (globalThis as { process?: { env?: Record<string, string | undefined> } })

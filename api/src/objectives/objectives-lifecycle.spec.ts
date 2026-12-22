@@ -48,14 +48,34 @@ describe('Objectives lifecycle read-only projections', () => {
     expect(await service.findIndicatorAlignmentCandidates(task.id, viewer)).toMatchObject({
       items: [], owners: [], reason: expect.stringMatching(/终止|历史/),
     });
+    expect(await service.findAlignedParentIndicators(task, ['parent'], viewer)).toEqual([]);
     expect(prisma.indicatorInstance.findMany).not.toHaveBeenCalled();
     await expect(service.assertIndicatorAlignmentCandidateIds(task, [], viewer)).rejects.toBeInstanceOf(ConflictException);
   });
   it('checks original alignment scope before disclosing the lifecycle reason', async () => {
     const { service, prisma, task } = setup('deleted');
+    await expect(service.findAlignedParentIndicators(task, ['parent'], { ...viewer, id: 'stranger' }))
+      .rejects.toBeInstanceOf(ForbiddenException);
     await expect(service.findIndicatorAlignmentCandidates(task.id, { ...viewer, id: 'stranger' })).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.indicatorInstance.findMany).not.toHaveBeenCalled();
   });
+  it('uses the same candidate filter for linked parents without rereading the child task or caching grants', async () => {
+    const { service, prisma, task } = setup();
+    await service.findIndicatorAlignmentCandidates(task.id, viewer);
+    const pickerWhere = prisma.indicatorInstance.findMany.mock.calls[0][0].where;
+    prisma.indicatorInstance.findMany.mockResolvedValueOnce([{ id: 'parent', name: 'Active parent' }])
+      .mockResolvedValueOnce([]);
+    expect(await service.findAlignedParentIndicators(task, ['parent'], viewer)).toEqual([
+      { id: 'parent', name: 'Active parent', owner: { id: 'manager', name: 'Fictional manager' } },
+    ]);
+    expect(prisma.indicatorInstance.findMany.mock.calls[1][0]).toEqual({
+      where: { AND: [pickerWhere, { id: { in: ['parent'] } }] },
+      select: { id: true, name: true },
+    });
+    expect(await service.findAlignedParentIndicators(task, ['parent'], viewer)).toEqual([]);
+    expect(prisma.assessmentTask.findUnique).toHaveBeenCalledTimes(1);
+  });
+
   it('uses active parent-task scope for both candidate listing and submitted-id validation', async () => {
     const { service, prisma, task } = setup();
     expect((await service.findIndicatorAlignmentCandidates(task.id, viewer)).items.map((item) => item.id)).toEqual(['parent']);

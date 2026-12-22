@@ -148,8 +148,8 @@ export function createTasksApi(client: TasksApiClient) {
 
     // 指标阶段
     /** PUT /tasks/:id/indicators — 制定/修改指标 */
-    setIndicators(id: string, body: SetIndicatorBody): Promise<TaskDetail> {
-      return apiPut(`/tasks/${id}/indicators`, body);
+    setIndicators(id: string, body: SetIndicatorBody, options?: { skipErrorMessage?: boolean }): Promise<TaskDetail> {
+      return apiPut(`/tasks/${id}/indicators`, body, options);
     },
 
     /** POST /tasks/:id/indicators/confirm — 员工确认指标 */

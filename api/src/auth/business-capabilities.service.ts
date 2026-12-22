@@ -2,7 +2,7 @@ import { hasHrCapability } from './hr-capabilities';
 import { PUBLISHED_RESULT_WHERE } from '@/tasks/result-publication';
 import { Injectable } from '@nestjs/common';
 import { CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
-import { SysRole, TaskStatus } from '@prisma/client';
+import { Prisma, SysRole, TaskStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { findDepartmentsByEffectiveApprover } from '../departments/department-relations';
 
@@ -49,54 +49,66 @@ export class BusinessCapabilitiesService {
   constructor(private readonly prisma: PrismaService) {}
 
   async getForUser(user: BusinessCapabilitySubject): Promise<BusinessCapabilities> {
+    const activeTaskWhere: Prisma.AssessmentTaskWhereInput = {
+      status: { notIn: TERMINAL_TASK_STATUSES },
+      NOT: { status: 'confirmed', AND: [PUBLISHED_RESULT_WHERE] },
+      isExempt: false,
+    };
+    // Historical access follows frozen task ownership, independently of current duties.
+    const historicalTaskWhere: Prisma.AssessmentTaskWhereInput = {
+      lifecycleStatus: 'active',
+      employeeId: { not: user.id },
+      status: { in: ['confirmed', 'closed'] },
+      AND: [PUBLISHED_RESULT_WHERE],
+      isExempt: false,
+    };
     const [
-      directReportCount,
+      current,
       departments,
-      managerTaskCount,
-      deptHeadTaskCount,
-      approverTaskCount,
-      hrCycleCount,
-      probationReviewCount,
+      historical,
       confirmationApprovalCount,
-      historicalDepartmentTaskCount,
-      historicalApprovalTaskCount,
-      closedHrCycleCount,
     ] =
       await Promise.all([
-        this.prisma.user.count({
-          where: {
-            directManagerId: user.id,
-            deletedAt: null,
-            status: { in: CURRENT_WORKER_STATUSES },
+        // Avoid findUnique batching across users with different nested count filters.
+        this.prisma.user.findFirst({
+          where: { id: user.id },
+          select: {
+            _count: { select: {
+              // Keep explicit owner predicates so relation-count aggregates can filter by user.
+              subordinates: { where: {
+                directManagerId: user.id,
+                deletedAt: null,
+                status: { in: CURRENT_WORKER_STATUSES },
+              } },
+              managedTasks: { where: { managerId: user.id, ...activeTaskWhere } },
+              deptHeadTasks: { where: { deptHeadId: user.id, ...activeTaskWhere } },
+              approverTasks: { where: { approverId: user.id, ...activeTaskWhere } },
+              hrOwnedCycles: { where: { hrOwnerId: user.id, status: { not: 'closed' } } },
+              probationReviewsAsManager: { where: { managerId: user.id, status: { not: 'closed' } } },
+            } },
           },
         }),
         this.prisma.department.findMany({
           where: { isActive: true },
           select: {
             id: true,
-            name: true,
             parentId: true,
             leaderId: true,
             approverId: true,
-            leader: {
-              select: {
-                name: true,
-                directManagerId: true,
-                directManager: { select: { name: true } },
-              },
-            },
-            approver: { select: { name: true } },
+            leader: { select: { directManagerId: true } },
           },
         }),
-        this.countActiveTasks('managerId', user.id),
-        this.countActiveTasks('deptHeadId', user.id),
-        this.countActiveTasks('approverId', user.id),
-        this.prisma.assessmentCycle.count({
-          where: { hrOwnerId: user.id, status: { not: 'closed' } },
+        this.prisma.user.findFirst({
+          where: { id: user.id },
+          select: {
+            _count: { select: {
+              deptHeadTasks: { where: { deptHeadId: user.id, ...historicalTaskWhere } },
+              approverTasks: { where: { approverId: user.id, ...historicalTaskWhere } },
+              hrOwnedCycles: { where: { hrOwnerId: user.id, status: 'closed' } },
+            } },
+          },
         }),
-        this.prisma.probationReview.count({
-          where: { managerId: user.id, status: { not: 'closed' } },
-        }),
+        // One application can match multiple roles; count the original OR only once.
         this.prisma.confirmationApplication.count({
           where: {
             workflowVersion: 2,
@@ -108,23 +120,24 @@ export class BusinessCapabilitiesService {
             ],
           },
         }),
-        this.countHistoricalTasks('deptHeadId', user.id),
-        this.countHistoricalTasks('approverId', user.id),
-        this.prisma.assessmentCycle.count({
-          where: { hrOwnerId: user.id, status: 'closed' },
-        }),
       ]);
+
+    const directReportCount = current?._count.subordinates ?? 0;
+    const managerTaskCount = current?._count.managedTasks ?? 0;
+    const deptHeadTaskCount = current?._count.deptHeadTasks ?? 0;
+    const approverTaskCount = current?._count.approverTasks ?? 0;
+    const hrCycleCount = current?._count.hrOwnedCycles ?? 0;
+    const probationReviewCount = current?._count.probationReviewsAsManager ?? 0;
+    const historicalDepartmentTaskCount = historical?._count.deptHeadTasks ?? 0;
+    const historicalApprovalTaskCount = historical?._count.approverTasks ?? 0;
+    const closedHrCycleCount = historical?._count.hrOwnedCycles ?? 0;
 
     const relationRecords = departments.map((department) => ({
       id: department.id,
-      name: department.name,
       parentId: department.parentId,
       leaderId: department.leaderId,
-      leaderName: department.leader?.name ?? null,
       leaderDirectManagerId: department.leader?.directManagerId ?? null,
-      leaderDirectManagerName: department.leader?.directManager?.name ?? null,
       approverId: department.approverId,
-      approverName: department.approver?.name ?? null,
     }));
     const ledDepartmentCount = relationRecords.filter((department) => department.leaderId === user.id).length;
     const approvalDepartmentCount = findDepartmentsByEffectiveApprover(relationRecords, user.id).length;
@@ -259,34 +272,6 @@ export class BusinessCapabilitiesService {
     }
 
     return result;
-  }
-
-  // Historical access follows frozen task ownership, independently of current duties.
-  private countHistoricalTasks(relation: 'deptHeadId' | 'approverId', userId: string): Promise<number> {
-    return this.prisma.assessmentTask.count({
-      where: {
-        [relation]: userId,
-        lifecycleStatus: 'active',
-        employeeId: { not: userId },
-        status: { in: ['confirmed', 'closed'] },
-        AND: [PUBLISHED_RESULT_WHERE],
-        isExempt: false,
-      },
-    });
-  }
-
-  private countActiveTasks(
-    relation: 'managerId' | 'deptHeadId' | 'approverId',
-    userId: string,
-  ): Promise<number> {
-    return this.prisma.assessmentTask.count({
-      where: {
-        [relation]: userId,
-        status: { notIn: TERMINAL_TASK_STATUSES },
-        NOT: { status: 'confirmed', AND: [PUBLISHED_RESULT_WHERE] },
-        isExempt: false,
-      },
-    });
   }
 
   private groupActiveTasks(

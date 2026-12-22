@@ -31,6 +31,8 @@ export type GoalReviewSaveAcknowledgement = 'replaced' | 'version-acknowledged' 
 
 export interface GoalReviewSavePayload extends GoalReviewSaveIdentity {
   taskId: string;
+  before: TaskDetail;
+  draft: IndicatorInstance[];
   expectedUpdatedAt: string;
   body: Omit<SetIndicatorBody, 'expectedUpdatedAt'>;
 }
@@ -50,6 +52,8 @@ export interface GoalReviewWorkspaceHandle {
     task: TaskDetail,
     identity: GoalReviewSaveIdentity,
   ) => GoalReviewSaveAcknowledgement;
+  acknowledgeReconciledTask: (task: TaskDetail, payload: GoalReviewSavePayload) => GoalReviewSaveAcknowledgement;
+  resumeUnchangedSave: (payload: GoalReviewSavePayload) => boolean;
 }
 
 const props = withDefaults(
@@ -58,6 +62,10 @@ const props = withDefaults(
     departments?: VisibilityDepartmentOption[];
     users?: VisibilityUserOption[];
     busy?: boolean;
+    writeBlocked?: boolean;
+    writeNotice?: string;
+    canReconcile?: boolean;
+    canContinue?: boolean;
     rejectAction: (payload: GoalReviewRejectPayload) => Promise<boolean>;
   }>(),
   {
@@ -70,6 +78,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   save: [payload: GoalReviewSavePayload];
   approve: [payload: GoalReviewActionPayload];
+  reconcile: [];
+  continueEditing: [];
 }>();
 
 const task = ref<TaskDetail>();
@@ -138,6 +148,7 @@ function cloneIndicators(indicators: IndicatorInstance[]) {
     visibleDepartmentIds: [...indicator.visibleDepartmentIds],
     visibleUserIds: [...indicator.visibleUserIds],
     alignedObjectives: indicator.alignedObjectives.map((objective) => ({ ...objective })),
+    alignedParentIndicators: (indicator.alignedParentIndicators ?? []).map(parent => ({ ...parent, owner: { ...parent.owner } })),
   }));
 }
 
@@ -176,8 +187,37 @@ function acknowledgeSavedTask(
     return 'replaced';
   }
 
-  if (nextTask.updatedAt) task.value = { ...task.value, updatedAt: nextTask.updatedAt };
+  if (nextTask.updatedAt) task.value = nextTask;
   return 'version-acknowledged';
+}
+
+function acknowledgeReconciledTask(nextTask: TaskDetail, payload: GoalReviewSavePayload): GoalReviewSaveAcknowledgement {
+  if (nextTask.id !== props.taskId || nextTask.id !== task.value?.id || nextTask.managerId !== auth.user?.id
+    || payload.before.managerId !== auth.user?.id
+    || ![payload.expectedUpdatedAt, nextTask.updatedAt].includes(task.value.updatedAt)) return 'ignored';
+  // This editor may have been remounted while the write was pending.
+  if (!editing.value) {
+    pendingSaveOperations.delete(payload.operationToken);
+    replaceDraft(nextTask);
+    return 'replaced';
+  }
+  const acknowledgement = acknowledgeSavedTask(nextTask, payload);
+  if (acknowledgement !== 'ignored') return acknowledgement;
+  task.value = nextTask;
+  return 'version-acknowledged';
+}
+
+function resumeUnchangedSave(payload: GoalReviewSavePayload): boolean {
+  if (!isReviewable.value || task.value?.id !== payload.taskId || props.taskId !== payload.taskId
+    || task.value.updatedAt !== payload.expectedUpdatedAt || payload.before.managerId !== auth.user?.id) return false;
+  if (!editing.value) {
+    draftIndicators.splice(0, draftIndicators.length, ...cloneIndicators(payload.draft));
+    dirtyIndicatorIds.value = new Set(draftIndicators.map(item => item.id));
+    draftRevision.value++;
+    editing.value = true;
+  }
+  pendingSaveOperations.delete(payload.operationToken);
+  return true;
 }
 
 async function loadTask() {
@@ -331,7 +371,7 @@ function toSaveItem(indicator: IndicatorInstance, index: number): SetIndicatorBo
 }
 
 function handleSave() {
-  if (!isReviewable.value || !task.value?.updatedAt || !validateIndicators(false)) return;
+  if (props.writeBlocked || props.busy || !isReviewable.value || !task.value?.updatedAt || !validateIndicators(false)) return;
   const operationToken = `${taskSessionSerial}:${++saveOperationSerial}`;
   const supersededToken = latestSaveOperationByTask.get(task.value.id);
   if (supersededToken) pendingSaveOperations.delete(supersededToken);
@@ -343,6 +383,8 @@ function handleSave() {
   latestSaveOperationByTask.set(task.value.id, operationToken);
   emit('save', {
     taskId: task.value.id,
+    before: task.value,
+    draft: cloneIndicators(draftIndicators),
     expectedUpdatedAt: task.value.updatedAt,
     operationToken,
     draftRevision: draftRevision.value,
@@ -354,7 +396,7 @@ function handleSave() {
 }
 
 async function handleApprove() {
-  if (!isReviewable.value || !task.value?.updatedAt || !validateIndicators(true)) return;
+  if (props.writeBlocked || !isReviewable.value || !task.value?.updatedAt || !validateIndicators(true)) return;
   if (dirtyIndicatorIds.value.size > 0) {
     revealInvalid([...dirtyIndicatorIds.value][0], '请先保存指标修改再通过审核');
     return;
@@ -376,13 +418,13 @@ async function handleApprove() {
 }
 
 async function handleReject() {
-  if (!isReviewable.value || !task.value?.updatedAt) return;
+  if (props.writeBlocked || !isReviewable.value || !task.value?.updatedAt) return;
   rejectError.value = '';
   rejectDialogVisible.value = true;
 }
 
 async function submitReject() {
-  if (!isReviewable.value || !task.value?.updatedAt || rejectSubmitting.value) return;
+  if (props.writeBlocked || !isReviewable.value || !task.value?.updatedAt || rejectSubmitting.value) return;
   const reason = rejectReason.value.trim();
   if (!reason) {
     rejectError.value = '请输入退回原因和修改要求';
@@ -420,7 +462,7 @@ watch(
   { immediate: true },
 );
 
-defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask });
+defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask, acknowledgeReconciledTask, resumeUnchangedSave });
 </script>
 
 <template>
@@ -443,6 +485,10 @@ defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask
     </el-result>
 
     <template v-else-if="task">
+      <el-alert v-if="writeNotice" :title="writeNotice" :type="writeBlocked ? 'warning' : 'info'" :closable="false" data-testid="goal-review-write-notice">
+        <el-button v-if="canReconcile" link type="primary" :disabled="busy" @click="emit('reconcile')">重新核对结果</el-button>
+        <el-button v-if="canContinue" link type="primary" :disabled="busy" @click="emit('continueEditing')">继续编辑</el-button>
+      </el-alert>
       <header class="goal-review__header">
         <div>
           <h3>本次提交的目标</h3>
@@ -462,18 +508,20 @@ defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask
             plain
             :icon="EditPen"
             data-testid="goal-review-edit"
+            :disabled="writeBlocked"
             @click="beginEditing"
           >
             编辑目标
           </el-button>
           <template v-else-if="isReviewable">
-            <el-button data-testid="goal-review-cancel-edit" :disabled="busy" @click="cancelEditing">
+            <el-button data-testid="goal-review-cancel-edit" :disabled="busy || writeBlocked" @click="cancelEditing">
               取消编辑
             </el-button>
             <el-button
               type="primary"
               data-testid="goal-review-save"
               :loading="busy"
+              :disabled="writeBlocked"
               @click="handleSave"
             >
               保存修改
@@ -662,7 +710,7 @@ defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask
                 type="danger"
                 plain
                 data-testid="goal-review-reject"
-                :disabled="editing"
+                :disabled="editing || writeBlocked"
                 :loading="busy"
                 @click="handleReject"
               >
@@ -671,7 +719,7 @@ defineExpose<GoalReviewWorkspaceHandle>({ reload: loadTask, acknowledgeSavedTask
               <el-button
                 type="primary"
                 data-testid="goal-review-approve"
-                :disabled="editing"
+                :disabled="editing || writeBlocked"
                 :loading="busy"
                 @click="handleApprove"
               >

@@ -487,9 +487,14 @@ describe('ObjectivesService visibility helpers', () => {
 
     await service.assertVisibleIds(['objective-visible'], viewer);
     await service.findVisibleByIds(['objective-visible'], viewer);
+    await service.findAlignedObjectives(['objective-visible'], viewer);
 
     const assertionWhere = prisma.objective.count.mock.calls[0][0].where.AND[0];
     const readWhere = prisma.objective.findMany.mock.calls[0][0].where.AND[0];
+    expect(prisma.objective.findMany.mock.calls[1][0]).toEqual({
+      where: { AND: [assertionWhere, { id: { in: ['objective-visible'] } }] },
+      select: { id: true, title: true, level: true, ownerId: true },
+    });
     expect(assertionWhere).toEqual(readWhere);
     expect(assertionWhere).toEqual({
       OR: [

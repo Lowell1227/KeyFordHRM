@@ -49,36 +49,33 @@ export class IndicatorVisibilityService {
   ) {}
 
   async validateSelection(
-    selection: IndicatorVisibilitySelection,
+    input: IndicatorVisibilitySelection | IndicatorVisibilitySelection[],
     _task: IndicatorTaskContext,
     viewer: AuthUser,
   ): Promise<void> {
-    const visibilityScopes = normalizeIndicatorVisibilityScopes(selection);
-    const departmentIds = [...new Set(selection.visibleDepartmentIds ?? [])];
-    const userIds = [...new Set(selection.visibleUserIds ?? [])];
-    const objectiveIds = [...new Set(selection.alignedObjectiveIds ?? [])];
-
-    if (
-      visibilityScopes.includes(IndicatorVisibilityScope.custom) &&
-      departmentIds.length === 0 &&
-      userIds.length === 0
-    ) {
-      throw new BadRequestException({
-        code: ERROR_CODE.PARAM_INVALID,
-        message: '自定义可见范围至少选择一个部门或员工',
-      });
+    const selections = Array.isArray(input) ? input : [input];
+    // Validate each audience before combining IDs: one row cannot satisfy another's custom scope.
+    for (const selection of selections) {
+      const custom = normalizeIndicatorVisibilityScopes(selection).includes(IndicatorVisibilityScope.custom);
+      const hasAudience = Boolean(selection.visibleDepartmentIds?.length || selection.visibleUserIds?.length);
+      if (custom !== hasAudience) {
+        throw new BadRequestException({
+          code: ERROR_CODE.PARAM_INVALID,
+          message: custom ? '自定义可见范围至少选择一个部门或员工' : '非自定义可见范围不能提交部门或员工',
+        });
+      }
     }
 
-    if (
-      !visibilityScopes.includes(IndicatorVisibilityScope.custom) &&
-      (departmentIds.length > 0 || userIds.length > 0)
-    ) {
-      throw new BadRequestException({
-        code: ERROR_CODE.PARAM_INVALID,
-        message: '非自定义可见范围不能提交部门或员工',
-      });
+    const departmentIds = [...new Set(selections.flatMap(item => item.visibleDepartmentIds ?? []))];
+    const userIds = [...new Set(selections.flatMap(item => item.visibleUserIds ?? []))];
+    const objectiveIds = [...new Set(selections.flatMap(item => item.alignedObjectiveIds ?? []))];
+    if (userIds.length || departmentIds.length) {
+      await this.validateAudience(userIds, departmentIds, viewer);
     }
+    await this.objectivesService.assertVisibleIds(objectiveIds, viewer);
+  }
 
+  private async validateAudience(userIds: string[], departmentIds: string[], viewer: AuthUser) {
     const employeeScope = await this.dataScope.getVisibleEmployeeFilter(viewer, 'performance');
     if (userIds.length > 0) {
       const visibleUsers = await this.prisma.user.findMany({
@@ -115,8 +112,6 @@ export class IndicatorVisibilityService {
         if (departmentIds.some((id) => !visibleIds.has(id))) this.throwSelectionForbidden();
       }
     }
-
-    await this.objectivesService.assertVisibleIds(objectiveIds, viewer);
   }
 
   async buildReferenceWhere(viewer: AuthUser): Promise<Prisma.IndicatorInstanceWhereInput> {
