@@ -82,7 +82,8 @@ export function workspaceResultRows(subject: PayrollSubject, batches: PayrollBat
       if (stale) issues.unshift('核算来源已变化，请打开原工资记录核对并办理新版。');
       const paymentLabel = historical ? '历史对账，不办理发放' : batch.purpose === 'trial' ? '试算，不办理发放'
         : version.netPayments?.some(payment => payment.employeeId === employeeId) ? '本批已登记实发'
-          : cancelled.includes(employeeId) ? '未付安排已撤销' : '未登记实发';
+          : cancelled.includes(employeeId) ? '未付安排已撤销'
+            : !netRow || !Array.isArray(version.netPayments) ? '实发记录待核实' : '本批未查到个人实发登记';
       return {
         key: `${subject.id}:${batch.id}:${version.id}:${employeeId}`, subjectId: subject.id, companyName: subject.name,
         batchId: batch.id, batchMonth: batch.month, employeeId, employeeName, employeeNo: netRow?.employeeNo || evidence?.employeeNo || '',

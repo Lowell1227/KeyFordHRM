@@ -239,6 +239,19 @@ describe('PayrollBatchesService isolated obligations and workflow', () => {
     await expect(service.submit(batch.id, { expectedVersion: batch.version }, editor)).rejects.toThrow('正式发薪待首月签收');
     expect(sources.capture).not.toHaveBeenCalled(); expect(db.state.reservations).toHaveLength(0);
   });
+  it('blocks a formal submission with a cross-subject payroll fact before reserving or changing the version', async () => {
+    const batch = await calculated(); batch.purpose = 'formal';
+    jest.spyOn(access, 'assertDomain').mockResolvedValue('formal');
+    const prior = db.tx.$queryRaw.getMockImplementation();
+    db.tx.$queryRaw.mockImplementation(async (sql: TemplateStringsArray, ...params: unknown[]) => {
+      if (sql.join('').includes('foreign_lines')) return [{ conflict: true }];
+      return prior!(sql, ...params);
+    });
+    const before = clone(db.state);
+    await expect(service.submit(batch.id, { expectedVersion: batch.version }, editor)).rejects.toThrow('工资归属或历史发薪记录待核');
+    expect(db.state).toEqual(before);
+    expect(db.tx.payrollReservation.createMany).not.toHaveBeenCalled();
+  });
   it('gates a formal approval but still permits its assigned reviewer to return the pending batch', async () => {
     const batch = await submitted(); batch.purpose = 'formal';
     jest.spyOn(access, 'assertDomain').mockResolvedValue('formal');
