@@ -5,6 +5,7 @@ import { ConfigService } from "@nestjs/config";
 import { createHash } from "node:crypto";
 import { isUUID } from "class-validator";
 import type { OvertimeSource } from "@/payroll/payroll-attendance-window.service";
+import { compareDayPlans, optionalId, type AttendancePlanComparison, type DailyPlan, type PlanMetadata } from "./dingtalk-attendance-plan";
 import { DingtalkIdentity, DingtalkService } from "./dingtalk.service";
 import {
   DingtalkDeadlineError,
@@ -35,6 +36,7 @@ export interface DingtalkAttendancePending {
   httpStatus?: number;
   upstreamCode?: string;
   mappingKey?: string;
+  plan?: AttendancePlanComparison;
 }
 export interface DingtalkAttendancePunch {
   id: string;
@@ -200,6 +202,8 @@ export class DingtalkAttendanceService {
     const dayMap = new Map(
       days.map((day) => [`${day.employeeId}:${day.workDate}`, day]),
     );
+    // Keep only transient association evidence, never persist raw upstream attributes.
+    const punchInfo = new WeakMap<DingtalkAttendancePunch, { source: string | null; record: string | null }>();
     const blocked = new Map<string, DingtalkAttendancePending>();
     const request = async (path: string, body: Json | null): Promise<Json> => {
       if (blocked.has(path)) throw new ReadFailure(blocked.get(path)!);
@@ -284,29 +288,28 @@ export class DingtalkAttendanceService {
                 !text(row.locationResult)
               )
                 failure("PUNCH_INVALID");
-              accepted.push({
-                employeeId: employeeId!,
-                punch: {
-                  id,
-                  planId: sourceId(row.planId),
-                  workDate,
-                  checkType: row.checkType,
-                  plannedAt: plannedAt!,
-                  checkedAt: timestamp(row.userCheckTime),
-                  result: row.timeResult,
-                  location: row.locationResult,
-                  approvalLinked:
-                    !!row.approveId ||
-                    !!row.procInstId ||
-                    row.sourceType === "APPROVE",
-                  ...(row.approveId
-                    ? { approvalId: sourceId(row.approveId) }
-                    : {}),
-                  ...(text(row.procInstId)
-                    ? { processInstanceId: row.procInstId }
-                    : {}),
-                },
-              });
+              const punch: DingtalkAttendancePunch = {
+                id,
+                planId: sourceId(row.planId),
+                workDate,
+                checkType: row.checkType,
+                plannedAt: plannedAt!,
+                checkedAt: timestamp(row.userCheckTime),
+                result: row.timeResult,
+                location: row.locationResult,
+                approvalLinked:
+                  !!row.approveId ||
+                  !!row.procInstId ||
+                  row.sourceType === "APPROVE",
+                ...(row.approveId
+                  ? { approvalId: sourceId(row.approveId) }
+                  : {}),
+                ...(text(row.procInstId)
+                  ? { processInstanceId: row.procInstId }
+                  : {}),
+              };
+              punchInfo.set(punch, { source: text(row.sourceType), record: optionalId(row.recordId) });
+              accepted.push({ employeeId: employeeId!, punch });
             }
             if (!data.hasMore) break;
           }
@@ -379,6 +382,7 @@ export class DingtalkAttendanceService {
     };
     for (const binding of query.bindings)
       for (const workDate of workDates) {
+        const metadata = new Map<string, PlanMetadata>();
         const day = dayMap.get(`${binding.employeeId}:${workDate}`)!;
         try {
           const data = await request("/topapi/attendance/schedule/listbyday", {
@@ -402,6 +406,7 @@ export class DingtalkAttendanceService {
             ids.add(id);
             if (!["Y", "N"].includes(row.is_rest)) failure("SCHEDULE_INVALID");
             const plannedAt = timestamp(row.real_plan_time);
+            metadata.set(id, { original: timestamp(row.check_date_time), features: row.features });
             if (
               row.is_rest === "N" &&
               (!["OnDuty", "OffDuty"].includes(row.check_type) ||
@@ -430,6 +435,8 @@ export class DingtalkAttendanceService {
         } catch (error) {
           note(error, "schedule", day);
         }
+        let dailyPlans: DailyPlan[] | undefined;
+        const unlinked = new Set<DingtalkAttendancePunch>();
         try {
           const data = await request("/topapi/attendance/getupdatedata", {
             userid: binding.dingtalkUserId,
@@ -452,7 +459,7 @@ export class DingtalkAttendanceService {
             detail.attendance_result_list.length > 100
           )
             failure("DAILY_PLANS_INVALID");
-          const plans = detail.attendance_result_list.map((raw: unknown) => {
+          const plans: DailyPlan[] = detail.attendance_result_list.map((raw: unknown) => {
             const row = object(raw);
             if (
               (row.userid && row.userid !== binding.dingtalkUserId) ||
@@ -469,39 +476,12 @@ export class DingtalkAttendanceService {
               checkType: row.check_type,
               plannedAt,
               processInstanceId: text(row.procInst_id),
+              source: text(row.source_type),
+              record: optionalId(row.record_id),
+              checkedAt: timestamp(row.user_check_time),
             };
           });
-          for (const row of day.schedule.filter((entry) => !entry.isRest)) {
-            const matched = day.punches.filter(
-              (punch) =>
-                punch.planId === row.id && punch.checkType === row.checkType,
-            );
-            const daily = plans.filter(
-              (plan: any) =>
-                plan.planId === row.id && plan.checkType === row.checkType,
-            );
-            const candidates = [
-              ...new Set(
-                [
-                  row.plannedAt,
-                  ...matched.map((punch) => punch.plannedAt),
-                  ...daily.map((plan: any) => plan.plannedAt),
-                ].filter(Boolean),
-              ),
-            ];
-            if (candidates.length !== 1) {
-              row.plannedAt = null;
-              note(
-                new ReadFailure({
-                  code: candidates.length
-                    ? "SCHEDULE_PLAN_CONFLICT"
-                    : "SCHEDULE_PLAN_UNPROVEN",
-                }),
-                "schedule",
-                day,
-              );
-            } else row.plannedAt = candidates[0] as string;
-          }
+          dailyPlans = plans;
           const rest = detail.class_setting_info?.rest_time_vo_list;
           if (Array.isArray(rest)) {
             day.rests = rest.map((raw: unknown) => {
@@ -607,13 +587,8 @@ export class DingtalkAttendanceService {
                 (row) =>
                   row.id === punch.planId && row.checkType === punch.checkType,
               )
-            ) {
-              note(
-                new ReadFailure({ code: "APPROVAL_LINK_UNPROVEN" }),
-                "workflow",
-                day,
-              );
-            } else punch.processInstanceId = refs[0] as string;
+            ) unlinked.add(punch);
+            else punch.processInstanceId = refs[0] as string;
           }
           for (const row of day.schedule.filter(
             (entry) => entry.approvalLinked,
@@ -634,12 +609,25 @@ export class DingtalkAttendanceService {
                 day,
               );
           }
-          if (day.complete) {
-            day.observationStartedAt = observationStartedAt;
-            day.observedAt = new Date().toISOString();
-          }
         } catch (error) {
           note(error, "day", day);
+        }
+        if (dailyPlans) {
+          // Apply the same strict comparison even if later approval or rest data was invalid.
+          for (const result of compareDayPlans(day, metadata, dailyPlans, punchInfo, timestamp)) {
+            result.row.plannedAt = result.plannedAt;
+            if (result.issue?.code === "MAKEUP_LINK_UNPROVEN") {
+              for (const punch of unlinked) {
+                if (punch.planId === result.row.id && punch.checkType === result.row.checkType) unlinked.delete(punch);
+              }
+            }
+            if (result.issue) note(new ReadFailure(result.issue), "schedule", day);
+          }
+        }
+        if (unlinked.size) note(new ReadFailure({ code: "APPROVAL_LINK_UNPROVEN" }), "workflow", day);
+        if (day.complete) {
+          day.observationStartedAt = observationStartedAt;
+          day.observedAt = new Date().toISOString();
         }
       }
     return {

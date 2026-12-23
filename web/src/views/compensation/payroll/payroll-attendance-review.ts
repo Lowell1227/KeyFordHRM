@@ -1,17 +1,30 @@
 import type { PayrollAttendanceReview, PayrollConfirmedAbsence } from '@/types/payroll-absence.types';
-import type { PayrollAttendanceSyncJob } from '@/types/payroll.types';
+import type { AttendanceSyncIssue, AttendanceSyncPlan, PayrollAttendanceSyncJob } from '@/types/payroll.types';
 
-type SyncIssue = PayrollAttendanceSyncJob['issues'][number] & { employeeId?: string; workDate?: string; kind?: 'fetch' | 'review' };
-type SyncDay = { employeeId: string; workDate: string; kind: 'fetch' | 'review'; issues: SyncIssue[] };
+type SyncDay = {
+  employeeId: string; workDate: string; kind: 'fetch' | 'review';
+  issues: AttendanceSyncIssue[]; plans: AttendanceSyncPlan[];
+};
 export function attendanceSyncDays(job?: PayrollAttendanceSyncJob) {
   const days = new Map<string, SyncDay>();
-  for (const issue of (job?.issues ?? []) as SyncIssue[]) {
+  for (const issue of job?.issues ?? []) {
     if (!issue.employeeId || !issue.workDate) continue;
     const key = `${issue.employeeId}:${issue.workDate}`;
-    const day: SyncDay = days.get(key) ?? { employeeId: issue.employeeId, workDate: issue.workDate, kind: 'review', issues: [] };
+    const day: SyncDay = days.get(key) ?? { employeeId: issue.employeeId, workDate: issue.workDate, kind: 'review', issues: [], plans: [] };
     if (issue.kind === 'fetch') day.kind = 'fetch';
-    if (!day.issues.some(row => row.code === issue.code && row.mappingKey === issue.mappingKey)) day.issues.push(issue);
+    if (!day.issues.some(row => row.code === issue.code && row.mappingKey === issue.mappingKey && row.message === issue.message)) day.issues.push(issue);
+    // 上下班可共用一条核对提示，仍需分别保留计划时刻。
+    const plan = issue.plan;
+    if (plan && (plan.schedule || plan.punch || plan.daily || plan.original) &&
+        !day.plans.some(row => row.checkType === plan.checkType && row.schedule === plan.schedule &&
+          row.punch === plan.punch && row.daily === plan.daily && row.original === plan.original)) {
+      day.plans.push(plan);
+    }
     days.set(key, day);
+  }
+  const checkOrder = { OnDuty: 0, OffDuty: 1 };
+  for (const day of days.values()) {
+    day.plans.sort((a, b) => checkOrder[a.checkType] - checkOrder[b.checkType]);
   }
   return [...days.values()].sort((a, b) => a.employeeId.localeCompare(b.employeeId) || a.workDate.localeCompare(b.workDate));
 }

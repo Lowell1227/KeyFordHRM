@@ -40,11 +40,18 @@ export interface PayrollAttendanceReminder {
   id: string; employeeId: string; channel: string; status: string; acceptedAt: string | null; createdAt: string;
 }
 export interface PayrollSourceInput { sourceKey: string; input: Record<string, unknown>; complete?: boolean; scope?: { employeeIds: string[]; from: string; to: string } }
+export interface AttendanceSyncPlan {
+  checkType: 'OnDuty' | 'OffDuty';
+  schedule?: string; punch?: string; daily?: string; original?: string;
+}
+export interface AttendanceSyncIssue extends AttendanceIssue {
+  mappingKey?: string; kind?: 'fetch' | 'review'; plan?: AttendanceSyncPlan;
+}
 export interface PayrollAttendanceSyncJob {
   id: string; subjectId: string; month: string; domain: 'formal';
   status: 'queued' | 'processing' | 'completed' | 'blocked' | 'failed' | 'cancelled';
   observationVersion: number; totalCells: number; completedCells: number; pendingCells: number; attempts: number;
-  issues: Array<{ code: string; message: string; mappingKey?: string }>;
+  issues: AttendanceSyncIssue[];
   createdAt: string; updatedAt: string; finishedAt: string | null; canCancel: boolean; canRetry: boolean;
 }
 export interface PayrollStandardInput { subjectId: string; employeeId: string; effectiveFrom: string; effectiveTo?: string; fixedMonthly: string | null; performanceBase: string | null; performanceMode: 'included' | 'included_fixed' | 'additional' | 'none' | null; evidence: string }

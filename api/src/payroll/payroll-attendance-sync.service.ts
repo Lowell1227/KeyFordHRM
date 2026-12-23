@@ -63,6 +63,12 @@ const messages: Record<string, string> = {
   WORKFLOW_PERMISSION_UNCONFIRMED: '假勤审批读取权限尚未确认，请核对应用授权',
   APPROVAL_NOT_FINAL: '假勤审批尚未完成，请核对审批终态后重试',
   APPROVAL_REVOKED: '发现撤销的假勤审批，请核对更正后重试',
+  SCHEDULE_PLAN_CONFLICT: '应打卡时间不一致，请核对当天排班。',
+  FLEX_PLAN_REVIEW: '弹性班的计划时间不一致，请核对应出勤时段。',
+  FLEX_LEAVE_ADJUSTED: '钉钉标记请假后弹性顺延，请核对下班时间和请假时段。',
+  FLEX_LEAVE_COVERED: '已批假期覆盖原班次和弹性计划，请核对当天请假时长。',
+  MAKEUP_LINK_UNPROVEN: '有同一时刻的已批补卡单，但打卡记录缺少审批编号。请核对补卡原单。',
+  REST_OVERTIME_REVIEW: '同日有休息和打卡计划，时刻相差数秒。请核对工作日历、加班时段和补偿方式。',
   DAY_CONVERSION_REQUIRED: '假勤日单位尚无明确换算依据，请先核对',
   DEADLINE_EXCEEDED: '钉钉取数超时，已保留完成部分，可重试继续',
   SYNC_FAILED: '本次同步未完成，已保留完成部分，可重试继续',
@@ -73,11 +79,32 @@ const globalFailures = new Set(['UPSTREAM_REJECTED', 'TOKEN_UNAVAILABLE', 'TRANS
 const fetchIssues = new Set(['DAY_COVERAGE_MISSING', 'DAY_COVERAGE_INCOMPLETE', 'QUERY_COVERAGE_INCOMPLETE', 'READ_FAILED',
   'PAGINATION_INVALID', 'PAGINATION_LIMIT', 'PAGINATION_STALLED', 'PAGINATION_DUPLICATE', 'RESPONSE_INVALID']);
 const sameDay = (a: { employeeId?: string; workDate?: string }, b: Cell) => a.employeeId === b.employeeId && a.workDate === b.workDate;
-function issue(code: string, mappingKey?: unknown, cell?: Pick<Cell, 'employeeId' | 'workDate'>): AttendanceSyncIssue {
+const planCodes = new Set(['SCHEDULE_PLAN_CONFLICT', 'FLEX_PLAN_REVIEW', 'FLEX_LEAVE_ADJUSTED',
+  'FLEX_LEAVE_COVERED', 'MAKEUP_LINK_UNPROVEN', 'REST_OVERTIME_REVIEW']);
+function safePlan(raw: AttendanceSyncIssue['plan']): AttendanceSyncIssue['plan'] {
+  if (!raw || (raw.checkType !== 'OnDuty' && raw.checkType !== 'OffDuty')) return;
+  const result: NonNullable<AttendanceSyncIssue['plan']> = { checkType: raw.checkType };
+  for (const key of ['schedule', 'punch', 'daily', 'original'] as const) {
+    const value = raw[key];
+    if (typeof value === 'string' && /^(?:次日 )?(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{3})?$/.test(value)) result[key] = value;
+  }
+  return result;
+}
+function issue(code: string, mappingKey?: unknown, cell?: Pick<Cell, 'employeeId' | 'workDate'>, raw?: AttendanceSyncIssue['plan']): AttendanceSyncIssue {
   const safeCode = /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SYNC_FAILED';
+  const plan = cell && planCodes.has(safeCode) ? safePlan(raw) : undefined;
   return { code: safeCode, message: messages[safeCode] ?? payrollDingtalkAttendancePendingLabel(safeCode),
+    ...(plan ? { plan } : {}),
     ...(cell ? { employeeId: cell.employeeId, workDate: cell.workDate, kind: fetchIssues.has(safeCode) ? 'fetch' as const : 'review' as const } : {}),
     ...(typeof mappingKey === 'string' && mappingKey.length <= 200 && /^\d{1,3}:[^:\r\n]{1,190}:[^:\r\n]{0,190}$/.test(mappingKey) ? { mappingKey } : {}) };
+}
+// Keep the complete failure list in the job and snapshot. A time conflict alone also
+// produces coverage and pairing errors, which must not direct HR to fetch the day again.
+function displayIssues(issues: AttendanceSyncIssue[]) {
+  const key = (entry: AttendanceSyncIssue) => `${entry.employeeId}:${entry.workDate}`;
+  const diagnoses = new Set(issues.filter(entry => entry.employeeId && entry.workDate && planCodes.has(entry.code)).map(key));
+  const summaries = ['QUERY_COVERAGE_INCOMPLETE', 'DAY_COVERAGE_INCOMPLETE', 'SHIFT_PAIR_UNPROVEN', 'MISSING_RECORD'];
+  return issues.filter(entry => !diagnoses.has(key(entry)) || !summaries.includes(entry.code));
 }
 class Blocked extends Error {
   constructor(readonly code: string) { super(code); }
@@ -290,9 +317,13 @@ export class PayrollAttendanceSyncService {
       const candidate = payrollAbsenceCandidate(day, { employeeId: expected.employeeId, workDate: expected.workDate,
         required: expected.required, units: expected.units }); return candidate ? [candidate] : [];
     });
-    const issues = [...new Map(converted.pending.flatMap(entry => claim.cells.filter(cell =>
+    // Only skip the converter's duplicate summary. Direct workflow failures on other cards remain.
+    const pending = converted.pending.filter(entry => entry.code !== 'APPROVAL_LINK_UNPROVEN' || entry.endpoint ||
+      !read.pending.some(raw => raw.code === 'MAKEUP_LINK_UNPROVEN' &&
+        raw.employeeId === entry.employeeId && raw.workDate === entry.workDate));
+    const issues = [...new Map(pending.flatMap(entry => claim.cells.filter(cell =>
       (!entry.employeeId || entry.employeeId === cell.employeeId) && (!entry.workDate || entry.workDate === cell.workDate)).map(cell => {
-      const value = issue(entry.code, entry.mappingKey, cell);
+      const value = issue(entry.code, entry.mappingKey, cell, entry.plan);
       return [hash(value), value] as const;
     }))).values()];
     let publishedJob!: PayrollAttendanceSyncJob;
@@ -521,13 +552,13 @@ export class PayrollAttendanceSyncService {
     return Array.isArray(row.issues) ? row.issues.map(value => {
       const entry = value as unknown as AttendanceSyncIssue;
       const cell = cells.get(`${entry.employeeId}:${entry.workDate}`);
-      return issue(entry.code, entry.mappingKey, cell);
+      return issue(entry.code, entry.mappingKey, cell, entry.plan);
     }) : [issue('SYNC_FAILED')];
   }
   private view(row: PayrollAttendanceSyncJob): AttendanceSyncJob {
     return { id: row.id, subjectId: row.subjectId, month: row.month, domain: 'formal', status: row.status as AttendanceSyncStatus,
       observationVersion: row.observationVersion, totalCells: row.totalCells, completedCells: this.progressCells(row).filter(cell => cell.covered === true).length,
-      pendingCells: row.pendingCells, attempts: row.attempts, issues: this.savedIssues(row), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+      pendingCells: row.pendingCells, attempts: row.attempts, issues: displayIssues(this.savedIssues(row)), createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
       finishedAt: row.finishedAt?.toISOString() ?? null, canCancel: active.includes(row.status), canRetry: retriable.includes(row.status) };
   }
 }
