@@ -138,6 +138,7 @@ test('gross-only historical rows use entitlement while normal batches use unsett
   const historical = structuredClone(ordinary); historical.id = 'historical'; historical.purpose = 'reconciliation';
   const missing = structuredClone(ordinary); missing.id = 'missing'; missing.versions[0].lines[0].amount = null;
   const rows = workspaceResultRows(company(), [ordinary, historical, missing]);
+  assert.equal(rows[0].paymentLabel, '实发记录待核实');
   assert.equal(rows[0].amounts.gross, '100.00'); assert.equal(rows[1].amounts.gross, '150.00');
   assert.equal(rows[2].amounts.gross, null); assert.equal(rows[0].amounts.net, null);
 });
@@ -150,7 +151,7 @@ test('payment facts and exact-version cancellation have separate labels; absence
   const rows = workspaceResultRows(company(), [paid, cancelled, stale, batch({ id: 'historical', purpose: 'reconciliation' })]);
   assert.equal(rows[0].paymentLabel, '本批已登记实发'); assert.equal(rows[1].paymentLabel, '未付安排已撤销');
   assert.equal(rows[0].amountBasis, '本批核算');
-  assert.equal(rows[2].paymentLabel, '未登记实发'); assert.match(rows[3].paymentLabel, /历史对账/);
+  assert.equal(rows[2].paymentLabel, '本批未查到个人实发登记'); assert.match(rows[3].paymentLabel, /历史对账/);
 });
 
 test('stale sources take precedence and selected-person issues never include another employee message', () => {

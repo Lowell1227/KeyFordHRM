@@ -13,6 +13,7 @@ import { readReviewedDeductions } from './payroll-reviewed-deductions';
 import { assertPayrollNetFresh, assertPayrollNetLines, assertPayrollNetShape, capturePayrollNet, netSnapshotHash, payrollReconciliationGross } from './payroll-net';
 import { randomUUID } from 'node:crypto';
 import { assertPayrollApprovedPerformance } from './payroll-approved-performance';
+import { assertNoCrossSubjectPayroll } from './payroll-cross-subject-guard';
 import { requireFictionalPayrollEmployees } from './payroll-fictional-employees';
 import { hydratePayrollApprovalModes, isApprovalOnlySource, validPayrollApprovalPath } from './payroll-approval-mode';
 
@@ -257,6 +258,7 @@ export class PayrollBatchesService {
       this.assertReady(version);
       await this.assertPath(tx, batch, version, actor.id);
       await this.assertFresh(tx, batch, version, domain);
+      await assertNoCrossSubjectPayroll(tx, batch, domain, version.lines);
       await this.assertPaidBefore(tx, batch, version, domain);
       if (version.netSnapshot) {
         const net = version.netSnapshot; assertPayrollNetShape(net);
@@ -313,6 +315,7 @@ export class PayrollBatchesService {
         this.assertReady(version);
         await this.assertPath(tx, batch, version, version.submittedById!);
         await this.assertFresh(tx, batch, version, domain);
+        await assertNoCrossSubjectPayroll(tx, batch, domain, version.lines);
       }
       await tx.payrollDecision.create({ data: { versionId: version.id, step: version.approvalStep, actorId: actor.id, action: input.decision, note } });
       const nextStep = version.approvalStep + 1;
@@ -374,6 +377,7 @@ export class PayrollBatchesService {
       assertPayrollVersion(batch.version, input.expectedVersion);
       await assertPayrollApprovedPerformance(tx, batch, version, domain);
       const line = this.payableLine(version, input.lineId);
+      await assertNoCrossSubjectPayroll(tx, batch, domain, [line]);
       const paid = line.settlements.reduce((total, payment) => total.plus(payment.amount), new Decimal(0));
       const remainder = new Decimal(line.amount!).minus(paid);
       if (amount.isZero() || amount.isPositive() !== remainder.isPositive() || amount.abs().gt(remainder.abs())) throw new ConflictException('确认金额方向不符或超过本行未结余额');
@@ -425,6 +429,7 @@ export class PayrollBatchesService {
       if (reservation?.versionId !== version.id) throw new ConflictException('该人员没有当前有效的实发安排或已确认实发');
       const lines = version.lines.filter(line => line.employeeId === input.employeeId);
       if (lines.some(line => line.settlements.length > 0 || !line.amount!.isZero() && !line.reservation)) throw new ConflictException('税前行已有结算或安排不完整，不能重复确认');
+      await assertNoCrossSubjectPayroll(tx, batch, domain, lines);
       await this.assertPaidBefore(tx, batch, { ...version, lines }, domain);
       await tx.payrollNetPayment.create({ data: { versionId: version.id, subjectId: batch.subjectId, employeeId: row.employeeId, domain,
         payDate: payrollDate(input.payDate), gross: row.result.gross!, socialInsurance: row.result.socialInsurance!, housingFund: row.result.housingFund!,
