@@ -4,7 +4,7 @@
 
 ## 接手位置
 
-- 2026-12-23 [薪酬上线回执](modules/payroll.md)记录版本 0.9.3，API 和 Web 使用发布分支 `7726eee2`，保留 `hrm.yoyoo.work` 回调。主线 `2b897de8` 已包含同一批薪酬功能，主线另有未随此版上线的登录和绩效改动。真实人事签收待完成。
+- 2026-12-23 [薪酬上线回执](modules/payroll.md)记录版本 0.9.3，API 和 Web 已从 `7726eee2` 更新至 `e4933bfc`，新增钉钉考勤计划时刻对照，保留 `hrm.yoyoo.work` 回调。主线对应薪酬代码截至 `64eaf06e`，另有未随此版上线的登录和绩效改动。10 月正式同步及人事签收待完成。
 - 上一版功能基线为 0.9.3，[应聘列表读取续修](acceptance/2026-12-21-talent-portfolio-upload-release.md#同日应聘列表读取续修) 的 Web 对应 `93894e04`，API 为[预计转正日期联动](acceptance/2026-12-21-probation-date-linkage-release.md) 的 `e2c39fce`，保留此前[人员办理与权限恢复](superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执) 及[薪酬页面](superpowers/plans/2026-12-15-payroll-monthly-journey.md#月度工资导航与批量纠错发布回执)。版本号无法区分各次发布，部署前分别核对运行镜像与主线差异。
 - 工程改进从 [AGENTS.md](../AGENTS.md) 进入。已有计划或验收记录即任务卡。开发、提交、上线和业务签收分别核验，分支或镜像存在只能证明其中一部分。
 - 业务信息以 HRM 已确认档案为准。薪酬、人员、招聘和绩效授权分开判断。真实资料、授权、外发、审批、生产操作按本次任务核定范围。
