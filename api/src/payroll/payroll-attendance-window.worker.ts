@@ -16,7 +16,8 @@ import {
 } from './payroll-attendance-window.service';
 import type { PayrollDomain } from './payroll-contracts';
 import { PayrollDataService } from './payroll-data.service';
-import { payrollScopeEmploymentDays, readFormalPayrollEmployments } from './payroll-employment-scope';
+import { payrollScopeEmploymentDays } from './payroll-employment-scope';
+import { readFormalPayrollEmployments } from './payroll-archive-roster';
 import { lockPayrollSubject, payrollHash, payrollMonth } from './payroll-transaction';
 
 const type = 'payroll_attendance_makeup';

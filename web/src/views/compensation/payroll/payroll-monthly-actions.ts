@@ -35,11 +35,11 @@ export function monthlyPreparationAction(rows: WorkspaceCompany[]) {
   const combined = rosterCount > 1 && rosterCount === rows.length;
   const notes: Record<string, string> = {
     roster: '核对入离职、跨公司和归属未定人员。有变更的资料提交主管审核。',
-    standards: '核对工资标准和绩效。新增或调整后提交主管审核。',
+    standards: primary.detail,
     deductions: '按已核实的发薪日核对个人缴费和个税资料，变更后提交主管审核。',
     parameters: '审核变更内容。通过后由经办人继续，退回时注明原因。',
     attendance: '核对考勤异常和在途审批，完成后由有权限的人员封账。',
-    calculation: '核实本次发薪日，再按该日期核对扣缴资料。',
+    calculation: primary.to.path === '/payroll/batches' ? '新建核算批次，再点「核算」填写发薪日。' : '在核算批次中核实发薪日，再核对同一天的扣缴资料。',
   };
   return {
     primary, combined,

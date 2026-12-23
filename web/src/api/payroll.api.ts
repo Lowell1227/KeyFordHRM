@@ -6,10 +6,15 @@ import type { PayslipPublication } from '@/types/payslip.types';
 import type { PayrollAttendanceReminder, PayrollAttendanceWindow } from '@/types/payroll.types';
 import type { PayrollAccess, PayrollEmployee, PayrollScopeCandidate, PayrollOperator, PayrollCycle, PayrollAttendance, PayrollSourceInput, PayrollStandard, PayrollStandardInput, PayrollRule, PayrollRuleInput, PayrollBatch, PayrollBatchInput, PayrollAdjustment, PayrollAdjustmentInput, PayrollOpening, PayrollOpeningInput, PayrollDeductionsPreviewInput, PayrollDeductionsPreviewResult } from '@/types/payroll.types';
 
+import { payrollSaved } from './payroll-change';
+
 const root = '/payroll';
 const localErrors = { skipErrorMessage: true };
 const get = <T>(path: string, params?: object) => http.get<never, T>(`${root}${path}`, { ...localErrors, params });
-const post = <T>(path: string, body: unknown) => http.post<never, T>(`${root}${path}`, body, localErrors);
+const post = async <T>(path: string, body: unknown) => {
+  const result = await http.post<never, T>(`${root}${path}`, body, localErrors);
+  return path.endsWith('preview') ? result : payrollSaved(result);
+};
 type PayrollDraftReplacement = { replacesDraftId: string; expectedVersion: number };
 const batchWrite = (id: string, action: string, expectedVersion: number, body: object = {}) => post<PayrollBatch>(`/batches/${encodeURIComponent(id)}/${action}`, { ...body, expectedVersion });
 
@@ -36,7 +41,7 @@ export const payrollApi = {
   attendance: (subjectId: string, month: string) => get<PayrollAttendance[]>('/attendance', { subjectId, month }),
   attendanceWindow: (subjectId: string, month: string) => get<PayrollAttendanceWindow>('/attendance/window', { subjectId, month }),
   saveAttendanceWindow: (body: { subjectId: string; month: string; expectedRevision: number } & Partial<Pick<PayrollAttendanceWindow, 'default' | 'override' | 'sources'>>) =>
-    http.put<never, PayrollAttendanceWindow>(`${root}/attendance/window`, body, localErrors),
+    http.put<never, PayrollAttendanceWindow>(`${root}/attendance/window`, body, localErrors).then(payrollSaved),
   attendanceReminders: (subjectId: string, month: string) => get<PayrollAttendanceReminder[]>('/attendance/window/reminders', { subjectId, month }),
   retryAttendanceReminders: (subjectId: string, month: string) => post<PayrollAttendanceReminder[]>('/attendance/window/reminders/retry', { subjectId, month }),
   fixture: (subjectId: string, month: string, corrected: boolean) => get<PayrollSourceInput>('/attendance/fixture-response', { subjectId, month, corrected }),

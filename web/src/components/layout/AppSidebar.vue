@@ -191,6 +191,7 @@ watch([activeModule, activeNavigationRoute], ([module]) => {
             >
               <span class="menu-dot" />
               <span>{{ item.label }}</span>
+              <el-tag v-if="['/payroll/schedules', '/payroll/special-plans', '/payroll/memos', '/payroll/insights'].includes(item.path)" type="primary" size="small" effect="light">新</el-tag>
             </button>
           </div>
         </section>

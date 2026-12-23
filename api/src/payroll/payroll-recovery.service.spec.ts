@@ -45,6 +45,8 @@ function setup() {
       findFirst: jest.fn(async ({ where }) => state.snapshots.filter(row => matches(row, where)).sort((a, b) => b.version - a.version)[0] ?? null),
       create: jest.fn(async ({ data }) => { const row = { id: randomUUID(), status: 'draft', review: [], sealedAt: null, ...data }; state.snapshots.push(row); return row; }),
     },
+    payrollPolicy: { findMany: jest.fn(async () => []) },
+    payrollParameterRelease: { findMany: jest.fn(async () => []) },
     employmentRecord: { findMany: jest.fn(async () => [{ id: 'employment', userId: employeeId, contractSubjectId: subjectId,
       effectiveFrom: date('2037-01-30'), effectiveTo: null, entryDate: date('2037-01-30'), leaveDate: null, employeeStatus: 'active',
       createdAt: date('2037-01-01'), user: { id: employeeId, name: 'Fictional active employee' } }]) },

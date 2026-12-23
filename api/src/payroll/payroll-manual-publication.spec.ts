@@ -21,13 +21,13 @@ describe('manual performance parameter publication', () => {
     input.performance[month].evidenceRef = 'Fictional'; input.performance[month].manualAmounts = {} as any;
     expect(() => validate('rule', { domain: 'validation', config: input })).toThrow();
   });
-  it('resolves only identities referenced in visible manual review snapshots', async () => {
+  it('keeps visible snapshot identities without disclosing a later employer’s number', async () => {
     const request = { id: 'release', kind: 'rule', snapshot: { config: config() } };
     const tx = { payrollParameterRelease: { findMany: jest.fn(async ({ where }) => where.status === 'pending' ? [request] : []) },
       user: { findMany: jest.fn(async () => [{ id: person, name: '虚构员工', employeeNo: 'FAKE-1' }]) } };
     const db = { $transaction: async callback => callback(tx) }, access = { assertDomain: async () => 'validation', maintenancePurpose: () => 'validation', assert: jest.fn() };
     const rows = await new PayrollParameterReleasesService(db as any, access as any).list('subject', { id: 'hr' } as any);
-    expect((rows[0] as any).manualEmployees).toEqual([{ id: person, name: '虚构员工', employeeNo: 'FAKE-1' }]);
-    expect(tx.user.findMany).toHaveBeenCalledWith({ where: { id: { in: [person] } }, select: { id: true, name: true, employeeNo: true } });
+    expect((rows[0] as any).manualEmployees).toEqual([{ id: person, name: '虚构员工', employeeNo: null }]);
+    expect(tx.user.findMany).toHaveBeenCalledWith({ where: { id: { in: [person] } }, select: { id: true, name: true } });
   });
 });

@@ -35,6 +35,8 @@ defineEmits<{ refresh: [] }>();
 </template>
 <style scoped>
 .payroll-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.payroll-scope-panel { padding: 12px 16px; }
+.payroll-scope-panel :deep(.el-button + .el-button) { margin-left: 0; }
 .subject-select { width: 260px; max-width: 100%; }
 .payroll-scope :deep(.el-date-editor) { width: 180px; max-width: 100%; }
 @media(max-width:768px) { .subject-select { width: 100%; } }

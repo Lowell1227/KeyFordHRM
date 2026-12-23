@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue';
+import { listenForPayrollChanges } from '../../../api/payroll-change';
 import { useRoute, useRouter } from 'vue-router';
 import { ArrowDown, ArrowUp, Check, RefreshRight } from '@element-plus/icons-vue';
 import BusinessListPage from '@/components/common/business-list/BusinessListPage.vue';
@@ -13,18 +14,38 @@ import PayrollCompanySelect from './PayrollCompanySelect.vue';
 import PayrollPreparationGuide from './PayrollPreparationGuide.vue';
 import PayrollNextStep from './PayrollNextStep.vue';
 import PayrollStageTasks from './PayrollStageTasks.vue';
+import { canReadWorkspaceResults } from './payroll-workspace-results';
+import { batchTasks, currentBatchTask } from './payroll-batch-progress';
 import { payrollStageNext } from './payroll-stage-presentation';
 import { usePayrollWorkspace } from './usePayrollWorkspace';
 import { workspaceItems, workspaceLink, workspaceStages, workspaceStageStatus, type WorkspaceStage } from './payroll-workspace';
 
 const route = useRoute(), router = useRouter();
-const { subjects, month, selectedCompanyIds, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage: setStage } = usePayrollWorkspace();
+const { subjects, companyOptions, directoryLoading, removedSelection, month, selectedCompanyIds, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, loading, refreshing, authorizing, suspended, visibleSubjects, error, refreshKey, refresh, selectStage: setStage } = usePayrollWorkspace();
 const flowExpanded = ref(true);
 const flowPanel = ref<HTMLElement>();
 const resultTable = ref<InstanceType<typeof PayrollWorkspaceResults>>();
 const activeBatches = computed(() => monthlyCalculationBatches(rows.value, month.value));
+const resultScopes = computed(() => Object.fromEntries(rows.value.map(company => [
+  company.subject.id, company.summary?.steps.find(step => step.key === 'calculation' && step.status === 'complete')?.resultScope,
+])));
 const issueCounts = computed(() => suspended.value || !['calculate', 'check'].includes(stage.value)
   ? {} : resultTable.value?.issueCounts ?? {});
+// A summary describes a batch, not whether the people in it were actually read.
+const taskCompanies = computed(() => {
+  if (!['calculate', 'check'].includes(stage.value)) return rows.value;
+  const states = resultTable.value?.detailStates;
+  return rows.value.map(row => {
+    if (row.state !== 'ready' || !canReadWorkspaceResults(row.subject)) return row;
+    const state = states?.[row.subject.id];
+    if (state === 'ready') return row;
+    return { ...row, state: state === 'error' ? 'error' as const : 'loading' as const,
+      error: '明细未读全，请在下方重试本公司明细。' };
+  });
+});
+const incomplete = computed(() => taskCompanies.value.filter(row =>
+  row.state === 'error' && row.summary !== undefined).length);
+const readyIds = computed(() => taskCompanies.value.filter(row => row.state === 'ready').map(row => row.subject.id));
 const responsibilities = computed(() => monthlyResponsibilities(visibleSubjects.value));
 const prepareAction = computed(() => stage.value === 'prepare' && !loading.value && !suspended.value
   && responsibilities.value.operator ? monthlyPreparationAction(rows.value) : undefined);
@@ -35,6 +56,52 @@ const detailOpen = computed(() => route.name === 'PayrollMonthlyEmployeeDetail')
 const rosterOpen = computed(() => !detailOpen.value && stage.value === 'prepare' && route.query.panel === 'roster');
 const drawerOpen = computed(() => detailOpen.value || rosterOpen.value);
 const rosterSaving = ref(false);
+const syncedAt = ref('');
+const rosterUpdated = ref(false);
+watch(rosterOpen, open => { if (!open && rosterUpdated.value) { rosterUpdated.value = false; void refresh(); } });
+let needsSync = false, syncing = false, disposed = false, stopListening: (() => void) | undefined;
+let updateTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleSync() {
+  if (!needsSync || disposed) return;
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(() => { void syncOnReturn(); }, 250);
+}
+async function syncOnReturn() {
+  if (!needsSync || syncing || disposed || document.hidden || drawerOpen.value || loading.value) return;
+  needsSync = false;
+  syncing = true;
+  const anchor = Array.from(flowPanel.value?.querySelectorAll<HTMLElement>('[data-return-row]') ?? [])
+    .find(el => el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().top < window.innerHeight);
+  const rowId = anchor?.dataset.returnRow, top = anchor?.getBoundingClientRect().top;
+  try {
+    // Reload authorization first. A transfer or payroll rule may also affect other selected companies.
+    syncedAt.value = '';
+    await refresh();
+    await nextTick();
+    if (disposed || suspended.value || error.value || !rows.value.length || rows.value.some(row => row.state !== 'ready')) return;
+    syncedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    if (rowId && top !== undefined) {
+      const row = Array.from(flowPanel.value?.querySelectorAll<HTMLElement>('[data-return-row]') ?? [])
+        .find(el => el.dataset.returnRow === rowId);
+      if (row) {
+        let parent = row.parentElement;
+        while (parent && !/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) parent = parent.parentElement;
+        (parent ?? window).scrollBy({ top: row.getBoundingClientRect().top - top });
+      }
+    }
+  } finally { syncing = false; scheduleSync(); }
+}
+watch([loading, drawerOpen], scheduleSync);
+watch([month, selectedCompanyIds], () => { syncedAt.value = ''; });
+onMounted(() => {
+  if (typeof document === 'undefined') return;
+  stopListening = listenForPayrollChanges(() => { needsSync = true; scheduleSync(); });
+  document.addEventListener('visibilitychange', scheduleSync);
+});
+onScopeDispose(() => {
+  disposed = true; clearTimeout(updateTimer); stopListening?.();
+  if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', scheduleSync);
+});
 const period = computed(() => month.value.slice(0, 4) + '年' + Number(month.value.slice(5)) + '月');
 const companies = computed(() => rows.value.filter(row => row.state === 'ready'));
 const failures = computed(() => rows.value.filter(row => row.state === 'error'));
@@ -42,16 +109,23 @@ const historical = computed(() => companies.value.length > 0 && companies.value.
 const purposeLabels = { reconciliation: '历史工资对账', formal: '正式工资核算', validation: '隔离验证' };
 const purposes = computed(() => [...new Set(companies.value.map(row => row.summary!.purpose))]);
 const stages = computed(() => workspaceStages.map(item => ({ ...item,
-  label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(rows.value, item.key, issueCounts.value),
+  label: item.key === 'finish' && historical.value ? '签收与归档' : item.label, status: workspaceStageStatus(['calculate','check'].includes(item.key) ? taskCompanies.value : rows.value, item.key, issueCounts.value),
 })));
 const activeStage = computed(() => stages.value.find(item => item.key === stage.value)!);
 const nextStep = computed(() => {
   if (detailOpen.value) return undefined;
-  const next = payrollStageNext(rows.value, stage.value, issueCounts.value);
+  const next = payrollStageNext(taskCompanies.value, stage.value, issueCounts.value);
   if (!next) return undefined;
   const label = stages.value.find(item => item.key === next.stage)!.label;
   if (error.value) return { ...next, label, disabled: true, message: '请核对发薪公司后重试。' };
   if (suspended.value || loading.value) return { ...next, label, disabled: true, message: '正在读取所选公司的办理状态。' };
+  if (incomplete.value) return { ...next, label, disabled: true,
+    message: `${readyIds.value.length} 家明细已读取，${incomplete.value} 家明细未读全。请重试或单独办理已读取的公司。` };
+  if (stage.value === 'approve' && next.disabled && !failures.value.length && companies.value.length === rows.value.length
+    && companies.value.every(company => company.summary?.purpose !== 'reconciliation'
+      && batchTasks(company, 'finish').some(row => row.approval.status === 'complete' && (row.payslip?.to || row.payment?.to)))) {
+    return { stage: 'finish' as const, label, message: '可查看已批准批次的发放进度，其他批次仍需单独审批。' };
+  }
   return { ...next, label };
 });
 const rosterCompanies = computed(() => companies.value.filter(row => row.summary?.canReadRoster && row.summary.roster.canRead));
@@ -133,7 +207,11 @@ function closeRoster(value: boolean) {
 function openTask(item: ReturnType<typeof workspaceItems>[number], group?: string) {
   if (suspended.value) return;
   const company = rows.value.find(row => row.state === 'ready' && row.subject.id === item.subjectId && row.summary?.subjectId === item.subjectId && row.summary.month === month.value);
-  const step = company?.summary?.steps.find(step => step.key === item.key && step.to?.path === item.to?.path);
+  const progress = company && currentBatchTask(company, stage.value, item);
+  if (item.key === 'payslip' || item.key === 'payment' || item.key === 'approval' && company?.summary?.batchProgress?.length) {
+    if (!progress) return;
+  }
+  const step = progress ?? company?.summary?.steps.find(step => step.key === item.key && step.to?.path === item.to?.path);
   if (!step?.to) return;
   const target = workspaceLink(step, item.subjectId, month.value);
   if (target) {
@@ -143,7 +221,8 @@ function openTask(item: ReturnType<typeof workspaceItems>[number], group?: strin
       return;
     }
     const topic = stage.value === 'prepare' ? group ?? (item.key === 'calculation' ? 'deductions' : item.key) : stage.value;
-    const query = { ...target.query, ...monthlyOriginQuery(month.value, stage.value, selectedCompanyIds.value),
+    const query = { ...target.query, ...(topic === 'deductions' && item.key === 'calculation' ? { focus: 'payDate' } : {}),
+      ...monthlyOriginQuery(month.value, stage.value, selectedCompanyIds.value),
       originRow: item.subjectId + '.' + topic };
     window.open(router.resolve({ ...target, query }).href, '_blank', 'noopener,noreferrer');
   }
@@ -173,16 +252,27 @@ function detailContext(value: { subjectId: string; month: string }) {
         <header class="workspace-header">
           <div class="workspace-filters">
             <label class="workspace-field"><span>工资月份</span><el-date-picker v-model="month" type="month" value-format="YYYY-MM" format="YYYY年MM月" :clearable="false" :disabled="refreshing || authorizing || drawerOpen" aria-label="工资月份" /></label>
-            <div class="workspace-field"><div class="workspace-company-heading"><span>发薪公司</span><div class="workspace-company-history" aria-label="发薪公司选择历史"><el-button link type="primary" :disabled="drawerOpen || !canUndoCompanySelection" title="仅撤销公司选择，保留当前月份和环节" @click="undoCompanySelection">撤销选择</el-button><el-button link type="primary" :disabled="drawerOpen || !canRedoCompanySelection" title="仅重做公司选择，保留当前月份和环节" @click="redoCompanySelection">重做选择</el-button></div></div><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="subjects" :disabled="refreshing || authorizing || drawerOpen" /></div>
+            <div class="workspace-field"><div class="workspace-company-heading"><span>发薪公司</span><div class="workspace-company-history" aria-label="发薪公司选择历史"><el-button link type="primary" :disabled="drawerOpen || !canUndoCompanySelection" title="仅撤销公司选择，保留当前月份和环节" @click="undoCompanySelection">撤销选择</el-button><el-button link type="primary" :disabled="drawerOpen || !canRedoCompanySelection" title="仅重做公司选择，保留当前月份和环节" @click="redoCompanySelection">重做选择</el-button></div></div><PayrollCompanySelect v-model="selectedCompanyIds" :subjects="companyOptions" :disabled="directoryLoading || refreshing || authorizing || drawerOpen" /></div>
             <el-button :icon="RefreshRight" :loading="refreshing" :disabled="drawerOpen" aria-label="刷新本月工资" @click="refresh">刷新</el-button>
+            <small v-if="syncedAt && !suspended && !failures.length" role="status" data-testid="monthly-synced">已同步 {{ syncedAt }}</small>
           </div>
           <div class="workspace-context"><strong>{{ period }}</strong><span>{{ error ? '请检查办理范围' : suspended ? '正在核对办理范围' : `${visibleSubjects.length} 家公司` }}</span><el-tag v-for="purpose in purposes" :key="purpose" :type="purpose === 'formal' ? 'primary' : 'info'" data-testid="monthly-purpose">{{ purposeLabels[purpose] }}</el-tag>
             <span v-if="!suspended && visibleSubjects.length" class="workspace-role" data-testid="payroll-current-role">我的职责 · <b>{{ responsibilities.label }}</b></span>
+            <template v-if="!suspended && !error && visibleSubjects.length === 1">
+              <RouterLink v-if="visibleSubjects[0].capabilities.includes('payroll_edit')" class="el-link el-link--primary"
+                :to="{ path: '/payroll/memos', query: { month, subjectId: visibleSubjects[0].id } }" target="_blank" rel="noopener noreferrer">薪资备忘录</RouterLink>
+              <RouterLink v-if="visibleSubjects[0].capabilities.includes('payroll_view')" class="el-link el-link--primary"
+                :to="{ path: '/payroll/insights', query: { month, subjectId: visibleSubjects[0].id } }" target="_blank" rel="noopener noreferrer">薪酬分析</RouterLink>
+            </template>
           </div>
         </header>
 
         <div v-if="error" class="workspace-feedback is-error" role="alert"><span>{{ error }}</span><el-button v-if="invalidSelection" :disabled="refreshing || drawerOpen" @click="selectedCompanyIds = subjects.map(row => row.id)">全选</el-button><el-button v-else :disabled="refreshing" @click="refresh">重新核对授权</el-button></div>
-        <p v-else-if="rangeChanged" class="range-alert" role="status">原选择包含当前不可见的公司，已保留可查看的范围。</p>
+        <p v-else-if="rangeChanged || removedSelection" class="range-alert" role="status">公司范围有变化，已保留本月可选的公司。</p>
+        <p v-else-if="!suspended && subjects.length > visibleSubjects.length" class="range-alert" role="status">
+          已选 {{ visibleSubjects.length }} 家，另有 {{ subjects.length - visibleSubjects.length }} 家未选
+          <el-button link type="primary" :disabled="drawerOpen" @click="selectedCompanyIds = subjects.map(item => item.id)">全选</el-button>
+        </p>
         <div v-if="failures.length" class="workspace-feedback is-error" role="alert"><span v-for="company in failures" :key="company.subject.id">{{ company.subject.name }}：{{ company.error }}</span><el-button :disabled="refreshing" @click="refresh">重试读取</el-button></div>
 
         <section ref="flowPanel" class="workspace-flow" data-testid="payroll-flow-panel" aria-labelledby="payroll-flow-title">
@@ -234,11 +324,13 @@ function detailContext(value: { subjectId: string; month: string }) {
           <section id="payroll-flow-body" class="workspace-flow-body" data-testid="workspace-flow-body" :hidden="!showFlow" :aria-label="activeStage.label">
             <div v-if="!error" data-testid="workspace-tasks">
               <PayrollPreparationGuide v-if="stage === 'prepare'" :companies="rows" :suspended="suspended || drawerOpen" @open-task="openTask" />
-              <PayrollStageTasks v-else :companies="rows" :stage="stage" :suspended="suspended || detailOpen"
+              <PayrollStageTasks v-else :companies="taskCompanies" :stage="stage" :suspended="suspended || detailOpen"
                 :issue-counts="issueCounts" @open-issues="openIssues" @show-preparation="selectStage('prepare')"
                 @open-task="openTask" @return-calculation="selectStage('calculate')" />
             </div>
           </section>
+          <el-button v-if="incomplete && readyIds.length && !loading" type="primary" link
+            :disabled="drawerOpen || suspended" @click="selectedCompanyIds = readyIds">仅选已读取的 {{ readyIds.length }} 家</el-button>
           <PayrollNextStep
             v-if="nextStep"
             :data-testid="stage === 'prepare' ? 'preparation-next-step' : 'workspace-next-step'"
@@ -251,7 +343,7 @@ function detailContext(value: { subjectId: string; month: string }) {
 
         <section v-if="stage === 'calculate' || stage === 'check'" class="workspace-data workspace-results-section" data-testid="payroll-month-data" aria-labelledby="payroll-data-title">
           <h2 id="payroll-data-title">{{ stage === 'check' ? '待核对人员' : '本月工资总表' }}</h2>
-          <PayrollWorkspaceResults ref="resultTable" :active-batches="activeBatches" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
+          <PayrollWorkspaceResults ref="resultTable" :active-batches="activeBatches" :result-scopes="resultScopes" @refresh="refresh" :subjects="visibleSubjects" :month="month" :refresh-key="refreshKey" :suspended="suspended" :mode="stage === 'check' ? 'issues' : 'all'" @open="openPerson" />
         </section>
         <section v-if="stage === 'prepare' && rosterCompanies.length" class="workspace-data workspace-roster" data-testid="payroll-month-data" aria-labelledby="workspace-roster-title">
           <h2 id="workspace-roster-title">本月发薪名单</h2>
@@ -262,7 +354,7 @@ function detailContext(value: { subjectId: string; month: string }) {
         <RouterView v-slot="{ Component }"><component :is="Component" v-if="!suspended" @context="detailContext" /></RouterView>
       </BusinessDetailDrawer>
       <BusinessDetailDrawer :model-value="rosterOpen" title="本月发薪名单" variant="wide" :subtitle="period" :loading="loading" :saving="rosterSaving" @update:model-value="closeRoster">
-        <PayrollMonthlyRoster v-if="rosterOpen && !suspended && !loading" :initial-company-id="initialRosterId" :companies="rows" :month="month" @saving="rosterSaving = $event" />
+        <PayrollMonthlyRoster v-if="rosterOpen && !suspended && !loading" :initial-company-id="initialRosterId" :companies="rows" :month="month" @saving="rosterSaving = $event" @recorded="rosterUpdated = true" />
         <p v-else-if="rosterOpen && error" role="alert">{{ error }}</p>
       </BusinessDetailDrawer>
     </template>

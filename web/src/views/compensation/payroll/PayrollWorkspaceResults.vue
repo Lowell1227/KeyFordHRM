@@ -3,14 +3,15 @@ import { computed, nextTick, onScopeDispose, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAuthStore } from '@/stores/auth.store';
 import { payrollApi, payrollError } from '@/api/payroll.api';
+import type { PayrollMonthlyStep } from '@/types/payroll-monthly.types';
 import type { PayrollBatch, PayrollSubject } from '@/types/payroll.types';
 import ListPagination from '@/components/common/ListPagination.vue';
 import MobileResultCard from '@/components/common/MobileResultCard.vue';
 import { currentVersion } from './payroll-state';
 import { canReadWorkspaceResults, runWorkspacePool, workspaceMoneyFields, workspaceResultRows, type PayrollWorkspaceResultRow } from './payroll-workspace-results';
 
-const props = withDefaults(defineProps<{ subjects: PayrollSubject[]; month: string; refreshKey: number; activeBatches?: Readonly<Record<string, string>>; suspended?: boolean; mode?: 'all' | 'issues' | 'review' | 'results' }>(), { suspended: false, mode: 'all' });
-const emit = defineEmits<{ open: [value: { batchId: string; employeeId: string }] }>();
+const props = withDefaults(defineProps<{ subjects: PayrollSubject[]; month: string; refreshKey: number; activeBatches?: Readonly<Record<string, string>>; resultScopes?: Record<string, PayrollMonthlyStep['resultScope']>; suspended?: boolean; mode?: 'all' | 'issues' | 'review' | 'results' }>(), { suspended: false, mode: 'all' });
+const emit = defineEmits<{ refresh: []; open: [value: { batchId: string; employeeId: string }] }>();
 const auth = useAuthStore(), route = useRoute(), router = useRouter();
 type CompanyLoad = { subject: PayrollSubject; state: 'loading' | 'ready' | 'error'; batches: PayrollBatch[]; error: string };
 const companies = ref<CompanyLoad[]>([]);
@@ -24,7 +25,18 @@ const readableSubjects = computed(() => {
     && access.subjects.some(current => current.id === subject.id && canReadWorkspaceResults(current))) : [];
 });
 const loading = computed(() => companies.value.some(company => company.state === 'loading'));
-const rows = computed(() => companies.value.flatMap(company => company.state === 'ready' ? workspaceResultRows(company.subject, company.batches) : []));
+const mismatches = computed(() => companies.value.filter(company => {
+  const expected = props.resultScopes?.[company.subject.id];
+  if (!expected || company.state !== 'ready') return false;
+  const matches = company.batches.filter(batch => batch.id === expected.batchId);
+  if (matches.length !== 1 || matches[0]!.status !== expected.status) return true;
+  const current = currentVersion(matches[0]!);
+  const net = current?.netSnapshot?.rows;
+  return !current || current.id !== expected.versionId || !Array.isArray(net) || net.length !== expected.people
+    || new Set(net.map(row => row.employeeId).filter(Boolean)).size !== expected.people;
+}));
+const rows = computed(() => companies.value.flatMap(company => company.state === 'ready' && !mismatches.value.includes(company)
+  ? workspaceResultRows(company.subject, company.batches) : []));
 const resultsPanel = ref<HTMLElement>();
 const issueCompany = ref('');
 const activeIssues = computed(() => props.suspended ? [] : rows.value.filter(row => row.hasIssues
@@ -50,7 +62,8 @@ function focusIssues(companyId: string) {
   persistFilters();
   void nextTick(() => resultsPanel.value?.scrollIntoView({ block: 'start' }));
 }
-defineExpose({ issueCounts, focusIssues });
+const detailStates = computed(() => Object.fromEntries(companies.value.map(entry => [entry.subject.id, mismatches.value.includes(entry) ? 'error' as const : entry.state])));
+defineExpose({ issueCounts, focusIssues, detailStates });
 const filteredRows = computed(() => {
   const keyword = search.value.trim().toLocaleLowerCase();
   const source = issueCompany.value ? activeIssues.value.filter(row => row.subjectId === issueCompany.value) : rows.value;
@@ -75,6 +88,16 @@ async function load() {
   const month = props.month, current = () => !disposed && request === sequence;
   const entries = reactive<CompanyLoad[]>(readableSubjects.value.map(subject => ({ subject, state: 'loading', batches: [], error: '' })));
   companies.value = entries;
+  await loadEntries(entries, month, current);
+}
+async function retryCompany(entry: CompanyLoad) {
+  if (disposed || props.suspended || entry.state !== 'error' || !companies.value.includes(entry)
+    || !readableSubjects.value.some(row => row.id === entry.subject.id)) return;
+  const request = sequence;
+  entry.state = 'loading'; entry.error = ''; settled.value = false;
+  await loadEntries([entry], props.month, () => !disposed && request === sequence && companies.value.includes(entry));
+}
+async function loadEntries(entries: CompanyLoad[], month: string, current: () => boolean) {
   const fail = async (entry: CompanyLoad, cause: unknown) => {
     const message = await payrollError(cause);
     if (current()) { entry.state = 'error'; entry.batches = []; entry.error = message; }
@@ -108,7 +131,7 @@ async function load() {
       }
     }
   });
-  if (current()) settled.value = entries.length > 0 && entries.every(entry => entry.state === 'ready');
+  if (current()) settled.value = companies.value.length > 0 && companies.value.every(entry => entry.state === 'ready');
 }
 function needsCancellationRead(batch: PayrollBatch) {
   return !!currentVersion(batch)?.netSnapshot && !['reconciliation', 'trial'].includes(batch.purpose) && ['approved', 'closed', 'voided'].includes(batch.status);
@@ -146,7 +169,13 @@ function openPerson(row: PayrollWorkspaceResultRow) {
     <div class="results-filters"><el-input v-model="search" clearable maxlength="100" placeholder="搜索姓名、工号" aria-label="搜索工资人员" :disabled="suspended" @update:model-value="persistFilters" /><el-checkbox v-model="onlyIssues" :disabled="suspended" @change="persistFilters">只看待核对</el-checkbox><span class="results-count" role="status">{{ filteredRows.length }} 条人员结果</span><el-button :disabled="suspended || loading" @click="load">重新读取总表</el-button></div>
     <p class="results-note">按批次展示最新可见结果。历史对账显示全额，其余显示本批金额。实际付款请查看实发登记。</p>
     <p v-if="isScopedReader" class="results-note">按当前授权，仅显示你可查看的指定审批记录或有效最终结果。</p>
-    <div v-if="companies.some(company => company.state === 'error')" class="results-errors" role="alert"><p v-for="company in companies.filter(value => value.state === 'error')" :key="company.subject.id"><strong>{{ company.subject.name }}</strong>：{{ company.error }}，该公司结果暂不可用。</p></div>
+    <div v-if="companies.some(company => company.state === 'error')" class="results-errors" role="alert"><p v-for="company in companies.filter(value => value.state === 'error')" :key="company.subject.id"><strong>{{ company.subject.name }}</strong>：明细未读全。{{ company.error }}
+      <el-button link type="primary" :disabled="suspended" @click="retryCompany(company)">重试本公司明细</el-button></p></div>
+    <div v-if="mismatches.length" role="alert" class="results-errors">
+      <p>{{ mismatches.map(row => row.subject.name).join('、') }}的批次、版本或人数与摘要不一致。
+        <el-button link type="primary" :disabled="suspended" @click="emit('refresh')">刷新摘要和明细</el-button>
+      </p>
+    </div>
     <p v-if="suspended" role="status">正在重新核对授权，旧范围结果已清除…</p>
     <p v-else-if="!readableSubjects.length" class="results-empty">当前授权可查看办理进度，不能查看工资金额。</p>
     <template v-else>

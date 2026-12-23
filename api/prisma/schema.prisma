@@ -557,6 +557,9 @@ model PositionChangeRequest {
 }
 
 model User {
+  payrollMemos PayrollMemo[]
+  payrollScheduleDays PayrollScheduleDay[]
+  payrollScheduleChanges PayrollScheduleChange[]
   archiveIssueExemptions EmployeeArchiveIssueExemption[] @relation("ArchiveIssueEmployee")
   updatedArchiveIssueExemptions EmployeeArchiveIssueExemption[] @relation("ArchiveIssueEditor")
   payrollNetPayments PayrollNetPayment[]
@@ -803,6 +806,8 @@ model PersonnelReferenceData {
 }
 
 model ContractSubject {
+  payrollMemos PayrollMemo[]
+  payrollScheduleDays PayrollScheduleDay[]
   payrollAttendanceSyncJobs PayrollAttendanceSyncJob[]
   payrollAttendanceSyncSources PayrollAttendanceSyncSource[]
   payrollNetPayments PayrollNetPayment[]
@@ -3032,6 +3037,47 @@ model PayrollDeductionProfile {
   @@map("payroll_deduction_profiles")
 }
 
+// Department plans do not change attendance snapshots or payroll inputs.
+model PayrollScheduleDay {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectId String @map("subject_id") @db.Uuid
+  domain String @db.VarChar(20)
+  month String @db.VarChar(7)
+  employeeId String @map("employee_id") @db.Uuid
+  employeeNo String @map("employee_no") @db.VarChar(30)
+  name String @db.VarChar(50)
+  workDate DateTime @map("work_date") @db.Date
+  shift String @db.VarChar(40)
+  startAt DateTime? @map("start_at") @db.Timestamptz(6)
+  endAt DateTime? @map("end_at") @db.Timestamptz(6)
+  isRest Boolean @map("is_rest")
+  version Int @default(1)
+  subject ContractSubject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  employee User @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  changes PayrollScheduleChange[]
+  @@unique([domain, subjectId, employeeId, workDate], map: "payroll_schedule_employee_day")
+  @@index([domain, subjectId, month, workDate], map: "payroll_schedule_month")
+  @@map("payroll_schedule_days")
+}
+
+model PayrollScheduleChange {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  dayId String @map("day_id") @db.Uuid
+  version Int
+  actorId String @map("actor_id") @db.Uuid
+  sourceHash String @map("source_hash") @db.VarChar(64)
+  sheet String @db.VarChar(31)
+  row Int
+  reason String? @db.VarChar(200)
+  before Json? @db.JsonB
+  after Json @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  day PayrollScheduleDay @relation(fields: [dayId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@unique([dayId, version])
+  @@map("payroll_schedule_changes")
+}
+
 model PayrollAttendanceSnapshot {
   id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   subjectId String @map("subject_id") @db.Uuid
@@ -3345,4 +3391,43 @@ model PayrollAttendanceSyncSource {
   @@id([subjectId, month, domain, sourceId])
   @@index([subjectId, month, domain, employeeId, workDate], map: "payroll_attendance_sync_sources_scope_idx")
   @@map("payroll_attendance_sync_sources")
+}
+
+model PayrollSpecialPlan {
+  id String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subjectId String @map("subject_id") @db.Uuid
+  domain String @db.VarChar(20)
+  name String @db.VarChar(80)
+  scope String @db.VarChar(20)
+  targetId String @map("target_id") @db.Uuid
+  targetLabel String @map("target_label") @db.VarChar(240)
+  startsOn DateTime @map("starts_on") @db.Date
+  endsOn DateTime? @map("ends_on") @db.Date
+  note String @db.VarChar(500)
+  status String @default("draft") @db.VarChar(12)
+  version Int @default(1)
+  createdById String @map("created_by_id") @db.Uuid
+  updatedById String @map("updated_by_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  @@index([subjectId, domain, startsOn, endsOn], map: "payroll_special_plan_period")
+  @@map("payroll_special_plans")
+}
+
+model PayrollMemo {
+  id String @id @db.Uuid
+  subjectId String @map("subject_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  domain String @db.VarChar(20)
+  month String @db.VarChar(7)
+  title String @db.VarChar(80)
+  note String @db.VarChar(1200)
+  done Boolean @default(false)
+  version Int @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  subject ContractSubject @relation(fields: [subjectId], references: [id], onDelete: Restrict)
+  actor User @relation(fields: [actorId], references: [id], onDelete: Restrict)
+  @@index([subjectId, actorId, domain, month, done, updatedAt], map: "payroll_memos_scope")
+  @@map("payroll_memos")
 }

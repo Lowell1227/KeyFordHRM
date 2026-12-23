@@ -3,7 +3,9 @@ import { Prisma } from '@prisma/client';
 import { calculatePayroll, calculatesPayrollPerformance, PAYROLL_PERFORMANCE_MODES, PayrollAbsence, PayrollOvertime, PayrollSegment } from './payroll-calculator';
 import { readPayrollPerformance, PayrollPerformanceSource } from './payroll-performance-source';
 import { PayrollCapture, PayrollCapturedLine, PayrollDomain, PayrollPolicyConfig, PayrollSourceReader, PAYROLL_ITEM_CODES } from './payroll-contracts';
-import { isPayrollEmployment, payrollAttendanceConflicts, payrollDays, payrollEmployments, payrollJson } from './payroll-data.service';
+import { matchesPayrollAttendanceRoster } from './payroll-attendance-integrity';
+import { employmentDays, isPayrollEmployment, payrollAttendanceConflicts, payrollDays, payrollJson } from './payroll-data.service';
+import { readArchivePayrollEmployments } from './payroll-archive-roster';
 import { selectEmploymentAt } from '@/employee-archives/employment-timeline';
 import { payrollDate, payrollHash, payrollMonth } from './payroll-transaction';
 import { normalizePayrollWorkCalendar, PayrollWorkCalendar } from './payroll-work-calendar';
@@ -30,7 +32,7 @@ export class PayrollSourcesService implements PayrollSourceReader {
     const attendanceConflicts = await payrollAttendanceConflicts(tx, subjectId, domain, month, attendance?.payload);
     if (attendanceConflicts.length) issues.push('考勤来源存在跨月归属冲突，请先核对原月、更正及已入薪差异');
     const policies = await tx.payrollPolicy.findMany({ where: { subjectId, domain, status: 'active', effectiveFrom: { lte: end } }, orderBy: { id: 'asc' } });
-    const employments = await payrollEmployments(tx, subjectId, month, domain);
+    const employments = await readArchivePayrollEmployments(tx, subjectId, month, domain, issues);
     const employees = [...new Set(employments.filter(row => domain === 'formal' || row.contractSubjectId === subjectId).map(row => row.userId))].sort();
     const standards = await tx.payrollStandard.findMany({ where: { subjectId, domain, employeeId: { in: employees }, status: 'active', effectiveFrom: { lte: end } }, orderBy: { id: 'asc' } });
     const releases = await tx.payrollParameterRelease.findMany({ where: { subjectId, domain, status: 'approved', OR: [
@@ -53,11 +55,17 @@ export class PayrollSourcesService implements PayrollSourceReader {
     const performanceFacts: Array<{ employeeId: string; cycleId: string; result: PayrollPerformanceSource }> = [];
     const manualPerformance: Array<{ employeeId: string; month: string; workDates: string[];
       entries: Array<{ policyId: string; amount: string; evidenceRef: string }> }> = [];
-    const payload = attendance?.payload as { days?: AttendanceDay[]; issues?: unknown[]; sync?: { complete?: boolean } } | undefined;
+    const payload = attendance?.payload as { days?: AttendanceDay[]; issues?: unknown[]; sync?: { complete?: boolean; coverage?: { employeeId: string; workDate: string; complete: boolean }[] } } | undefined;
     if (!attendance || attendance.status !== 'sealed' || !attendance.sealedHash || payload?.sync?.complete !== true
       || !Array.isArray(payload?.days) || !Array.isArray(payload?.issues) || payload.issues.length) issues.push('考勤尚未完成核对封账');
-    if (!employees.length) issues.push(domain === 'formal' ? '正式发薪人员范围待配置或当月没有已审有效任职人员' : '当月没有已生效的本主体任职范围');
+    if (!employees.length && !issues.length) issues.push('本公司当月没有有效任职人员');
+    if (employees.length && !matchesPayrollAttendanceRoster(employmentDays(employments, subjectId, month), payload)) {
+      issues.push('封账考勤与当月人员或任职日期不一致，请先核对变化并按更正流程处理');
+    }
     const effectivePolicyIds = new Set(payrollDays(month).flatMap(date => effectivePayrollParameters(policies, ruleLinks, payrollDate(date)).map(row => row.id)));
+    if (domain === 'formal' && [...effectivePolicyIds].some(id => !releases.some(release => release.ruleId === id))) {
+      issues.push('当月工资规则尚未完成审核，请补齐已审工资方案');
+    }
     const configs = policies.filter(row => effectivePolicyIds.has(row.id)).map(row => row.config as unknown as PayrollPolicyConfig);
     const paths = configs.map(config => ({ reviewers: Array.isArray(config?.reviewers) ? config.reviewers : [], approvers: Array.isArray(config?.approvers) ? config.approvers : [] }));
     const first = paths[0];

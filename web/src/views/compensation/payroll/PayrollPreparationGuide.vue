@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { monthlyOriginQuery } from '@/router/payroll-return-context';
 import { computed, ref, watch } from 'vue';
 import type { WorkspaceCompany } from './payroll-workspace';
 import PayrollTaskCounts from './PayrollTaskCounts.vue';
@@ -22,6 +23,14 @@ const guideTopic = computed(() => preparationTopics.find(topic => topic.key === 
 const guideTitle = computed(() => (guideTopic.value?.title || '提交资料与主管审核') + '办理说明');
 const guideActionable = computed(() => groups.value.find(group => group.key === guideKey.value)?.rows.some(row => row.canAct));
 watch(() => [props.suspended, props.companies.map(row => `${row.subject.id}:${row.summary?.month ?? ''}`).join('|')], () => { guideOpen.value = false; guideKey.value = ''; });
+function scheduleTarget(id: string) {
+  const company = props.companies.find(row => row.subject.id === id);
+  const month = company?.summary?.month;
+  if (company?.state !== 'ready' || company.summary?.subjectId !== id || !month || !company.subject.capabilities.some(cap => cap === 'attendance_edit' || cap === 'attendance_seal')) return;
+  return { path: '/payroll/schedules', query: {
+    subjectId: id, month, ...monthlyOriginQuery(month, 'prepare', props.companies.map(row => row.subject.id)),
+  } };
+}
 function openTask(item: PreparationTaskItem, group: string) {
   const current = currentPreparationTask(props.companies, item, props.suspended);
   if (current) emit('open-task', current, group);
@@ -39,7 +48,7 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
         <PayrollTaskSection :id="group.key === 'parameters' ? undefined : `preparation-body-${group.key}`" :title="group.title" :number="index + 1" :has-rows="true" :guide-label="group.title + '办理说明'" :guide-disabled="suspended" @guide="showGuide(group.key)">
           <template #summary>
             <el-tag v-if="group.reviewsClear" type="info" size="small">{{ group.rows.length }} 家公司无待审资料</el-tag>
-            <PayrollTaskCounts v-else-if="countsKnown" :pending="group.counts.pending" :complete="group.counts.complete" :other="group.counts.other" />
+            <PayrollTaskCounts v-else-if="countsKnown" :complete-label="group.key === 'roster' ? '已纳入' : undefined" :pending="group.counts.pending" :complete="group.counts.complete" :other="group.counts.other" />
             <span v-else class="task-meta">待核实</span>
           </template>
           <div v-for="row in group.rows" :key="row.subjectId" class="company-task payroll-task-row"
@@ -48,6 +57,7 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
             <div class="company-status"><el-tag :type="tone(row.status, row.decision)" size="small">{{ row.statusLabel }}</el-tag></div>
             <div class="company-detail">
               <p>{{ row.detail }}</p>
+              <p v-if="group.key === 'attendance' && row.status === 'complete'" class="task-meta">排班与审批差异请在考勤核对中单独查看。</p>
               <p v-if="row.handler || row.countText" class="task-meta">
                 <span v-if="row.handler">{{ row.decision === 'waiting' ? '等待' : '办理人' }}：{{ row.handler }}</span>
                 <span v-if="row.countText">{{ row.countText }}</span>
@@ -58,7 +68,9 @@ function tone(status: string, decision: string): 'success' | 'warning' | 'info' 
               <el-button v-if="row.item?.to" :key="row.item.id" :link="row.item.key !== 'calculation' || !row.canAct" type="primary"
                 :title="row.item.to.query.panel === 'roster' ? '查看本月发薪名单' : '在新标签页打开'"
                 :disabled="suspended" @click="openTask(row.item, group.key)">{{ row.actionLabel }}</el-button>
-              <span v-else class="task-meta no-action">—</span>
+              <span v-else-if="group.key !== 'attendance' || !scheduleTarget(row.subjectId)" class="task-meta no-action">—</span>
+              <RouterLink v-if="group.key === 'attendance' && !suspended && scheduleTarget(row.subjectId)"
+                :to="scheduleTarget(row.subjectId)!" target="_blank" rel="noopener noreferrer">月度排班</RouterLink>
               <el-button v-if="row.deductionView?.to" link type="primary" title="在新标签页打开" :disabled="suspended" @click="openTask(row.deductionView, group.key)">查看扣缴资料</el-button>
             </div>
           </div>

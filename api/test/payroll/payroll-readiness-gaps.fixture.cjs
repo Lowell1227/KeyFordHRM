@@ -74,6 +74,10 @@ async function identities(db, accounts) {
 
 async function seedGapsFixture(db, services, load) {
   const fixture = await identities(db, load('auth/test-accounts', 'TEST_ACCOUNT_MANIFEST'));
+  // Archive / shift tests exercise an unconfigured month, before any wage policy is published.
+  if (process.env.PAYROLL_ROSTER_FIXTURE === 'true') {
+    return require('./payroll-archive-roster.fixture.cjs').withFifthCompany(db, fixture);
+  }
   if (fixture.state === 'ready') return fixture;
   const { data, releases, batches, windows, sources, worker } = services;
   const actor = role => ({ id: fixture.actorIds[role] });
@@ -101,7 +105,6 @@ async function seedGapsFixture(db, services, load) {
     if (!window.revision) await windows.save({ subjectId, month, expectedRevision: 0,
       default: { day: 3, time: '18:00', reminderDays: 3 } }, editor);
     await publish('rule', 'ruleId', db.payrollPolicy, scope, () => data.saveRule({ subjectId, ...effective, config: {
-      employeeScope: { employeeIds: company.employees.map(employee => employee.id), evidenceRef: '虚构发薪归属确认' },
       fixedSalaryBasis: 'monthly_workdays', rounding: 'item_half_up', cutoverMonth: '2026-11',
       workCalendars: { [month]: { sourceVersion: `${task}:calendar`, evidenceRef: '虚构应出勤日历',
         days: days.map((workDate, i) => ({ workDate, units: i < 20 ? '1' : '0' })) } },

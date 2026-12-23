@@ -84,39 +84,6 @@ function selectedPolicies(policies: Policy[], releases: Link[], at: Date) {
   return effectivePayrollParameters(policies, releases.filter(row => row.ruleId).map(row => ({ parameterId: row.ruleId!, previousParameterId: row.previousParameterId })), at);
 }
 
-async function resolveFormalPayrollAssignments(tx: Reader, subjectId: string, month: string) {
-  const { start, end } = payrollMonth(month), { policies, releases } = await readReviewedPayrollScopePolicies(tx);
-  const own = policies.filter(row => row.subjectId === subjectId);
-  const scoped = new Map(policies.map(row => [row.id, scopeOf(row)]));
-  const subjects = [...new Set(policies.map(row => row.subjectId))].filter(id => id !== subjectId);
-  const timelines = subjects.map(id => policies.filter(row => row.subjectId === id));
-  const assignments = new Map<string, string[]>(), planned = new Map<string, { scope: PayrollEmployeeScope; others: PayrollEmployeeScope[] }>();
-  for (let day = +start; day <= +end; day += 86400000) {
-    const at = new Date(day), selected = selectedPolicies(own, releases, at);
-    if (selected.length > 1) throw new ConflictException('正式发薪人员范围的有效规则重叠，请核对');
-    const scope = scoped.get(selected[0]?.id);
-    if (!scope) continue;
-    const others = timelines.flatMap(rows => selectedPolicies(rows, releases, at).flatMap(row => scoped.get(row.id) ?? []));
-    planned.set(at.toISOString().slice(0, 10), { scope, others });
-  }
-  const scopes = [...new Set([...planned.values()].map(row => row.scope))];
-  // Explicit nominations must pass the same identity and employment checks as company rules.
-  const records = await readPayrollScopeCandidates(tx, month, scopes);
-  for (const { employeeId, workDate, employment } of payrollScopeEmploymentDays(records, month)) {
-    const rule = planned.get(workDate);
-    if (!rule || !payrollScopeMatches(rule.scope, employeeId, employment.contractSubjectId)) continue;
-    if (rule.others.some(scope => payrollScopeMatches(scope, employeeId, employment.contractSubjectId))) {
-      throw new ConflictException('同一员工同日存在多个发薪公司，请核对发薪归属后再办理');
-    }
-    assignments.set(employeeId, [...(assignments.get(employeeId) ?? []), workDate]);
-  }
-  return { assignments, records };
-}
-
-export async function readFormalPayrollAssignments(tx: Reader, subjectId: string, month: string) {
-  return (await resolveFormalPayrollAssignments(tx, subjectId, month)).assignments;
-}
-
 const employmentSelect = { id: true, userId: true, contractSubjectId: true, effectiveFrom: true, effectiveTo: true, createdAt: true,
   entryDate: true, leaveDate: true, employeeStatus: true, employeeNo: true,
   user: { select: { id: true, name: true, employeeNo: true } } } as const;
@@ -156,7 +123,11 @@ export function payrollScopeEmploymentDays(records: Awaited<ReturnType<typeof re
 
 export async function assertFormalPayrollRuleEmployments(tx: Reader, rule: Policy): Promise<void> {
   const config = rule.config as unknown as PayrollPolicyWithScope;
+  if (!config.employeeScope) return;
   const scope = normalizePayrollEmployeeScope(config.employeeScope), eligible = new Set<string>();
+  if (scope.excludedEmployeeIds?.length || scope.affiliationCompanyIds?.some(id => id !== rule.subjectId)) {
+    throw new ConflictException('旧规则包含人员排除或跨公司归属，请按本公司的员工档案重新制定工资方案');
+  }
   if (scope.affiliationCompanyIds?.length) {
     const companies = await tx.contractSubject.count({ where: { id: { in: scope.affiliationCompanyIds } } });
     if (companies !== scope.affiliationCompanyIds.length) throw new ConflictException('存在无效的归属公司，请核对公司目录');
@@ -166,15 +137,13 @@ export async function assertFormalPayrollRuleEmployments(tx: Reader, rule: Polic
     if (end < rule.effectiveFrom || rule.effectiveTo && start > rule.effectiveTo) continue;
     const records = await readPayrollScopeCandidates(tx, month, [scope]);
     for (const row of payrollScopeEmploymentDays(records, month, { from: rule.effectiveFrom, to: rule.effectiveTo })) {
+      if (scope.employeeIds.includes(row.employeeId) && row.employment.contractSubjectId !== rule.subjectId) {
+        throw new ConflictException('旧规则指定人员与档案所属公司不一致，请核对员工档案并更新工资方案');
+      }
       if (payrollScopeMatches(scope, row.employeeId, row.employment.contractSubjectId)) eligible.add(row.employeeId);
     }
   }
   if (scope.employeeIds.some(id => !eligible.has(id))) throw new ConflictException('已选发薪人员在规则日历有效期内没有有效任职，请核对人员和日期');
-}
-
-export async function readFormalPayrollEmployments(tx: Reader, subjectId: string, month: string) {
-  const { assignments, records } = await resolveFormalPayrollAssignments(tx, subjectId, month);
-  return records.filter(row => assignments.has(row.userId)).map(row => ({ ...row, payrollAssignment: { subjectId, workDates: assignments.get(row.userId)! } }));
 }
 
 // Use before the subject lock, inside the same Serializable publication transaction.
@@ -183,7 +152,7 @@ export function lockFormalPayrollScope(tx: Prisma.TransactionClient) {
 }
 
 export async function assertFormalPayrollScopeAvailable(tx: Reader, candidate: Policy, previousParameterId: string | null): Promise<void> {
-  const scope = normalizePayrollEmployeeScope((candidate.config as unknown as PayrollPolicyWithScope).employeeScope);
+  const scope = scopeOf(candidate);
   const current = await readReviewedPayrollScopePolicies(tx);
   const policies = [...current.policies.filter(row => row.id !== candidate.id), { ...candidate, status: 'active' }];
   const releases = [...current.releases, { ruleId: candidate.id, previousParameterId, parameterVersion: candidate.version,
@@ -199,6 +168,7 @@ export async function assertFormalPayrollScopeAvailable(tx: Reader, candidate: P
     const own = selectedPolicies(policies.filter(row => row.subjectId === candidate.subjectId), releases, new Date(day));
     if (!own.some(row => row.id === candidate.id)) continue;
     if (own.length !== 1) throw new ConflictException('本主体发薪规则生效区间重叠');
+    if (!scope) continue;
     for (const subject of subjects) if (subject !== candidate.subjectId) {
       const selected = selectedPolicies(policies.filter(row => row.subjectId === subject), releases, new Date(day));
       for (const row of selected) {

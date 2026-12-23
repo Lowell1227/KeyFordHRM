@@ -49,7 +49,7 @@ const dateContext = computed(() => personalLink.value
       ? actualPayDate.value === calculationDates.value[0]
         ? '已按核算发薪日匹配，不代表已经付款。'
         : `核算发薪日为 ${calculationDates.value[0]}，请选择本次核对的日期。`
-      : '请先核实发薪日。这里选择的日期仅用于匹配资料，不会修改核算记录。'));
+      : '请先核实发薪日，在工资计算记录中填写。这里选择的日期仅用于匹配资料，不会修改核算记录。'));
 const emptyText = computed(() => versionRange.value === 'applicable' && !actualPayDate.value ? '请先选择本次扣缴使用的发薪日' : '暂无对应扣缴资料');
 const filterEmployees = computed(() => {
   const people = new Map(employees.value.map(person => [person.id, person]));

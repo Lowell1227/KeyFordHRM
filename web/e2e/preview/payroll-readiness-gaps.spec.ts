@@ -70,7 +70,7 @@ test('含薪工资结构在真实参数表单中可选择', async ({ page }, tes
 
 test('考勤窗口显示同一截止且可打开按公司月份的配置', async ({ page }, testInfo) => {
   const [company] = await login(page);
-  await page.goto(`/payroll/attendance?subjectId=${company.id}&month=2026-10`);
+  await page.goto(`/payroll/attendance?subjectId=${company.id}&month=2026-10&view=summary`);
   const window = page.getByRole('region', { name: '考勤窗口' });
   await expect(window).toBeVisible();
   await expect(window).toContainText('补卡');

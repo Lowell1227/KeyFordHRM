@@ -3,6 +3,7 @@ import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router';
 import { useAuthStore } from '@/stores/auth.store';
 import { payrollError } from '@/api/payroll.api';
 import { payrollMonthlyApi } from '@/api/payroll-monthly.api';
+import type { PayrollCompanyInfo } from '@/types/payroll-monthly.types';
 import { usePayrollScope } from './usePayrollScope';
 import { monthlyCapabilities } from './payroll-monthly-presentation';
 import { isWorkspaceStage, preferredWorkspaceStage, type WorkspaceCompany, type WorkspaceStage } from './payroll-workspace';
@@ -13,8 +14,19 @@ export function usePayrollWorkspace() {
   const scope = usePayrollScope(monthlyCapabilities);
   const { month } = scope;
   const access = computed(() => auth.user?.payrollAccess);
-  const subjects = computed(() => access.value?.enabled
+  const authorized = computed(() => access.value?.enabled
     ? access.value.subjects.filter(subject => monthlyCapabilities.some(capability => subject.capabilities.includes(capability))) : []);
+  const directory = ref<PayrollCompanyInfo[]>([]);
+  const directoryLoading = ref(true), directoryError = ref('');
+  const companyOptions = computed(() => {
+    const summaries = new Map(directory.value.map(row => [row.id, row]));
+    return authorized.value.flatMap(subject => {
+      const entry = summaries.get(subject.id);
+      return entry ? [{ ...subject, ...entry }] : [];
+    }).sort((a, b) => (a.priority ?? Infinity) - (b.priority ?? Infinity) || a.name.localeCompare(b.name, 'zh-CN'));
+  });
+  const subjects = computed(() => companyOptions.value.filter(company => company.selectable));
+  const removedSelection = ref(false);
   const selection = ref<PayrollCompanySelection>(parseCompanySelection(route.query));
   const selectionHistory = ref<PayrollCompanySelectionHistory>({ past: [], future: [] });
   function clearSelectionHistory() { selectionHistory.value = { past: [], future: [] }; }
@@ -24,6 +36,7 @@ export function usePayrollWorkspace() {
   const selectedCompanyIds = computed({
     get: () => selection.value.kind === 'all' ? subjects.value.map(subject => subject.id) : selection.value.kind === 'selected' ? selection.value.ids : [],
     set: (ids: string[]) => {
+      removedSelection.value = false;
       const next = companySelectionFromIds(ids);
       if (next.kind === 'selected') selectionHistory.value = rememberCompanySelection(selectionHistory.value, selectedCompanyIds.value, next.ids, subjects.value.map(subject => subject.id));
       else clearSelectionHistory();
@@ -37,15 +50,15 @@ export function usePayrollWorkspace() {
   const queryError = computed(() => selection.value.kind === 'invalid' ? selection.value.error
     : route.query.month !== undefined && (typeof route.query.month !== 'string' || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(route.query.month))
       ? '工资月份格式无效，请重新选择月份' : '');
-  const filterError = computed(() => selection.value.kind === 'selected' && !selection.value.ids.length ? '请选择至少一家公司'
+  const filterError = computed(() => directoryLoading.value ? '' : directoryError.value || (!subjects.value.length && authorized.value.length ? '本月暂无发薪人员或工资记录' : selection.value.kind === 'selected' && !selection.value.ids.length ? (removedSelection.value ? '所选公司本月无资料或已失去授权，请重新选择' : '请选择至少一家公司')
     : access.value && !companySelectionAllowed(selection.value, subjects.value.map(subject => subject.id))
-      ? '当前账号没有所选发薪公司的薪酬授权，请选择已授权公司' : '');
+      ? '所选公司本月无资料或已失去授权，请重新选择' : ''));
   const error = computed(() => scope.error.value || queryError.value || filterError.value
     || (!access.value?.enabled && !scope.loading.value && !refreshing.value && !authorizing.value ? '当前账号没有可办理的薪酬授权，请重新核对' : ''));
   const visibleSubjects = computed(() => error.value || authorizing.value ? [] : subjects.value.filter(subject => selectedCompanyIds.value.includes(subject.id)));
-  const loading = computed(() => scope.loading.value || busy.value || refreshing.value || authorizing.value);
-  const suspended = computed(() => scope.loading.value || refreshing.value || authorizing.value || !!error.value);
-  const selectionHistoryLocked = computed(() => scope.loading.value || refreshing.value || authorizing.value || !!scope.error.value || !access.value?.enabled || route.name === 'PayrollMonthlyEmployeeDetail');
+  const loading = computed(() => directoryLoading.value || scope.loading.value || busy.value || refreshing.value || authorizing.value);
+  const suspended = computed(() => directoryLoading.value || scope.loading.value || refreshing.value || authorizing.value || !!error.value);
+  const selectionHistoryLocked = computed(() => directoryLoading.value || scope.loading.value || refreshing.value || authorizing.value || !!scope.error.value || !!directoryError.value || !access.value?.enabled || route.name === 'PayrollMonthlyEmployeeDetail');
   const undoSelection = computed(() => replayCompanySelection(selectionHistory.value, selectedCompanyIds.value, subjects.value.map(subject => subject.id), 'undo'));
   const redoSelection = computed(() => replayCompanySelection(selectionHistory.value, selectedCompanyIds.value, subjects.value.map(subject => subject.id), 'redo'));
   const canUndoCompanySelection = computed(() => !selectionHistoryLocked.value && !!undoSelection.value);
@@ -60,13 +73,59 @@ export function usePayrollWorkspace() {
   function undoCompanySelection() { restoreCompanySelection('undo'); }
   function redoCompanySelection() { restoreCompanySelection('redo'); }
   watch([() => auth.token, () => auth.user?.id,
-    () => JSON.stringify(subjects.value.map(subject => [subject.id, [...subject.capabilities].sort()]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))], clearSelectionHistory, { flush: 'sync' });
+    () => JSON.stringify(authorized.value.map(subject => [subject.id, [...subject.capabilities].sort()]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))))], clearSelectionHistory, { flush: 'sync' });
   watch(scope.error, value => { if (value) clearSelectionHistory(); }, { flush: 'sync' });
   let sequence = 0, disposed = false, syncingRoute = false, flight: Promise<void> | undefined;
   function clear() { sequence++; rows.value = []; busy.value = false; }
+  // A stale request must not hold the refresh button open after switching month or user.
+  function untilRangeChanges(read: Promise<void>, onCleanup: (invalidate: () => void) => void) {
+    return new Promise<void>((resolve, reject) => {
+      onCleanup(resolve);
+      read.then(resolve, reject);
+    });
+  }
+  let directoryFlight = Promise.resolve(), summaryFlight = Promise.resolve();
+  watch([month, access, authorizing, refreshing, () => auth.token, () => auth.user?.id], ([period, grants, pending, reloading], _, onCleanup) => {
+    let valid = true;
+
+    directory.value = [];
+    directoryError.value = '';
+    directoryLoading.value = true;
+    if (pending || reloading || !grants?.enabled || !/^[2-9]\d{3}-(0[1-9]|1[0-2])$/.test(period)) {
+      directoryLoading.value = false;
+      return;
+    }
+    directoryFlight = untilRangeChanges(readCompanyDirectory(period, () => valid), invalidate => {
+      onCleanup(() => { valid = false; invalidate(); });
+    });
+  }, { immediate: true, flush: 'sync' });
+  async function readCompanyDirectory(period: string, current: () => boolean) {
+    try {
+      const result = await payrollMonthlyApi.companies(period);
+      if (!current()) return;
+      const ids = new Set(result.companies.map(row => row.id));
+      if (result.month !== period || !authorized.value.every(row => ids.has(row.id))) {
+        directoryError.value = '公司范围已变化，请刷新授权';
+        return;
+      }
+      directory.value = result.companies;
+      if (selection.value.kind === 'selected' && selection.value.ids.length) {
+        const retained = selection.value.ids.filter(id => subjects.value.some(row => row.id === id));
+        if (retained.length < selection.value.ids.length) {
+          setSelection({ kind: 'selected', ids: retained });
+          removedSelection.value = true;
+        }
+      }
+    } catch (cause) {
+      const message = await payrollError(cause);
+      if (current()) directoryError.value = message || '公司范围读取失败，请刷新';
+    } finally { if (current()) directoryLoading.value = false; }
+  }
   const range = [month, selectedCompanyIds, subjects, access, error, authorizing, () => auth.token, () => auth.user?.id] as const;
   watch(range, clear, { flush: 'sync' });
-  watch(range, () => { if (!refreshing.value && !authorizing.value) void load(); });
+  watch(range, (_, __, onCleanup) => {
+    if (!refreshing.value && !authorizing.value) summaryFlight = untilRangeChanges(load(), onCleanup);
+  });
   watch(() => auth.payrollAccessSequence, () => { authorizing.value = true; clear(); }, { flush: 'sync' });
   watch(access, value => {
     authorizing.value = false;
@@ -127,7 +186,9 @@ export function usePayrollWorkspace() {
           refreshKey.value++;
           // Authorization is settled. Range changes may now replace a slow summary request.
           refreshing.value = false;
-          await load();
+          await directoryFlight;
+          await nextTick();
+          await summaryFlight;
         }
       } finally { refreshing.value = false; flight = undefined; }
     })();
@@ -135,6 +196,6 @@ export function usePayrollWorkspace() {
   }
   function selectStage(value: WorkspaceStage) { if (isWorkspaceStage(value)) stage.value = value; }
   onMounted(refresh);
-  return { access, subjects, month, selectedCompanyIds, allCompaniesSelected, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
+  return { access, subjects, companyOptions, removedSelection, directoryLoading, month, selectedCompanyIds, allCompaniesSelected, canUndoCompanySelection, canRedoCompanySelection, undoCompanySelection, redoCompanySelection, stage, rows, busy, refreshing, authorizing, loading, suspended, refreshKey,
     visibleSubjects, error, refresh, selectStage };
 }

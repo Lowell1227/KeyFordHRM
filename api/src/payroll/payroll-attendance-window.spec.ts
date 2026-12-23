@@ -15,7 +15,7 @@ const month = '2035-11';
 
 function sealFixture(time: string | null = null, sealed: Array<Record<string, unknown>> = [], audit: Array<Record<string, unknown>> = []) {
   const draft = { id: employeeId, subjectId, month, domain: 'formal', status: 'draft', version: 2,
-    payload: { days: [], issues: [], sync: { complete: true, coverage: [{ complete: true }] } }, sourceHash: 'a'.repeat(64), review: [] };
+    payload: { days: [{ employeeId, workDate: '2035-11-30', records: [] }], issues: [], sync: { complete: true, coverage: [{ employeeId, workDate: '2035-11-30', complete: true }] } }, sourceHash: 'a'.repeat(64), review: [] };
   const records = [...sealed];
   const plan = { revision: 5, default: { day: 5, time, reminderDays: 3 }, overrides: {} };
   const payrollAttendanceSnapshot = {
@@ -29,6 +29,9 @@ function sealFixture(time: string | null = null, sealed: Array<Record<string, un
     }),
   };
   const tx = { $queryRaw: jest.fn(), systemConfig: { findUnique: jest.fn().mockResolvedValue({ value: plan }) },
+    employmentRecord: { findMany: jest.fn(async () => [{ userId: employeeId, user: { id: employeeId, name: 'Fictional' },
+      contractSubjectId: subjectId, employeeStatus: 'active', effectiveFrom: new Date('2035-11-30'), effectiveTo: null }]) },
+    payrollPolicy: { findMany: jest.fn(async () => []) }, payrollParameterRelease: { findMany: jest.fn(async () => []) },
     payrollAttendanceSnapshot, payrollEvent: { create: jest.fn(), findMany: jest.fn().mockResolvedValue(audit) } };
   const prisma = { ...tx, $transaction: (fn: (value: typeof tx) => unknown) => fn(tx) };
   const access = { assert: jest.fn(), assertDomain: jest.fn().mockResolvedValue('formal'), maintenancePurpose: () => 'formal',

@@ -101,6 +101,7 @@ function fixture(t, name = 'PayrollMonthlyView.vue', overrides = {}, renderTempl
     '@/stores/auth.store': { useAuthStore: () => auth },
     '@/api/payroll.api': { payrollError: async error => error.response?.data?.message ?? error.message },
     '@/api/payroll-monthly.api': { payrollMonthlyApi: {
+      companies: async month => ({ month, companies: auth.user.payrollAccess.subjects.map(({id}, priority) => ({ id, priority, selectable: true, headcount: 1 })) }),
       monthly: async (id, month) => { calls.push(['monthly', id, month]); return api.monthly(id, month); },
       roster: input => api.roster(input),
     } }, '@element-plus/icons-vue': { ArrowRight: empty, Check: empty, RefreshRight: empty },
@@ -384,7 +385,7 @@ test('refresh is single-flight and a revoked explicit company requires a new aut
   f.auth.refreshPayload = () => access.promise;
   const a = f.state.refresh(), b = f.state.refresh(); assert.equal(a, b); assert.deepEqual(f.state.rows.value, []);
   access.resolve({ enabled: true, subjects: [{ id: '22222222-2222-4222-8222-222222222222', name: 'Fictional other payer', capabilities: ['payroll_edit'] }] });
-  await a; await flush(); assert.deepEqual(f.state.selectedCompanyIds.value, ['11111111-1111-4111-8111-111111111111']); assert.deepEqual(f.state.rows.value, []);
+  await a; await flush(); assert.deepEqual(f.state.selectedCompanyIds.value, []); assert.equal(f.state.removedSelection.value, true); assert.deepEqual(f.state.rows.value, []);
   assert.match(f.state.error.value, /授权/);
   f.state.selectedCompanyIds.value = ['22222222-2222-4222-8222-222222222222']; await flush(); assert.equal(f.state.rows.value[0].summary.subjectId, '22222222-2222-4222-8222-222222222222');
   assert.equal(f.calls.filter(row => row[0] === 'monthly' && row[1] === '22222222-2222-4222-8222-222222222222').length, 1);

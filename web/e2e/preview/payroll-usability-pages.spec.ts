@@ -193,7 +193,7 @@ test('UI: personal copy locks employee; approved shared rules clear personal fac
 
 test('UI: absence editor proposes evidence, sealer checks and creates a new version', async ({ page }, info) => {
   const f = await control('create', { scenario: 'absence' }), q = `?subjectId=${f.subjectId}&month=${f.month}`;
-  await login(page, f, 'hr', `/payroll/attendance${q}`);
+  await login(page, f, 'hr', `/payroll/attendance${q}&view=summary`);
   await page.getByRole('button', { name: '日明细', exact: true }).filter({ visible: true }).first().click();
   let day = page.getByRole('dialog').filter({ hasText: '缺勤' }).filter({ visible: true });
   await day.getByRole('button', { name: '提出缺勤核定', exact: true }).click();
@@ -201,7 +201,7 @@ test('UI: absence editor proposes evidence, sealer checks and creates a new vers
   await field(day, '缺勤核定依据').locator('textarea,input').fill('fictional schedule and verified absence evidence');
   await post(page, `/attendance/${f.absenceId}/absence`, () => day.getByRole('button', { name: '提出缺勤核定', exact: true }).click());
   await expect(day).toContainText('待封账'); await screenshot(page, info, 'absence-proposed');
-  await login(page, f, 'sealer', `/payroll/attendance${q}`);
+  await login(page, f, 'sealer', `/payroll/attendance${q}&view=summary`);
   await page.getByRole('button', { name: '日明细', exact: true }).filter({ visible: true }).first().click();
   day = page.getByRole('dialog').filter({ hasText: '缺勤' }).filter({ visible: true });
   const detail = await page.request.get(`/api/v1/payroll/attendance/${f.absenceId}/absence`, { headers: { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem('token'))}` } });
@@ -250,7 +250,7 @@ test('UI: absence editor proposes evidence, sealer checks and creates a new vers
 
 test('UI: scope difference recovery and opening correction display old/new audit', async ({ page }, info) => {
   const f = await control('create', { scenario: 'recovery' }), q = `?subjectId=${f.subjectId}&month=${f.month}`;
-  await login(page, f, 'sealer', `/payroll/attendance${q}`);
+  await login(page, f, 'sealer', `/payroll/attendance${q}&view=summary`);
   await page.getByRole('button', { name: '核对范围变化', exact: true }).click();
   const difference = page.getByRole('dialog').filter({ hasText: f.employee2Name }).filter({ visible: true });
   await expect(difference).toContainText(f.employee2Name);

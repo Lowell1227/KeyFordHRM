@@ -14,27 +14,21 @@ export function previousPayrollMonth(month: string): string | undefined {
 }
 
 export function payrollRosterReview(
-  month: string, current: MonthlyRosterRow[], previous: MonthlyRosterRow[],
-  employments: MonthlyRosterEmployment[], priorEmployments: MonthlyRosterEmployment[],
+  subjectId: string, current: MonthlyRosterRow[], previous: MonthlyRosterRow[],
+  employments: MonthlyRosterEmployment[],
 ) {
   const previousIncluded = new Map(previous.filter(row => row.status === 'included').map(row => [row.employeeId, row]));
   const employmentByEmployee = rosterEmployments(employments);
-  const priorEmploymentByEmployee = rosterEmployments(priorEmployments);
-  const inMonth = (date: Date | null) => date?.toISOString().startsWith(month);
+  const localDate = (row: MonthlyRosterRow, date: Date | null) => date && row.workDates.includes(date.toISOString().slice(0, 10));
   const rows: ReviewRow[] = current.map(row => {
     const before = previousIncluded.has(row.employeeId);
     const changes: string[] = [];
     if (row.status === 'included' && !before) changes.push('本月新增纳入');
     if (row.status !== 'included' && before) changes.push('上月纳入，本月需核对');
     if (row.relevantToSubject || row.suggestedByArchive || before) {
-      const records = employmentByEmployee.get(row.employeeId) ?? [];
-      const priorRecords = priorEmploymentByEmployee.get(row.employeeId) ?? [];
-      if (records.some(record => inMonth(record.entryDate))) changes.push('本月入职');
-      if (records.some(record => inMonth(record.leaveDate))) changes.push('本月离职');
-      const companies = new Set(records.flatMap(record => record.contractSubjectId ?? []));
-      const previousCompanies = new Set(priorRecords.flatMap(record => record.contractSubjectId ?? []));
-      if (companies.size > 1 || before && companies.size > 0 && previousCompanies.size > 0
-        && [...companies].some(company => !previousCompanies.has(company))) changes.push('任职公司变动');
+      const records = (employmentByEmployee.get(row.employeeId) ?? []).filter(record => record.contractSubjectId === subjectId);
+      if (records.some(record => localDate(row, record.entryDate))) changes.push('本月入职');
+      if (records.some(record => localDate(row, record.leaveDate))) changes.push('本月离职');
     }
     const sharedCandidate = !row.relevantToSubject && !row.suggestedByArchive && !before && (row.status === 'unassigned' || row.status === 'conflict');
     return { ...row, changeLabels: changes, sharedCandidate };

@@ -63,6 +63,21 @@ function fixture(t, type = 'table', options = {}) {
   return { calls, events, navigations, auth, props, route, get state() { return state; } };
 }
 
+test('a successful response still needs the monthly batch, version and employee count', async t => {
+  const f = fixture(t, 'table', { subjects: [company()], list: () => [batch()] });
+  const proof = { batchId: 'batch', versionId: 'version', people: 1, status: 'calculated' };
+  for (const mismatch of [{ batchId:'absent' }, { versionId:'replaced' }, { people:2 }, {status:'approved'}]) {
+    f.props.resultScopes = { [ID_A]: { ...proof, ...mismatch } };
+    await flush();
+    assert.equal(f.state.detailStates.value[ID_A], 'error');
+    assert.equal(f.state.rows.value.length, 0);
+  }
+  f.props.resultScopes = { [ID_A]: proof };
+  await flush();
+  assert.equal(f.state.detailStates.value[ID_A], 'ready');
+  assert.equal(f.state.rows.value.length, 1);
+});
+
 test('issue shortcuts use the monthly batch, deduplicate people and expire with authorization', async t => {
   const f = fixture(t, 'table', { subjects: [company()], list: () => [
     batch({ id: 'other' }, { result: { status: 'needs_review', issues: [] } }),

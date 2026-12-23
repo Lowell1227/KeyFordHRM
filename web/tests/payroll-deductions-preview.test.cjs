@@ -127,7 +127,7 @@ test('client money guard permits calendar-unit sums only, rejects monetary round
 
 test('deductions API carries only the optimistic token, explicit date and mode', async () => {
   const filename = path.join(web, 'src/api/payroll.api.ts'), calls = [], m = new Module(filename, module);
-  m.require = id => id === './http' ? { default: { post: (...args) => { calls.push(args); return Promise.resolve({}); } } } : require(id);
+  m.require = id => id === './payroll-change' ? { payrollSaved: value => value } : id === './http' ? { default: { post: (...args) => { calls.push(args); return Promise.resolve({}); } } } : require(id);
   m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText, filename);
   assert.equal(typeof m.exports.payrollApi.deductionsPreview, 'function');
   await m.exports.payrollApi.deductionsPreview('batch/a', { expectedVersion: 7, payDate: '2035-12-15', mode: 'missing' });

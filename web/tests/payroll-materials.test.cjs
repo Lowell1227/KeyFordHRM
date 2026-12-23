@@ -120,17 +120,17 @@ test('prefill keeps stable rules, trusts only this month’s full calendar and n
   const supplied = prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'operator');
   assert.equal(supplied.rule.effectiveFrom, '2037-02-01');
   assert.equal(supplied.rule.effectiveTo, undefined);
-  assert.deepEqual(supplied.rule.config.employeeScope, source.config.employeeScope);
+  assert.equal(supplied.rule.config.employeeScope, undefined);
   assert.deepEqual(supplied.rule.config.approvers, ['p']);
   assert.equal(supplied.rule.config.overtime.weekday, '1.5');
   assert.deepEqual(supplied.rule.config.performance, {});
   assert.deepEqual(supplied.rule.config.workCalendars, {});
   source.config.employeeScope.excludedEmployeeIds = ['a'];
-  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'operator').scope, false);
+  assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'operator').rule.config.employeeScope, undefined);
   assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', operators, 'p').path, false);
   assert.equal(prefillRuleDraft(blank, source, '2037-01', '2037-02', [], 'operator').path, false);
   const same = prefillRuleDraft(blank, source, '2037-01', '2037-01', operators, 'operator');
-  assert.deepEqual(same.rule.config.employeeScope, source.config.employeeScope);
+  assert.equal(same.rule.config.employeeScope, undefined);
   assert.deepEqual(same.rule.config.workCalendars, { '2037-01': calendar });
   same.rule.config.workCalendars['2037-01'].days[0].units = '1';
   assert.equal(calendar.days[0].units, '0');
@@ -151,14 +151,17 @@ test('withdraw entry needs exactly one pending own application matching company,
 });
 
 async function view(t, options = {}) {
-  const writes = [], navigations = [], confirmations = [];
+  const writes = [], navigations = [], confirmations = [], rosterReads = [], legacyReads = [];
   const route = vue.reactive({ query: { subjectId: 'subject', month: '2037-01', ...options.query } });
   const scope = { subjects: vue.ref([{ id: 'subject', name: 'Fictional company', capabilities: ['payroll_edit'] }]), subjectId: vue.ref('subject'), month: vue.ref('2037-01'),
     has: () => true, error: vue.ref(''), loading: vue.ref(false), refreshAccess: async () => {} };
   const api = {
-    standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async () => [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
+    standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (subject, month) => {
+      rosterReads.push([subject, month]);
+      return options.employees?.(subject, month) ?? [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }];
+    },
     operators: async () => options.operators ?? [{ id: 'p', name: 'Fictional final approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
-    employeeScopeCandidates: async () => options.candidates ?? [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }],
+    employeeScopeCandidates: async (...args) => { legacyReads.push(args); return []; },
     materialUsage: async () => options.usage ?? { subjectId: 'subject', month: '2037-01', records: [], timelines: [] },
     parameterReleases: async () => options.releases ?? [],
     createRule: async (value, redo) => { writes.push({ value: clone(value), redo: clone(redo ?? null) }); if (options.rejectSave) throw new Error('Fictional conflict'); return rule({ ...value, id: 'new-rule', status: 'draft', version: 2 }); },
@@ -176,7 +179,7 @@ async function view(t, options = {}) {
   const effect = vue.effectScope(); t.after(() => effect.stop());
   const vm = effect.run(() => component.setup({}, { expose() {} }));
   await vm.load(); await flush();
-  return { vm, writes, navigations, confirmations, scope, route };
+  return { vm, writes, navigations, confirmations, scope, route, rosterReads, legacyReads };
 }
 
 test('restore returns nested fields to editor opening values and never changes saved records', async t => {
@@ -186,7 +189,9 @@ test('restore returns nested fields to editor opening values and never changes s
   vm.rule.value.config.approvers = ['changed']; vm.rule.value.config.workCalendars['2037-01'].days[0].units = '0';
   vm.fields.approvers = 'Fictional validation'; vm.formError.value = 'Fictional error';
   await vm.restoreForm(); await flush();
-  assert.deepEqual(vm.rule.value.config, saved.config); assert.equal(vm.formError.value, ''); assert.deepEqual(vm.fields, {});
+  const { employeeScope, ...editableConfig } = saved.config;
+  assert.ok(employeeScope, 'the old snapshot still holds its original nominations');
+  assert.deepEqual(vm.rule.value.config, editableConfig); assert.equal(vm.formError.value, ''); assert.deepEqual(vm.fields, {});
   assert.equal(writes.length, 0); assert.equal(confirmations.length, 1); assert.deepEqual(saved, original);
   assert.equal(vm.redoSource.value.id, saved.id);
 });
@@ -205,51 +210,62 @@ test('new material drawer carries in its company and month and refuses to save a
   assert.equal(writes.length, 0);
 });
 
-test('first rule suggests the exact same archive company, without treating that suggestion as confirmed or selecting people individually', async t => {
-  const candidates = [{ id: 'a', affiliationCompanyIds: ['subject'] },
-    { id: 'b', affiliationCompanyIds: ['another-company'] },
-    { id: 'c', affiliationCompanyIds: ['subject'], unavailableReason: 'Fictional archive conflict' }];
-  const { vm, writes } = await view(t, { candidates });
+test('a first rule uses the company archive and saves without a legacy employee selection', async t => {
+  const { vm, writes, rosterReads, legacyReads } = await view(t);
   vm.edit('rule'); await flush();
-  const getScope = () => vm.rule.value.config.employeeScope;
-  assert.deepEqual(getScope(), { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
+  assert.deepEqual(rosterReads, [['subject', '2037-01']]);
+  assert.deepEqual(vm.employees.value.map(person => person.id), ['a']);
   assert.deepEqual(vm.rule.value.config.approvers, ['p']);
   assert.equal(vm.rule.value.effectiveTo, undefined);
   assert.equal(vm.formDirty.value, false);
-  assert.equal(vm.canConfirmCompanyScope.value, true);
-  vm.confirmCompanyScope();
-  assert.match(getScope().evidenceRef, /员工档案/);
-  vm.updateEmployeeScope({ ...getScope(), employeeIds: ['b'] });
-  assert.equal(getScope().evidenceRef, '');
-  await vm.restoreForm(); await flush();
-  assert.deepEqual(getScope(), { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
-  assert.equal(writes.length, 0);
+  assert.equal(vm.rule.value.config.employeeScope, undefined);
+  vm.rule.value.config.workCalendars = clone(rule().config.workCalendars);
+  await vm.save();
+  assert.equal(writes.length, 1, JSON.stringify(vm.fields));
+  assert.equal(writes[0].value.subjectId, 'subject');
+  assert.equal(Object.hasOwn(writes[0].value.config, 'employeeScope'), false);
+  assert.deepEqual(legacyReads, []);
 });
 
-test('a historical individual scope never silently broadens and a sole self approver gives no default', async t => {
-  const candidates = [{ id: 'a', affiliationCompanyIds: ['subject'] }];
+test('an old individual scope is never inherited and a sole self approver gives no default', async t => {
   const self = { id: 'operator', capabilities: ['payroll_approve'] };
-  const old = rule({ effectiveFrom: '2036-09-01', effectiveTo: '2036-09-30' });
-  const { vm } = await view(t, { rules: [old], candidates, operators: [self] });
+  const old = rule({ effectiveFrom: '2036-09-01', effectiveTo: '2036-09-30' }), original = clone(old);
+  const { vm, writes, legacyReads } = await view(t, { rules: [old], operators: [self] });
   vm.edit('rule'); await flush();
   assert.equal(vm.rule.value.config.employeeScope, undefined);
   assert.deepEqual(vm.rule.value.config.approvers, []);
-  assert.equal(vm.canApplyCompanyScope.value, true);
-  vm.applyCompanyScope();
-  assert.deepEqual(vm.rule.value.config.employeeScope, { employeeIds: [], affiliationCompanyIds: ['subject'], evidenceRef: '' });
+  await vm.save();
+  assert.match(vm.fields.approvers, /审批人/);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(old, original);
+  assert.deepEqual(legacyReads, []);
 });
 
-test('a late payroll archive response cannot replace a manually chosen scope', async t => {
-  let resolveCandidates;
-  const candidates = new Promise(resolve => { resolveCandidates = resolve; });
-  const { vm } = await view(t, { candidates });
-  vm.edit('rule'); await flush();
-  const manual = { employeeIds: ['b'], affiliationCompanyIds: ['other-company'], evidenceRef: 'Fictional group approval' };
-  vm.updateEmployeeScope(manual);
-  resolveCandidates([{ id: 'a', affiliationCompanyIds: ['subject'] }, { id: 'b', affiliationCompanyIds: ['other-company'] }]);
-  await flush();
-  assert.deepEqual(vm.rule.value.config.employeeScope, manual);
-  assert.equal(vm.formDirty.value, true);
+test('archive lookup failure preserves manual input and retry saves the draft using this month only', async t => {
+  let reads = 0;
+  const { vm, writes, rosterReads, legacyReads } = await view(t, { employees: async () => {
+    if (++reads === 2) throw new Error('Fictional roster unavailable');
+    return [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }];
+  } });
+  vm.edit('rule'); vm.rule.value.config.workCalendars = clone(rule().config.workCalendars);
+  vm.addMapping(); await flush();
+  const mapping = vm.mappings.value[0];
+  mapping.manualAmounts = { a: '111.20' }; mapping.evidenceRef = 'Fictional confirmation';
+  assert.match(vm.manualPeopleState(mapping.month).error, /unavailable/);
+  await vm.save();
+  assert.equal(writes.length, 0); assert.equal(vm.open.value, true);
+  assert.match(vm.fields['performance.0.people'], /重新读取/);
+  await vm.loadManualPeople(mapping.month, true); await flush();
+  assert.equal(vm.manualPeopleState(mapping.month).error, '');
+  assert.deepEqual(mapping.manualAmounts, { a: '111.20' });
+  assert.equal(mapping.evidenceRef, 'Fictional confirmation');
+  await vm.save();
+  assert.equal(writes.length, 1, JSON.stringify(vm.fields));
+  assert.equal(vm.open.value, false);
+  assert.deepEqual(writes[0].value.config.performance['2037-01'].manualAmounts, { a: '111.20' });
+  assert.equal(Object.hasOwn(writes[0].value.config, 'employeeScope'), false);
+  assert.deepEqual(rosterReads.slice(0, 3), Array(3).fill(['subject', '2037-01']));
+  assert.deepEqual(legacyReads, []);
 });
 
 test('redo passes optimistic replacement only for own editable drafts and failed saves keep the editor and original intact', async t => {
@@ -257,12 +273,13 @@ test('redo passes optimistic replacement only for own editable drafts and failed
   const { vm, writes } = await view(t, { rules: [saved], rejectSave: true });
   vm.redoDraft('rule', { ...saved, createdById: 'other' }); assert.equal(vm.open.value, false);
   vm.redoDraft('rule', { ...saved, status: 'pending' }); assert.equal(vm.open.value, false);
-  vm.redoDraft('rule', saved); await flush(); await vm.loadScopePeople(); await vm.save();
+  vm.redoDraft('rule', saved); await flush(); await vm.save();
   assert.equal(writes.length, 1, JSON.stringify({ fields: vm.fields, error: vm.formError.value }));
+  assert.equal(Object.hasOwn(writes[0].value.config, 'employeeScope'), false);
   assert.deepEqual(writes[0].redo, { replacesDraftId: saved.id, expectedVersion: saved.version });
   assert.equal(vm.open.value, true); assert.match(vm.formError.value, /conflict/); assert.equal(vm.redoSource.value.id, saved.id);
   assert.deepEqual(saved, original);
-  vm.edit('rule', saved); await flush(); await vm.loadScopePeople(); await vm.save();
+  vm.edit('rule', saved); await flush(); await vm.save();
   assert.equal(writes[1].redo, null, 'ordinary copying must never archive the copied source');
 });
 

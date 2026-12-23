@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { projectPayrollMonthlyRoster } from './payroll-monthly-roster';
 
-const subject = randomUUID(), otherSubject = randomUUID(), company = randomUUID(), otherCompany = randomUUID();
+const subject = randomUUID(), otherSubject = randomUUID(), company = subject, otherCompany = randomUUID();
 const person = randomUUID(), missing = randomUUID(), excluded = randomUUID(), elsewhere = randomUUID();
 const date = (value: string) => new Date(`${value}T00:00:00.000Z`);
 const employment = (id: string, companyId: string | null = company, extra: object = {}): any => ({
@@ -20,11 +20,11 @@ function fixture() {
 }
 
 describe('monthly payroll roster explanation', () => {
-  it('exposes missing affiliations and explicit exclusions without counting another payer as our workforce', () => {
+  it('flags a conflicting exclusion and missing company without counting another company', () => {
     const result = projectPayrollMonthlyRoster(fixture());
-    expect(result.map(row => [row.employeeId, row.status]).sort()).toEqual([[person, 'included'], [missing, 'unassigned'], [excluded, 'excluded']].sort());
+    expect(result.map(row => [row.employeeId, row.status]).sort()).toEqual([[person, 'included'], [missing, 'unassigned'], [excluded, 'conflict']].sort());
     expect(result.find(row => row.employeeId === person)?.workDates).toHaveLength(31);
-    expect(result.find(row => row.employeeId === missing)?.reason).toContain('归属');
+    expect(result.find(row => row.employeeId === missing)?.reason).toContain('所属公司');
   });
   it('does not disclose unassigned or unrelated people to a subject-only reader', () => {
     const result = projectPayrollMonthlyRoster({ ...fixture(), includeUnassigned: false });
@@ -47,27 +47,38 @@ describe('monthly payroll roster explanation', () => {
     const result = projectPayrollMonthlyRoster(s).find(row => row.employeeId === person)!;
     expect(result.status).toBe('conflict'); expect(JSON.stringify(result)).not.toContain(otherSubject);
   });
-  it('does not revive an expired predecessor or silently skip an explicitly expected employee', () => {
+  it('keeps all archive days when a successor expires without reviving any old exclusion', () => {
     const s = fixture(), old = s.policies[0];
     const next = policy(subject, { employeeIds: [person] }, { effectiveFrom: date('2026-10-10'), effectiveTo: date('2026-10-15') });
+    old.config.employeeScope.excludedEmployeeIds = [person];
     s.policies = [old, next]; (s.releases as any[]).push({ ruleId: next.id, previousParameterId: old.id });
     const result = projectPayrollMonthlyRoster(s).find(row => row.employeeId === person)!;
-    expect(result.workDates).toHaveLength(15); expect(result.status).toBe('unassigned');
+    expect(result.workDates).toHaveLength(31); expect(result.status).toBe('conflict');
+    s.employments = [employment(person, company, { entryDate: date('2026-10-16') })];
+    expect(projectPayrollMonthlyRoster(s)[0].status).toBe('included');
   });
-  it('keeps a named employee missing approved employment as a visible conflict, not a silent omission', () => {
+  it('never discovers employees through an old nomination without a valid archive period', () => {
     const s = fixture(); s.policies = [policy(subject, { employeeIds: [person] })]; s.employments = [];
-    const result = projectPayrollMonthlyRoster({ ...s, people: [{ id: person, name: 'Fictional missing history', employeeNo: 'F001' }] });
-    expect(result).toHaveLength(1); expect(result[0].status).toBe('conflict'); expect(result[0].reason).toContain('任职');
+    expect(projectPayrollMonthlyRoster(s)).toEqual([]);
   });
-  it('does not infer a payer from the employee contract when there is no reviewed scope', () => {
+  it('includes local active employees before a wage policy exists', () => {
     const s = fixture(); s.policies = [];
-    expect(projectPayrollMonthlyRoster(s).every(row => row.status === 'unassigned')).toBe(true);
-    expect(projectPayrollMonthlyRoster({ ...s, includeUnassigned: false })).toEqual([]);
+    const rows = projectPayrollMonthlyRoster({ ...s, includeUnassigned: false });
+    expect(rows.map(row => row.employeeId).sort()).toEqual([person, excluded].sort());
+    expect(rows.every(row => row.status === 'included' && row.workDates.length === 31)).toBe(true);
+  });
+  it('shows only local dates of a transfer and uses the local employee number', () => {
+    const s = fixture(); s.policies = [];
+    s.employments = [employment(person, subject, { effectiveTo: date('2026-10-03'), employeeNo: 'LOCAL' }),
+      employment(person, otherSubject, { effectiveFrom: date('2026-10-04'), employeeNo: 'OTHER' })];
+    const result = projectPayrollMonthlyRoster(s);
+    expect(result).toMatchObject([{ employeeNo: 'LOCAL', status: 'conflict', workDates: ['2026-10-01','2026-10-02','2026-10-03'] }]);
+    expect(JSON.stringify(result)).not.toContain(otherSubject);
+    expect(JSON.stringify(result)).not.toContain('OTHER');
   });
   it('distinguishes a global historical conflict from a conflict in the reviewed subject scope', () => {
     const s = fixture(); s.employments.push(employment(elsewhere, otherCompany));
-    const global = projectPayrollMonthlyRoster(s).find(row => row.employeeId === elsewhere)!;
-    expect(global).toMatchObject({ status: 'conflict', relevantToSubject: false, workDates: [] });
+    expect(projectPayrollMonthlyRoster(s).find(row => row.employeeId === elsewhere)).toBeUndefined();
     s.employments.push(employment(person, company));
     expect(projectPayrollMonthlyRoster(s).find(row => row.employeeId === person)).toMatchObject({ status: 'conflict', relevantToSubject: true });
   });

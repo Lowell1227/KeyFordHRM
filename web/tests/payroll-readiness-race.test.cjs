@@ -215,17 +215,39 @@ test('default scope does not follow query changes or move an open maintenance dr
   assert.equal(writes[0].body.effectiveFrom, '2037-01-01');
 });
 
-test('a failed candidate read from a closed draft cannot clear the next company spinner or poison its options', async t => {
+test('a failed archive lookup from a closed draft cannot clear the new company spinner or poison its manual options', async t => {
   const f = fixture(t, 'standards'), old = deferred(), latest = deferred(); await flush();
-  f.api.employeeScopeCandidates = subjectId => subjectId === A ? old.promise : latest.promise;
-  f.parent.edit('rule'); const first = f.parent.loadScopePeople();
+  const month = '2037-02', reads = [];
+  f.api.employees = (subjectId, period) => {
+    if (period !== month) return Promise.resolve([]);
+    reads.push([subjectId, period]);
+    return subjectId === A ? old.promise : latest.promise;
+  };
+  f.parent.edit('rule'); const first = f.parent.loadManualPeople(month);
   await f.parent.closeForm(false); f.parent.subjectId.value = B; f.parent.edit('rule');
-  const second = f.parent.loadScopePeople();
-  old.reject(new Error('Old candidate failure')); await first;
-  assert.equal(f.parent.scopeLoading.value, true); assert.equal(f.parent.scopeError.value, '');
+  const second = f.parent.loadManualPeople(month);
+  old.reject(new Error('Old roster failure')); await first;
+  const current = () => f.parent.manualPeopleState(month);
+  assert.equal(current().loading, true); assert.equal(current().error, '');
+  assert.deepEqual(current().employees, []);
   latest.resolve([{ id: 'current', name: 'Fictional current person', employeeNo: 'F002' }]); await second;
-  assert.deepEqual(f.parent.scopePeople.value.map(row => row.id), ['current']);
-  assert.equal(f.parent.scopeLoading.value, false); assert.equal(f.parent.scopeError.value, '');
+  assert.deepEqual(reads, [[A, month], [B, month]]);
+  assert.deepEqual(current().employees.map(row => row.id), ['current']);
+  assert.equal(current().loading, false); assert.equal(current().error, '');
+});
+
+test('a late success cannot undo a roster retry for the same company and month', async t => {
+  const f = fixture(t, 'standards'), old = deferred(), latest = deferred(); await flush();
+  const month = '2037-02';
+  let attempts = 0;
+  f.api.employees = () => (++attempts === 1 ? old : latest).promise;
+  f.parent.edit('rule'); const first = f.parent.loadManualPeople(month);
+  const second = f.parent.loadManualPeople(month, true);
+  latest.resolve([{ id: 'eligible', name: 'Fictional eligible person' }]); await second;
+  old.resolve([{ id: 'transferred', name: 'Fictional former employee' }]); await first;
+  assert.equal(attempts, 2);
+  assert.deepEqual(f.parent.manualPeopleState(month).employees.map(row => row.id), ['eligible']);
+  assert.equal(f.parent.manualPeopleState(month).loading, false);
 });
 
 test('reopening a signoff starts a new discard confirmation even when the opinion text is identical', async t => {

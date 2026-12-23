@@ -34,8 +34,10 @@ function stepKey(company: WorkspaceCompany, stage: PayrollTaskStage): string {
     : stage === 'check' || company.summary?.purpose === 'reconciliation' ? 'reconciliation' : 'results';
 }
 function validLink(to: PayrollMonthlyLink | null, company: WorkspaceCompany, key: string): to is PayrollMonthlyLink {
-  const sections = key === 'results' ? ['results'] : key === 'calculation' ? ['batches'] : ['batches', 'approvals'];
+  const sections = key === 'results' ? ['results', 'batches'] : key === 'calculation' ? ['batches'] : ['batches', 'approvals'];
   return !!to && typeof to.label === 'string' && !!to.label.trim() && typeof to.path === 'string'
+    && (key !== 'results' || !to.path.startsWith('/payroll/batches') ||
+      (company.subject.capabilities.some(cap => ['payroll_view', 'payroll_edit'].includes(cap)) && /^\/payroll\/batches\/[\w-]+$/.test(to.path)))
     && sections.some(section => to.path === `/payroll/${section}` || new RegExp(`^/payroll/${section}/[^/?#]+$`).test(to.path))
     && !!to.query && typeof to.query === 'object' && !Array.isArray(to.query) && Object.values(to.query).every(value => typeof value === 'string')
     && to.query.subjectIds === undefined && (to.query.subjectId === undefined || to.query.subjectId === company.subject.id)
@@ -75,7 +77,7 @@ function hasResultOnly(company: WorkspaceCompany): boolean {
     && steps.find(step => step.key === 'calculation')!.to!.path === path.replace('/results/', '/batches/');
 }
 function calculationGuidance(company: WorkspaceCompany, base: StageCompanyRow, issueCounts?: PayrollIssueCounts): StageCompanyRow | undefined {
-  if (!hasNextStageSource(company, 'calculation', ['pending', 'blocked'])) return;
+  if (!hasNextStageSource(company, 'calculation', ['pending', 'blocked', 'complete'])) return;
   const calculation = company.summary!.steps.find(step => step.key === 'calculation')!;
   if (calculation.to!.path === '/payroll/batches') {
     if (company.subject.capabilities.includes('payroll_edit') && !preparationHasCalculation([company])) {
@@ -86,6 +88,8 @@ function calculationGuidance(company: WorkspaceCompany, base: StageCompanyRow, i
   const issueCount = issueCounts?.[company.subject.id];
   if (!issueCount || !Number.isSafeInteger(issueCount) || issueCount < 1) return;
   const canAct = company.subject.capabilities.includes('payroll_edit');
+  if (calculation.status === 'complete') return { ...base, status: 'blocked', statusLabel: '待核对', issueCount, canAct,
+    detail: `${issueCount} 人的结果或来源待核实，请查看问题及当前批次状态。` };
   return { ...base, status: 'blocked', statusLabel: canAct ? '待我办理' : '仅查看', canAct, issueCount,
     detail: canAct ? `${issueCount} 人待核对，处理后重新核算。` : `${issueCount} 人待核对，由工资经办人处理。` };
 }
@@ -182,7 +186,7 @@ function hasNextStageSource(company: WorkspaceCompany, key: string, statuses: Pa
   const steps = company.summary!.steps.filter(step => step.key === key);
   if (steps.length !== 1 || !statuses.includes(steps[0]!.status) || !validLink(steps[0]!.to, company, key)) return false;
   const step = steps[0]!, path = step.to!.path;
-  const capabilities = key === 'results' ? ['payroll_view', 'payroll_export', 'payroll_settle']
+  const capabilities = key === 'results' ? path.startsWith('/payroll/batches/') ? ['payroll_edit', 'payroll_view'] : ['payroll_view', 'payroll_export', 'payroll_settle']
     : path === '/payroll/approvals' || path.startsWith('/payroll/approvals/') ? ['payroll_review', 'payroll_approve']
       : ['payroll_view', 'payroll_edit'];
   return company.subject.capabilities.some(capability => capabilities.includes(capability));
@@ -210,9 +214,9 @@ export function payrollStageNext(companies: WorkspaceCompany[], stage: Workspace
   const hasPendingCalculation = companies.some(company => company.summary!.steps.some(step =>
     step.key === 'calculation' && ['pending', 'blocked', 'waiting'].includes(step.status)));
   const calculated = everySource('calculation', ['complete']);
-  if (!calculated && (stage === 'calculate' || (stage === 'check' && !allHistorical))) {
+  if ((!calculated && stage === 'calculate') || (stage === 'check' && !allHistorical)) {
     const rows = companies.map(company => stageCompanyState(company, stage, issueCounts));
-    if (rows.some(row => row.issueCount)) return blocked(rows.some(row => row.issueCount && row.canAct)
+    if (rows.some(row => row.issueCount)) return blocked(calculated ? '当前批次仍有人员待核对，请先查看问题。' : rows.some(row => row.issueCount && row.canAct)
       ? '请点「查看问题」，处理后重新核算。' : '可查看待核问题，等待经办人处理。');
     if (rows.some(row => row.showPreparation)) return blocked('请先在「准备资料」核对缺项和发薪日。');
   }
