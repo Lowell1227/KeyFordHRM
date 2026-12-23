@@ -266,10 +266,10 @@ describe('PayrollDataService focused regressions', () => {
     const preview = setup(), input: any = request('untrusted-evidence'); input.dingtalk = evidence; input.sourceEvidence = evidence;
     expect((await preview.service.sync(input, actor)).payload).not.toHaveProperty('dingtalk');
   });
-  it('does not use contract employment as a formal payer scope when no reviewed assignment exists', async () => {
+  it('discovers local employees before a wage rule exists', async () => {
     const s = setup(); s.access.maintenancePurpose.mockReturnValue('formal');
     s.access.assertDomain.mockImplementation(async () => 'formal');
-    await expect(s.service.employees(subject, month, actor)).resolves.toEqual([]);
+    expect((await s.service.employees(subject, month, actor)).map(row => row.id)).toEqual(['employee-a', 'employee-b']);
   });
   it('lists minimal employee-scope candidates only for subject payroll editors who can maintain HR archives', async () => {
     const s = setup();
@@ -279,7 +279,7 @@ describe('PayrollDataService focused regressions', () => {
     await expect(s.service.employeeScopeCandidates(other, month, hr)).rejects.toThrow(ForbiddenException);
     s.state.employments[0].contractSubjectId = other;
     const result = await s.service.employeeScopeCandidates(subject, month, hr);
-    expect(result).toHaveLength(2); expect(result[0]).toEqual({ id: 'employee-a', name: 'employee-a', employeeNo: 'employee-a', affiliationCompanyIds: [other] });
+    expect(result).toEqual([{ id: 'employee-b', name: 'employee-b', employeeNo: 'employee-b', affiliationCompanyIds: [subject] }]);
     expect(JSON.stringify(result)).not.toContain('privateWage');
   });
   it('limits formal candidates to employee archives while keeping historical resignations and isolated fixtures', async () => {
@@ -328,13 +328,39 @@ describe('PayrollDataService focused regressions', () => {
     }
     expect(s.tx.payrollPolicy.create).not.toHaveBeenCalled();
   });
-  it('uses reviewed formal assignments for employee lists even when contract subjects differ', async () => {
+  it('does not let old nominations disclose employees now belonging to another company', async () => {
     const s = formalSetup(), before = JSON.stringify(s.state.employments);
     s.state.employments[0].contractSubjectId = other;
     const employees = await s.service.employees(subject, month, actor);
-    expect(employees.map(row => row.id).sort()).toEqual([...s.ids].sort());
+    expect(employees.map(row => row.id)).toEqual([s.ids[1]]);
     expect(s.state.employments[0].contractSubjectId).toBe(other);
     expect(JSON.stringify(s.state.employments.slice(1))).toBe(JSON.stringify(JSON.parse(before).slice(1)));
+  });
+  it('rejects legacy manual reassignment and accepts own-company manual performance without an employee list', async () => {
+    const s = formalSetup(), [id, foreign] = s.ids;
+    s.state.employments[1].contractSubjectId = other;
+    const source = { subjectId: subject, effectiveFrom: '2026-11-01' };
+    const manual = (employeeId: string) => ({ performance: { [month]: { sourceKind: 'manual',
+      manualAmounts: { [employeeId]: '10' }, evidenceRef: 'Fictional' } } });
+    await expect(s.service.saveRule({ ...source, config: s.state.policies[0].config }, actor)).rejects.toThrow(/改派/);
+    await expect(s.service.saveRule({ ...source, config: manual(foreign) }, actor)).rejects.toThrow(/有效任职/);
+    await expect(s.service.saveRule({ ...source, config: manual(id) }, actor)).resolves.toMatchObject({ subjectId: subject });
+    expect(s.state.policies.at(-1).config).not.toHaveProperty('employeeScope');
+  });
+  it('rejects copying a former employee manual amount to a new payroll rule', async () => {
+    const s = formalSetup(), id = s.ids[0];
+    s.state.policies[0].config.performance = { [month]: { sourceKind: 'manual', manualAmounts: { [id]: '10' }, evidenceRef: 'Fictional' } };
+    s.state.releases[0].snapshotHash = payrollHash(payrollParameterDefinition('rule', s.state.policies[0]));
+    s.state.employments[0].contractSubjectId = other;
+    await expect(s.service.clone('rule', 'scope', actor)).rejects.toThrow(/有效任职/);
+    expect(s.tx.payrollPolicy.create).not.toHaveBeenCalled();
+  });
+  it('refuses sealing a draft if the current workforce no longer matches all its days', async () => {
+    const s = setup();
+    const draft = await s.service.sync(request(), actor);
+    s.state.employments.pop();
+    await expect(s.service.seal(draft.id, draft.version, actor)).rejects.toThrow(/覆盖不一致/);
+    expect(s.state.snapshots[0].status).toBe('draft');
   });
   it('isolates an overlapping candidate without hiding the conflict or blocking unrelated candidates', async () => {
     const s = setup(), hr = { ...actor, sysRole: 'hr_user', hrCapabilities: ['employee_archive_edit'] } as AuthUser;
@@ -342,7 +368,7 @@ describe('PayrollDataService focused regressions', () => {
     const before = clone(s.state);
     const result = await s.service.employeeScopeCandidates(subject, month, hr);
     expect(result).toHaveLength(2);
-    expect(result.find(row => row.id === 'employee-a')).toMatchObject({ unavailableReason: '任职记录冲突，请先核对员工档案' });
+    expect(result.find(row => row.id === 'employee-a')).toMatchObject({ unavailableReason: '同日任职记录重叠，请先核对员工档案' });
     expect(result.find(row => row.id === 'employee-b')).toEqual({ id: 'employee-b', name: 'employee-b', employeeNo: 'employee-b', affiliationCompanyIds: [subject] });
     expect(s.state).toEqual(before); expect(JSON.stringify(result)).not.toContain('privateWage');
   });

@@ -61,7 +61,7 @@ function formalRuleSetup() {
   s.rows.push(row); s.access.assertDomain.mockResolvedValue('formal');
   s.model.findFirst.mockImplementation(async ({ where }: any) => s.rows.find(row => row.status === 'active' && row.subjectId === where.subjectId && row.domain === where.domain) ?? null);
   Object.assign(s.model, { findMany: jest.fn(async ({ where }: any) => s.rows.filter(row => row.status === 'active' && row.domain === where.domain && (!where.subjectId || row.subjectId === where.subjectId))) });
-  const employments: any[] = [{ id: 'employment', userId: person, effectiveFrom: date('2036-11-01'), effectiveTo: null, entryDate: date('2036-11-01'), leaveDate: null, employeeStatus: 'active', user: { id: person, name: 'Fictional', employeeNo: 'FICT' } }];
+  const employments: any[] = [{ id: 'employment', userId: person, contractSubjectId: 'subject', effectiveFrom: date('2036-11-01'), effectiveTo: null, entryDate: date('2036-11-01'), leaveDate: null, employeeStatus: 'active', user: { id: person, name: 'Fictional', employeeNo: 'FICT' } }];
   s.tx.employmentRecord = { findMany: jest.fn(async () => employments) };
   return { ...s, row, person, employments, submitRule: () => s.service.submit('rule', row.id, 1, hr) };
 }
@@ -110,6 +110,7 @@ describe('payroll parameters require the submitting HR direct manager', () => {
   });
   it('rechecks all explicit rule identities including manual performance before publishing a frozen snapshot', async () => {
     const s = formalRuleSetup(), additional = randomUUID();
+    s.employments.push({ ...s.employments[0], id: 'additional-job', userId: additional, user: { id: additional, name: 'Fictional' } });
     s.row.config.performance = { '2036-11': { sourceKind: 'manual', manualAmounts: { [additional]: '10' }, evidenceRef: 'Fictional' } };
     const request = await s.submitRule(), frozen = JSON.stringify(request.snapshot);
     s.tx.user.count.mockResolvedValue(1);
@@ -119,9 +120,25 @@ describe('payroll parameters require the submitting HR direct manager', () => {
     expect(s.row.status).toBe('pending');
     expect(JSON.stringify(s.requests[0].snapshot)).toBe(frozen);
   });
-  it('requires an explicit formal payer scope at submission rather than approving a contract-derived default', async () => {
+  it('rechecks manual wages at submission and publication after archive changes', async () => {
     const s = formalRuleSetup(); delete s.row.config.employeeScope;
-    await expect(s.submitRule()).rejects.toThrow(ConflictException); expect(s.requests).toHaveLength(0);
+    s.row.config.performance = { '2036-11': { sourceKind: 'manual', manualAmounts: { [s.person]: '10' }, evidenceRef: 'Fictional' } };
+    s.employments[0].contractSubjectId = 'other';
+    await expect(s.submitRule()).rejects.toThrow(/有效任职/);
+    expect(s.requests).toHaveLength(0);
+    s.employments[0].contractSubjectId = 'subject';
+    const request = await s.submitRule();
+    s.employments[0].contractSubjectId = 'other';
+    await expect(s.decide(request.id)).rejects.toThrow(/有效任职/);
+    expect(s.requests[0].status).toBe('pending');
+    expect(s.events.some(row => row.action === 'parameter_published')).toBe(false);
+  });
+  it('approves an archive-based wage rule without requiring a separate employee list', async () => {
+    const s = formalRuleSetup(); delete s.row.config.employeeScope;
+    const request = await s.submitRule();
+    expect(request.status).toBe('pending');
+    expect((await s.decide(request.id)).status).toBe('approved');
+    expect((request.snapshot as any).config).not.toHaveProperty('employeeScope');
   });
   it('does not submit a selected conflicting employment even when the caller bypasses the disabled candidate', async () => {
     const s = formalRuleSetup(); s.employments.push({ ...s.employments[0], id: 'overlap' });
@@ -133,6 +150,12 @@ describe('payroll parameters require the submitting HR direct manager', () => {
     await expect(s.decide(request.id)).rejects.toThrow(ConflictException);
     expect(s.row.status).toBe('pending'); expect(s.requests[0].status).toBe('pending');
     expect(s.events.some(row => row.action === 'parameter_published')).toBe(false);
+  });
+  it('cannot publish a legacy employee list after an archive transfer to a different company', async () => {
+    const s = formalRuleSetup(), request = await s.submitRule();
+    s.employments[0].contractSubjectId = 'other';
+    await expect(s.decide(request.id)).rejects.toThrow(/档案所属公司/);
+    expect(s.requests[0].status).toBe('pending');
   });
   it('rejects selected people without an employment in the effective calendar rather than publishing an empty payer scope', async () => {
     const s = formalRuleSetup(); s.employments[0].effectiveFrom = date('2037-01-01');
@@ -250,8 +273,8 @@ describe('payroll parameters require the submitting HR direct manager', () => {
     Object.assign(s.requests[0], { kind: 'rule', snapshot: { config: { employeeScope: { employeeIds: ['scope-employee'], evidenceRef: 'Fictional payer confirmation' }, performance: {} } } });
     s.tx.user.findMany = jest.fn(async () => [{ id: 'scope-employee', name: 'Fictional scoped employee', employeeNo: 'SCOPED' }, { id: 'unrelated', name: 'Must not be returned', employeeNo: 'OTHER' }]);
     const result = await s.service.list('subject', manager) as any[];
-    expect(result.find(row => row.id === request.id).scopeEmployees).toEqual([{ id: 'scope-employee', name: 'Fictional scoped employee', employeeNo: 'SCOPED' }]);
-    expect(s.tx.user.findMany).toHaveBeenCalledWith({ where: { id: { in: ['scope-employee'] } }, select: { id: true, name: true, employeeNo: true } });
+    expect(result.find(row => row.id === request.id).scopeEmployees).toEqual([{ id: 'scope-employee', name: 'Fictional scoped employee', employeeNo: null }]);
+    expect(s.tx.user.findMany).toHaveBeenCalledWith({ where: { id: { in: ['scope-employee'] } }, select: { id: true, name: true } });
   });
   it('uses the server-selected formal domain for both reviewer qualification and list queries', async () => {
     const s = fixture(); await s.submit();

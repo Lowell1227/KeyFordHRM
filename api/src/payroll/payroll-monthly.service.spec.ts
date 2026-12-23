@@ -16,7 +16,7 @@ function setup(caps = ['payroll_edit'], archive = true) {
   const policy: any = { id: randomUUID(), subjectId: subject, domain: 'formal', status: 'active', version: 1,
     effectiveFrom: date('2026-10-01'), effectiveTo: null, config: { employeeScope: { employeeIds: [employee], evidenceRef: 'Fictional payroll scope' } } };
   const release = { ruleId: policy.id, previousParameterId: null, parameterVersion: 1, snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) };
-  const employment: MonthlyRosterEmployment = { id: randomUUID(), userId: employee, contractSubjectId: other, effectiveFrom: date('2026-10-01'), effectiveTo: null,
+  const employment: MonthlyRosterEmployment = { id: randomUUID(), userId: employee, contractSubjectId: subject, effectiveFrom: date('2026-10-01'), effectiveTo: null,
     entryDate: date('2026-10-01'), leaveDate: null, createdAt: date('2026-01-01'), employeeStatus: 'active', employeeNo: 'F001',
     user: { id: employee, name: 'Fictional employee', employeeNo: 'F001' } };
   const db: any = { user: { findFirst: jest.fn(async () => person), findMany: jest.fn(async () => [employment.user]) },
@@ -26,6 +26,7 @@ function setup(caps = ['payroll_edit'], archive = true) {
   db.payrollDeductionProfile = { findMany: jest.fn(async () => []) };
   db.payrollAttendanceSnapshot = { findFirst: jest.fn(async () => null) };
   db.payrollBatch = { findMany: jest.fn(async () => []) };
+  db.payrollPayslipPublication = { findMany: jest.fn(async () => []) };
   db.systemConfig = { findMany: jest.fn(async () => []) };
   const events: any[] = [];
   db.payrollEvent = { findFirst: jest.fn(async () => events.at(-1) ?? null),
@@ -41,6 +42,19 @@ function setup(caps = ['payroll_edit'], archive = true) {
     readiness: jest.fn(async () => ({ ready: false })) };
   const readiness: any = { comparisonSummary: jest.fn(async () => ({ total: 1, missing: 1, unexplained: 0, ready: false, revision: 0 })) };
   return { db, access, readiness, person, policy, release, employment, service: new PayrollMonthlyService(db, access, readiness) };
+}
+function approvedVersion() {
+  const approvalPath = [randomUUID(), randomUUID()];
+  return { id: randomUUID(), version: 2, status: 'approved', payDate: date('2026-11-05'), issues: [], netSnapshot: netSnapshot(),
+    submittedById: randomUUID(), approvalPath, approvalStep: 2, reviewerCount: 1, approvedAt: date('2026-11-01'), voidedAt: null,
+    decisions: approvalPath.map((actorId, step) => ({ actorId, step, action: 'approve' })) };
+}
+function resultFixture(s: ReturnType<typeof setup>, paid = 0, unpaid = 1, cancelled = 0) {
+  const version = approvedVersion();
+  s.access.readiness.mockResolvedValue({ ready: true, firstMonth: '2026-10' });
+  s.access.assertFormalPayrollReady = jest.fn().mockResolvedValue(undefined);
+  s.db.$queryRaw.mockResolvedValue([{ id: version.id, total: paid + unpaid + cancelled, paid, unpaid, cancelled }]);
+  return version;
 }
 function netSnapshot() {
   const amounts = { gross: '100.00', socialInsurance: '10.00', housingFund: '5.00', incomeTax: '2.00', net: '83.00' };
@@ -100,6 +114,68 @@ function signedRequest() {
   record.requestHash = payrollReadinessRequestHash(record);
   return { key: `payroll_readiness_request:${id}`, value: record };
 }
+
+describe('monthly company choices', () => {
+  const month = '2026-10';
+  function companySetup() {
+    const s = setup();
+    const ids = [subject, other, randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    const names = ['改名后的公司', '凡思堡', '北京孚德', '协程', '第五家', '审批公司'];
+    const subjects = ids.map((id, index) => ({ id, name: names[index],
+      capabilities: index === 5 ? ['payroll_approve'] : index === 4 ? ['attendance_edit'] : ['payroll_edit'] }));
+    s.access.getAccess.mockResolvedValue({ enabled: true, subjects });
+    s.db.contractSubject = { findMany: jest.fn(async () => subjects.map((row, index) => ({
+      ...row, internalCompany: index === 0 ? 'fuede' : null,
+    }))) };
+    s.db.systemConfig.findUnique = jest.fn(async () => null);
+    for (const key of ['payrollAttendanceSnapshot', 'payrollScheduleDay', 'payrollAttendanceSyncJob', 'payrollAdjustment', 'payrollOpeningBalance']) {
+      s.db[key] = { ...s.db[key], findMany: jest.fn(async () => []) };
+    }
+    return { ...s, ids, subjects };
+  }
+  it('counts each person once per authorized company including transfers, pending work and extra companies', async () => {
+    const s = companySetup();
+    const [a,b,c,d,e,f] = s.ids;
+    s.db.employmentRecord.findMany.mockResolvedValue([s.employment, s.employment,
+      { ...s.employment, contractSubjectId: b }, { ...s.employment, contractSubjectId: d, leaveDate: date('2026-09-30') },
+      { ...s.employment, contractSubjectId: e }, { ...s.employment, contractSubjectId: f }]);
+    s.db.payrollBatch.findMany.mockResolvedValue([{ subjectId: c }]);
+    const result = await s.service.companies({ month }, s.person as any);
+    expect(result).toEqual({ month, companies: [
+      { id: a, headcount: 1, selectable: true, priority: 0 }, { id: b, headcount: 1, selectable: true, priority: 1 },
+      { id: c, headcount: 0, selectable: true, priority: 2 }, { id: d, headcount: 0, selectable: false, priority: 3 },
+      { id: e, headcount: 1, selectable: true, priority: null }, { id: f, headcount: null, selectable: true, priority: null },
+    ] });
+    expect(s.db.employmentRecord.findMany).toHaveBeenCalledTimes(1);
+    const { where, select } = s.db.employmentRecord.findMany.mock.calls[0][0];
+    expect(where.user).toEqual({ accountType: 'employee', deletedAt: null });
+    expect(where.AND[1].contractSubjectId.in).toEqual([a,b,c,d,e]);
+    expect(select).not.toHaveProperty('user');
+    expect(s.db.payrollPolicy.findMany).not.toHaveBeenCalled();
+    s.db.payrollParameterRelease.findMany.mockResolvedValue([{ subjectId: d }]);
+    expect((await s.service.companies({ month }, s.person as any)).companies[3].selectable).toBe(true);
+  });
+  it('honors configured IDs over names and retains a schedule without querying wages for an attendance-only role', async () => {
+    const s = companySetup(), id = s.ids[4];
+    s.access.getAccess.mockResolvedValue({ enabled: true, subjects: [s.subjects[4]] });
+    s.db.systemConfig.findUnique.mockResolvedValue({ value: [randomUUID(), id] });
+    s.db.employmentRecord.findMany.mockResolvedValue([]);
+    s.db.payrollScheduleDay.findMany.mockResolvedValue([{ subjectId: id }]);
+    expect((await s.service.companies({ month }, s.person as any)).companies).toEqual([{ id, headcount: 0, selectable: true, priority: 1 }]);
+    expect(s.db.payrollBatch.findMany).not.toHaveBeenCalled();
+    expect(s.db.payrollParameterRelease.findMany).not.toHaveBeenCalled();
+  });
+  it('reads no people or records for an approval-only role and rejects lost access during a read', async () => {
+    const s = companySetup(), grant = { enabled: true, subjects: [s.subjects[5]] };
+    s.access.getAccess.mockResolvedValue(grant);
+    expect((await s.service.companies({ month }, s.person as any)).companies[0].headcount).toBeNull();
+    expect(s.db.employmentRecord.findMany).not.toHaveBeenCalled();
+    expect(s.db.payrollBatch.findMany).not.toHaveBeenCalled();
+    s.access.getAccess.mockResolvedValueOnce(grant).mockResolvedValue({ enabled: true, subjects: [] });
+    await expect(s.service.companies({ month }, s.person as any)).rejects.toThrow(ForbiddenException);
+    await expect(s.service.companies({ month }, s.person as any)).rejects.toThrow(ForbiddenException);
+  });
+});
 
 describe('monthly payroll access and roster paging', () => {
   it('returns exact totals and a valid last page without a hidden 500-row cap', async () => {
@@ -166,8 +242,7 @@ describe('monthly roster review and confirmation', () => {
 
   it('surfaces first-month additions, shared candidates and approved month-specific scope separately', async () => {
     const s = setup(), id = randomUUID();
-    s.db.employmentRecord.findMany.mockImplementation(async (input: any) => input.where.AND.some((part: any) => part.userId)
-      ? [s.employment] : [s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
+    s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: id, contractSubjectId: null,
         user: { id, name: 'Fictional shared candidate', employeeNo: 'OWNER-UNASSIGNED' } }]);
     const result = await s.service.roster({ ...query, status: 'changes' }, s.person as any);
     expect(result.rows).toEqual([
@@ -176,22 +251,27 @@ describe('monthly roster review and confirmation', () => {
     expect(result).toMatchObject({ changeCount: 1, total: 1, pendingCount: 1, summary: { unassigned: 0 } });
     expect(result.confirmation).toMatchObject({ state: 'pending', canConfirm: true });
   });
-  it('groups effective archive matches before paging without making them payable or repeating other companies', async () => {
+  it('groups active archive records before paging without an approved policy or exposing another company', async () => {
     const s = setup(), local = randomUUID(), unknown = randomUUID();
     s.access.getAccess.mockResolvedValue({ enabled: true, subjects: [subject, other].map(id => ({ id, capabilities: ['payroll_edit'] })) });
     s.db.payrollPolicy.findMany.mockResolvedValue([]);
-    s.db.employmentRecord.findMany.mockResolvedValue([s.employment,
+    s.db.employmentRecord.findMany.mockResolvedValue([{ ...s.employment, contractSubjectId: other },
       { ...s.employment, userId: local, contractSubjectId: subject, employeeStatus: 'resigned', leaveDate: date('2026-10-15'),
         user: { id: local, name: 'Local', employeeNo: 'LOCAL' } },
       { ...s.employment, userId: unknown, contractSubjectId: null, user: { id: unknown, name: 'Unknown', employeeNo: 'UNKNOWN' } }]);
     const result = await s.service.roster({ ...query, status: 'changes', pageSize: 1, page: 3 }, s.person as any);
-    expect(result).toMatchObject({ page: 1, total: 1, changeCount: 1, suggestedCount: 1, pendingCount: 1,
-      summary: { included: 0, unassigned: 1 }, confirmation: { canConfirm: false },
-      rows: [{ employeeId: local, status: 'unassigned', suggestedByArchive: true, sharedCandidate: false, workDates: [] }] });
+    expect(result).toMatchObject({ page: 1, total: 1, changeCount: 1, suggestedCount: 0, pendingCount: 1,
+      summary: { included: 1, unassigned: 0 }, confirmation: { canConfirm: true },
+      rows: [{ employeeId: local, status: 'included', sharedCandidate: false, assignmentSource: 'company' }] });
+    expect(result.rows[0].workDates).toHaveLength(15);
     expect(JSON.stringify(result)).not.toContain(other);
     const pending = await s.service.roster({ ...query, scope: 'pending' }, s.person as any);
     expect(pending).toMatchObject({ total: 1, rows: [{ employeeId: unknown, action: { path: '/users' } }] });
-    expect((await s.service.board(query, s.person as any)).roster).toMatchObject({ included: 0, unassigned: 1, suggestedCount: 1, pendingCount: 1 });
+    const board = await s.service.board(query, s.person as any);
+    expect(board.roster).toMatchObject({ included: 1, unassigned: 0, suggestedCount: 0, pendingCount: 1 });
+    expect(board.steps.find(row => row.key === 'standards')).toMatchObject({
+      count: null, status: 'blocked', to: { label: '补公司计薪规则', query: { tab: 'rules' } },
+    });
   });
   it('does not restore a filtered user from an explicitly named rule', async () => {
     const s = setup();
@@ -200,9 +280,10 @@ describe('monthly roster review and confirmation', () => {
     const result = await s.service.roster(query, s.person as any);
     expect(result.rows).toEqual([]);
     expect(result.confirmation.canConfirm).toBe(false);
-    expect(s.db.user.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ accountType: 'employee', deletedAt: null }) }));
+    expect(s.db.user.findMany).not.toHaveBeenCalled();
+    expect(s.db.employmentRecord.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ user: { accountType: 'employee', deletedAt: null } }) }));
   });
-  it('does not re-suggest a person explicitly excluded by another payer, even when the archive matches', async () => {
+  it('does not allow exclusions in another company to suppress a local archive employee', async () => {
     const s = setup();
     s.employment.contractSubjectId = subject;
     const policy = { ...s.policy, subjectId: other, config: { employeeScope: { employeeIds: [],
@@ -210,15 +291,24 @@ describe('monthly roster review and confirmation', () => {
     s.db.payrollPolicy.findMany.mockResolvedValue([policy]);
     s.db.payrollParameterRelease.findMany.mockResolvedValue([{ ...s.release, snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) }]);
     const result = await s.service.roster(query, s.person as any);
-    expect(result).toMatchObject({ rows: [], pendingCount: 0, suggestedCount: 0 });
+    expect(result).toMatchObject({ rows: [{ employeeId: employee, status: 'included' }], pendingCount: 0, suggestedCount: 0 });
   });
-  it('keeps transfers with multiple archive affiliations in the shared directory only', async () => {
+  it('keeps transfers in each company as a blocking conflict, never in the shared directory', async () => {
     const s = setup();
     s.db.payrollPolicy.findMany.mockResolvedValue([]);
-    s.db.employmentRecord.findMany.mockResolvedValue([{ ...s.employment, effectiveTo: date('2026-10-10') },
-      { ...s.employment, contractSubjectId: subject, effectiveFrom: date('2026-10-11'), id: randomUUID() }]);
-    expect(await s.service.roster(query, s.person as any)).toMatchObject({ rows: [], pendingCount: 1, suggestedCount: 0 });
-    expect(await s.service.roster({ ...query, scope: 'pending' }, s.person as any)).toMatchObject({ total: 1, rows: [{ employeeId: employee }] });
+    s.db.employmentRecord.findMany.mockResolvedValue([{ ...s.employment, contractSubjectId: other, effectiveTo: date('2026-10-10'),
+      leaveDate: date('2026-10-10'), employeeNo: 'FOREIGN' },
+      { ...s.employment, contractSubjectId: subject, effectiveFrom: date('2026-10-11'), id: randomUUID(), employeeNo: null,
+        user: { ...s.employment.user, employeeNo: 'OTHER_NUMBER' } }]);
+    const transfer = await s.service.roster(query, s.person as any);
+    expect(transfer).toMatchObject({ rows: [{ employeeId: employee, status: 'conflict', action: { path: '/users' } }],
+      confirmation: { canConfirm: false }, pendingCount: 0, suggestedCount: 0 });
+    expect(transfer.rows[0].workDates).toHaveLength(21);
+    expect(transfer.rows[0].changeLabels).toEqual([]);
+    expect(transfer.rows[0].employeeNo).toBeNull();
+    expect(JSON.stringify(transfer)).not.toContain('OTHER_NUMBER');
+    expect(JSON.stringify(transfer)).not.toContain(other);
+    expect(await s.service.roster({ ...query, scope: 'pending' }, s.person as any)).toMatchObject({ total: 0, rows: [] });
   });
 
   it('keeps a removal visible only in the comparison view and out of current totals', async () => {
@@ -251,12 +341,12 @@ describe('monthly roster review and confirmation', () => {
       AND: [{ metadata: { path: ['domain'], equals: 'formal' } }, { metadata: { path: ['month'], equals: query.month } }],
     }) }));
     s.employment.contractSubjectId = randomUUID();
-    expect((await s.service.roster(query, actor as any)).confirmation).toMatchObject({ state: 'changed', canConfirm: true });
+    expect((await s.service.roster(query, actor as any)).confirmation).toMatchObject({ state: 'changed', canConfirm: false });
     await expect(s.service.confirmRoster(input, actor as any)).rejects.toBeInstanceOf(ConflictException);
     expect(s.db.payrollEvent.create).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects formal test identity, missing approved scope, and same-company conflicts', async () => {
+  it('rejects formal test identity and same-company conflicts even when no wage rule exists', async () => {
     const s = setup();
     const form = (result: { sourceHash: string }) => ({ subjectId: subject, month: query.month, sourceHash: result.sourceHash });
     const actor = { ...s.person, loginMode: 'formal' } as const;
@@ -368,15 +458,15 @@ describe('monthly payroll board projection', () => {
     expect(result.steps.find(row => row.key === 'parameters')).toMatchObject({ status: 'pending', count: 1,
       to: { path: '/payroll/parameter-reviews', query: { releaseId: id, month: '2026-10', subjectId: subject } } });
   });
-  it.each([false, true])('keeps unrelated candidate problems visible but blocks only a subject conflict (%s)', async ownConflict => {
+  it.each([false, true])('hides another company conflict and blocks only a local conflict (%s)', async ownConflict => {
     const s = setup(), unrelated = randomUUID(), missing = randomUUID();
-    const rows = [s.employment, ...[1, 2].map(() => ({ ...s.employment, id: randomUUID(), userId: unrelated,
+    const rows = [s.employment, ...[1, 2].map(() => ({ ...s.employment, id: randomUUID(), userId: unrelated, contractSubjectId: other,
       user: { id: unrelated, name: 'Fictional unrelated', employeeNo: 'F002' } })),
       { ...s.employment, id: randomUUID(), userId: missing, contractSubjectId: null, user: { id: missing, name: 'Fictional unassigned', employeeNo: 'F003' } }];
     if (ownConflict) rows.push({ ...s.employment, id: randomUUID() });
     s.db.employmentRecord.findMany.mockResolvedValue(rows);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
-    expect(result.roster).toMatchObject({ conflict: ownConflict ? 1 : 0, unassigned: 0, pendingCount: 2 });
+    expect(result.roster).toMatchObject({ conflict: ownConflict ? 1 : 0, unassigned: 0, pendingCount: 1 });
     expect(result.steps.find(row => row.key === 'roster')).toMatchObject({ status: ownConflict ? 'blocked' : 'complete', count: ownConflict ? 1 : 0 });
     if (!ownConflict) expect(result.blockedReasons.some(reason => reason.includes('候选'))).toBe(false);
   });
@@ -416,7 +506,7 @@ describe('monthly payroll board projection', () => {
     const s = setup(['payroll_edit', 'payroll_review']), id = randomUUID();
     s.db.payrollBatch.findMany.mockResolvedValue([{ id, purpose: 'formal', status: 'pending', versions: [{
       id: randomUUID(), status: 'pending', payDate: date('2026-11-05'), issues: [], netSnapshot: null,
-      approvalPath: [hr, randomUUID()], reviewerCount: 1, approvalStep: 0,
+      approvalPath: [hr, randomUUID()], reviewerCount: 1, approvalStep: 0, submittedById: randomUUID(), version: 1,
     }] }]);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
     expect(result.nextAction?.path).toBe(`/payroll/approvals/${id}`);
@@ -426,12 +516,15 @@ describe('monthly payroll board projection', () => {
     s.db.payrollBatch.findMany.mockResolvedValue([
       { id: randomUUID(), purpose: 'formal', status: 'pending', versions: [{ id: randomUUID(), status: 'pending',
         approvalPath: [hr, randomUUID()], approvalStep: 0, reviewerCount: 1, payDate: date('2026-11-05') }] },
-      { id, purpose: 'formal', status: 'approved', versions: [{ id: randomUUID(), status: 'approved',
-        approvalPath: [randomUUID(), randomUUID()], approvalStep: 2, reviewerCount: 1, payDate: date('2026-11-05') }] },
+      { id, purpose: 'formal', status: 'approved', versions: [resultFixture(s)] },
     ]);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
-    expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: 'pending', to: { path: `/payroll/results/${id}` } });
-    expect(result.nextAction?.path).toBe(`/payroll/results/${id}`);
+    const settle = capability === 'payroll_settle';
+    expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: settle ? 'pending' : 'waiting', to: { path: `/payroll/results/${id}` } });
+    expect(result.nextAction?.path).toBe(settle ? `/payroll/results/${id}` : undefined);
+    expect(result.batchProgress).toMatchObject([{ batchId: id, payslip: null, payment: { count: 1, status: settle ? 'pending' : 'waiting' } }]);
+    expect(s.db.payrollBatch.findMany.mock.calls[0][0].select.versions.select.payslipPublication).toBeUndefined();
+    expect(s.db.payrollPayslipPublication.findMany).not.toHaveBeenCalled();
     expect(result.steps.some(row => row.key === 'approval')).toBe(false);
     expect(s.db.payrollBatch.findMany.mock.calls[0][0].select.versions.select).toMatchObject({ netSnapshot: false, issues: false });
     expect(s.db.payrollStandard.findMany).not.toHaveBeenCalled(); expect(s.db.payrollDeductionProfile.findMany).not.toHaveBeenCalled();
@@ -442,13 +535,14 @@ describe('monthly payroll board projection', () => {
       const s = setup(caps, false), draftId = randomUUID(), approvedId = randomUUID();
       s.db.payrollBatch.findMany.mockResolvedValue([
         { id: draftId, purpose: 'formal', status: 'draft', versions: [] },
-        { id: approvedId, purpose: 'formal', status: 'approved', versions: [{ id: randomUUID(), status: 'approved',
-          approvalPath: [randomUUID(), randomUUID()], approvalStep: 2, reviewerCount: 1, payDate: date('2026-11-05'), netSnapshot: netSnapshot() }] },
+        { id: approvedId, purpose: 'formal', status: 'approved', versions: [resultFixture(s)] },
       ]);
       const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
-      expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: 'pending',
-        to: { path: `/payroll/results/${approvedId}`, query: { subjectId: subject, month: '2026-10' } } });
-      if (caps.some(cap => ['payroll_settle', 'payroll_export'].includes(cap))) expect(result.nextAction?.path).toBe(`/payroll/results/${approvedId}`);
+      const settle = caps.includes('payroll_settle'), editable = caps.includes('payroll_edit');
+      const path = `/payroll/${settle ? 'results' : 'batches'}/${approvedId}`;
+      expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: settle || editable ? 'pending' : 'waiting',
+        to: { path, query: { subjectId: subject, month: '2026-10' } } });
+      if (settle || editable) expect(result.nextAction?.path).toBe(path);
       if (caps.some(cap => ['payroll_view', 'payroll_edit'].includes(cap))) {
         expect(result.steps.find(row => row.key === 'calculation')?.to?.path).toBe(`/payroll/batches/${draftId}`);
         expect(result.steps.find(row => row.key === 'approval')?.status).not.toBe('complete');
@@ -465,7 +559,7 @@ describe('monthly payroll board projection', () => {
       { id: randomUUID(), purpose: 'formal', status: 'calculated', versions: [version('calculated')] },
       { id: randomUUID(), purpose: 'formal', status: 'approved', versions: [version('returned')] },
       { id: randomUUID(), purpose: 'formal', status: 'closed', versions: [version('approved')] },
-      { id: approvedId, purpose: 'formal', status: 'approved', versions: [version('approved')] },
+      { id: approvedId, purpose: 'formal', status: 'approved', versions: [resultFixture(s)] },
     ]);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
     expect(result.steps.find(row => row.key === 'results')).toMatchObject({ status: 'pending', to: { path: `/payroll/results/${approvedId}` } });
@@ -474,6 +568,86 @@ describe('monthly payroll board projection', () => {
     const query = s.db.payrollBatch.findMany.mock.calls[0][0];
     expect(query.where).toMatchObject({ subjectId: subject, month: '2026-10' });
     expect(query.select.versions).toMatchObject({ orderBy: { version: 'desc' }, take: 1 });
+  });
+  it.each([{ issues: ['missing'] }, { netSnapshot: null }, { gross: null }, { _count: { lines: 1 } }])(
+    'does not offer submission on a blocked calculation %j', async invalid => {
+      const s = setup();
+      const version = { ...resultFixture(s), status: 'calculated', gross: '100', issues: [], _count: { lines: 0 },
+        netSnapshot: netSnapshot(), ...invalid };
+      s.db.payrollBatch.findMany.mockResolvedValue([{ id: randomUUID(), purpose: 'formal', status: 'calculated', versions: [version] }]);
+      const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+      expect(result.batchProgress[0].approval).toMatchObject({ status: 'waiting', to: { label: '查看核算' } });
+    });
+  it('separates the paid original from the pending correction and lets an editor reach only the approved payslip', async () => {
+    const s = setup(['payroll_edit'], false), original = randomUUID(), correction = randomUUID();
+    const version = resultFixture(s, 1, 0);
+    s.db.payrollBatch.findMany.mockResolvedValue([
+      { id: correction, correctionOfId: original, purpose: 'formal', status: 'pending', versions: [{
+        ...approvedVersion(), version: 1, status: 'pending', approvalStep: 1, approvedAt: null,
+      }] },
+      { id: original, purpose: 'formal', status: 'approved', versions: [version] },
+    ]);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.batchProgress).toMatchObject([
+      { batchId: correction, correction: true, version: 1, purpose: 'formal', payslip: null, payment: null,
+        approval: { status: 'waiting', count: 1, to: { path: `/payroll/batches/${correction}` } } },
+      { batchId: original, correction: false, version: 2, approval: { status: 'complete', count: 0 },
+        payslip: { status: 'pending', count: 1, to: { path: `/payroll/batches/${original}`, label: '去发布工资条' } },
+        payment: { status: 'complete', count: 0, to: { path: `/payroll/batches/${original}` } } },
+    ]);
+    expect(result.nextAction?.path).toBe(`/payroll/batches/${original}`);
+    expect(JSON.stringify(result.batchProgress)).not.toMatch(/\/payroll\/results|employeeId|gross|incomeTax|netSnapshot|approvalPath/);
+  });
+  it('keeps a viewer read-only across pending corrections, published versions and a registration still outstanding', async () => {
+    const s = setup(['payroll_view'], false), id = randomUUID();
+    const version = resultFixture(s, 0, 1);
+    s.db.payrollPayslipPublication.findMany.mockResolvedValue([{ versionId: version.id, _count: { receipts: 1 } }]);
+    s.db.payrollBatch.findMany.mockResolvedValue([
+      { id: randomUUID(), correctionOfId: id, purpose: 'formal', status: 'pending', versions: [{
+        ...approvedVersion(), status: 'pending', approvalStep: 0, approvedAt: null,
+      }] },
+      { id, purpose: 'formal', status: 'approved', versions: [version] },
+    ]);
+    const read = () => s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    const result = await read();
+    expect(result.batchProgress[1]).toMatchObject({ payslip: { count: 0, status: 'complete' },
+      payment: { count: 1, status: 'waiting', to: { label: '查看发放进度' } } });
+    expect(result.steps.filter(step => ['results', 'approval'].includes(step.key)).map(step => step.status)).toEqual(['waiting', 'waiting']);
+    expect(JSON.stringify(result.batchProgress)).not.toMatch(/去登记实发|去发布工资条|待我办理/);
+    s.db.$queryRaw.mockResolvedValue([{ id: version.id, paid: 1, unpaid: 0, total: 1, cancelled: 0 }]);
+    expect((await read()).steps.find(step => step.key === 'results')?.status).toBe('waiting');
+  });
+  it('closes registration after the last payment without counting cancelled arrangements as paid or waiting', async () => {
+    const s = setup(['payroll_edit', 'payroll_settle']), id = randomUUID();
+    const version = resultFixture(s, 1, 0, 1);
+    s.db.payrollPayslipPublication.findMany.mockResolvedValue([{ versionId: version.id, _count: { receipts: 2 } }]);
+    s.db.payrollBatch.findMany.mockResolvedValue([{ id, purpose: 'formal', status: 'approved', versions: [version] }]);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.batchProgress[0]).toMatchObject({ payment: { status: 'complete', count: 0, detail: '已登记 1 人，已撤销 1 人' },
+      payslip: { status: 'complete', count: 0 } });
+    expect(result.steps.find(step => step.key === 'results')).toMatchObject({ status: 'complete', count: 0 });
+  });
+  it('displays a partial publication or missing payment evidence as unverified, never as a completed task', async () => {
+    const s = setup(['payroll_edit', 'payroll_settle']), id = randomUUID();
+    const version = resultFixture(s, 1, 1);
+    s.db.payrollPayslipPublication.findMany.mockResolvedValue([{ versionId: version.id, _count: { receipts: 1 } }]);
+    s.db.payrollBatch.findMany.mockResolvedValue([{ id, purpose: 'formal', status: 'approved', versions: [version] }]);
+    const read = () => s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect((await read()).batchProgress[0]).toMatchObject({ payment: { status: 'pending', count: 1 }, payslip: { status: 'unavailable', count: null } });
+    s.db.$queryRaw.mockResolvedValue([]);
+    expect((await read()).batchProgress[0]).toMatchObject({ payment: { status: 'unavailable', count: null }, payslip: { status: 'unavailable', count: null } });
+  });
+  it('excludes an invalid decision chain, an unassigned review step and a voided version for a settlement grant', async () => {
+    const s = setup(['payroll_settle'], false), version = approvedVersion();
+    s.db.payrollBatch.findMany.mockResolvedValue([
+      { id: randomUUID(), purpose: 'formal', status: 'approved', versions: [{ ...version, decisions: [] }] },
+      { id: randomUUID(), purpose: 'formal', status: 'pending', versions: [{ ...version, status: 'pending', approvalPath: [hr, employee], approvalStep: 0 }] },
+      { id: randomUUID(), purpose: 'formal', status: 'approved', versions: [{ ...version, voidedAt: new Date() }] },
+    ]);
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.batchProgress).toEqual([]);
+    expect(result.nextAction).toBeNull();
+    expect(s.db.$queryRaw).not.toHaveBeenCalled();
   });
   it('does not turn an unrelated approved version into results access for a reviewer', async () => {
     const s = setup(['payroll_review'], false);
@@ -533,9 +707,20 @@ describe('monthly payroll board projection', () => {
         snapshotHash: payrollHash(payrollParameterDefinition('standard', standard)) }] : []);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
     expect(result.roster.included).toBe(2);
-    expect(result.steps.find(row => row.key === 'standards')).toMatchObject({ status: 'blocked', count: 1 });
+    expect(result.steps.find(row => row.key === 'standards')).toMatchObject({
+      status: 'blocked', count: 1, standardEmployeeIds: [second], to: { query: { tab: 'standards' } },
+    });
     expect(result.nextAction?.query).toMatchObject({ subjectId: subject, month: '2026-10' });
     expect(result.purpose).toBe('reconciliation'); expect(JSON.stringify(result)).not.toContain('fixedMonthly');
+  });
+  it('sends a missing work calendar to the company rule without counting each employee as a missing standard', async () => {
+    const s = setup();
+    s.policy.config.fixedSalaryBasis = 'monthly_workdays';
+    s.release.snapshotHash = payrollHash(payrollParameterDefinition('rule', s.policy));
+    const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
+    expect(result.steps.find(row => row.key === 'standards')).toMatchObject({
+      status: 'blocked', count: null, to: { label: '补本月日历', query: { focus: 'calendar', tab: 'rules' } },
+    });
   });
   it('restricts parameter reviewers to assigned pending materials without querying workforce or wages', async () => {
     const s = setup(['payroll_parameter_review'], false);
@@ -561,13 +746,13 @@ describe('monthly payroll board projection', () => {
   });
   it('prioritizes a genuine month blocker over unrelated candidate attention', async () => {
     const s = setup(), unassigned = randomUUID();
-    s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: unassigned,
+    s.db.employmentRecord.findMany.mockResolvedValue([s.employment, { ...s.employment, id: randomUUID(), userId: unassigned, contractSubjectId: null,
       user: { id: unassigned, name: 'Fictional unassigned', employeeNo: 'F-UNASSIGNED' } }]);
     const result = await s.service.board({ subjectId: subject, month: '2026-10' }, s.person as any);
     expect(result.steps.find(row => row.key === 'roster')?.status).toBe('complete');
     expect(result.roster.pendingCount).toBe(1);
     expect(result.steps.find(row => row.key === 'standards')?.status).toBe('blocked');
-    expect(result.nextAction?.label).toBe('维护工资资料');
+    expect(result.nextAction?.label).toBe('核对工资标准');
   });
   it('does not describe a gross-only calculation as completed net pay', async () => {
     const s = setup();

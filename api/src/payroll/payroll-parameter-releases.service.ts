@@ -10,13 +10,14 @@ import { normalizePayrollPolicy } from './payroll-policy';
 import { payrollParameterEligibleUser, payrollParameterReviewerWhere } from './payroll-parameter-access';
 import { payrollParameterDefinition, PayrollParameter, PayrollParameterKind } from './payroll-parameter-definition';
 import { normalizeDeductionSettings } from './payroll-deduction-settings';
+import { assertManualPayrollEmployments } from './payroll-archive-roster';
 import { assertFormalPayrollRuleEmployments, assertFormalPayrollScopeAvailable, lockFormalPayrollScope } from './payroll-employment-scope';
 
 type Kind = PayrollParameterKind;
 type Parameter = PayrollParameter;
 const display = { submittedBy: { select: { id: true, name: true } }, reviewer: { select: { id: true, name: true } },
-  deduction: { select: { employee: { select: { name: true, employeeNo: true } } } },
-  standard: { select: { employee: { select: { name: true, employeeNo: true } } } } } satisfies Prisma.PayrollParameterReleaseInclude;
+  deduction: { select: { employee: { select: { name: true } } } },
+  standard: { select: { employee: { select: { name: true } } } } } satisfies Prisma.PayrollParameterReleaseInclude;
 
 @Injectable()
 export class PayrollParameterReleasesService {
@@ -69,7 +70,6 @@ export class PayrollParameterReleasesService {
       normalizeDeductionSettings({ subjectId: profile.subjectId, employeeId: profile.employeeId, payDate: profile.payDate.toISOString().slice(0, 10) }, profile.settings);
     } else {
       const config = normalizePayrollPolicy((row as Prisma.PayrollPolicyGetPayload<{}>).config);
-      if (row.domain === 'formal' && !config.employeeScope) throw new ConflictException('正式规则须明确实际发薪人员范围和确认依据');
       if (config.fixedSalaryBasis !== 'monthly_workdays' || config.rounding === null || !config.cutoverMonth
         || !Object.keys(config.workCalendars ?? {}).length) throw new ConflictException('请先补齐工作日日历、舍入规则和启用归属月');
       for (const mapping of Object.values(config.performance)) {
@@ -86,7 +86,12 @@ export class PayrollParameterReleasesService {
   private async validateForPublication(tx: Prisma.TransactionClient, kind: Kind, row: Parameter) {
     this.validate(kind, row);
     await assertPayrollParameterEmployees(tx, row.domain as PayrollDomain, row);
-    if (kind === 'rule' && row.domain === 'formal') await assertFormalPayrollRuleEmployments(tx, row as Prisma.PayrollPolicyGetPayload<{}>);
+    if (kind === 'rule') {
+      const policy = row as Prisma.PayrollPolicyGetPayload<{}>;
+      if (policy.domain === 'formal') await assertFormalPayrollRuleEmployments(tx, policy);
+      await assertManualPayrollEmployments(tx, policy.subjectId, policy.domain as PayrollDomain,
+        policy.config as unknown as PayrollPolicyConfig, policy.effectiveFrom, policy.effectiveTo);
+    }
   }
   async submit(kindValue: string, id: string, expectedVersion: number, actor: AuthUser) {
     const kind = this.kind(kindValue);
@@ -153,7 +158,9 @@ export class PayrollParameterReleasesService {
       };
       const priorRow = (row: typeof rows[number]) => ({ kind: row.kind, snapshot: prior.get(row.id) });
       const ids = [...new Set(rows.flatMap(row => [...manualIds(row), ...scopeIds(row), ...manualIds(priorRow(row)), ...scopeIds(priorRow(row))]))].sort();
-      const employees = ids.length ? await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true, employeeNo: true } }) : [];
+      const employees = ids.length ? await tx.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } }) : [];
+      // Snapshot membership is historical. A current login number can belong to a later employer.
+      const labels = employees.map(({ id, name }) => ({ id, name, employeeNo: null }));
       const rowCompanies = (row: typeof rows[number]) => [...(scope(row)?.affiliationCompanyIds ?? []), ...(scope(priorRow(row))?.affiliationCompanyIds ?? [])];
       const companyIds = [...new Set(rows.flatMap(rowCompanies))];
       const companies = companyIds.length ? await tx.contractSubject.findMany({ where: { id: { in: companyIds } }, select: { id: true, name: true } }) : [];
@@ -163,8 +170,8 @@ export class PayrollParameterReleasesService {
         const companySet = new Set(rowCompanies(row));
         return { ...row, ...(prior.has(row.id) ? { previousSnapshot: prior.get(row.id) }
           : row.previousParameterId ? { comparisonUnavailable: '前版依据已变化或不可用，请先核查，不能按零值比较' } : {}),
-          ...(visible.size ? { manualEmployees: employees.filter(person => visible.has(person.id)) } : {}),
-          ...(people.size ? { scopeEmployees: employees.filter(person => people.has(person.id)) } : {}),
+          ...(visible.size ? { manualEmployees: labels.filter(person => visible.has(person.id)) } : {}),
+          ...(people.size ? { scopeEmployees: labels.filter(person => people.has(person.id)) } : {}),
           ...(companySet.size ? { scopeCompanies: companies.filter(company => companySet.has(company.id)) } : {}) };
       });
     });

@@ -24,6 +24,8 @@ function setup(domain = 'formal') {
       update: jest.fn(async ({ where, data }) => { const row = state.rows.find(value => value.id === where.id); Object.assign(row, structuredClone(data)); return structuredClone(row); }),
       create: jest.fn(async ({ data }) => { const row = { id: `snapshot-${state.rows.length + 1}`, status: 'draft', review: [], ...structuredClone(data) }; state.rows.push(row); return structuredClone(row); }),
     },
+    payrollPolicy: { findMany: jest.fn(async () => []) },
+    payrollParameterRelease: { findMany: jest.fn(async () => []) },
     employmentRecord: { findMany: jest.fn(async () => [{ id: 'employment', userId: employeeId, contractSubjectId: 'subject',
       effectiveFrom: new Date(`${day}T00:00:00Z`), effectiveTo: new Date(`${day}T00:00:00Z`),
       entryDate: new Date(`${day}T00:00:00Z`), leaveDate: null, employeeStatus: 'active', createdAt: new Date('2026-01-01'),

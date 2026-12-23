@@ -12,3 +12,19 @@ function ordered(value: unknown): unknown {
 export function payrollAttendanceHash(payload: unknown): string {
   return payrollHash({ attendanceDigestVersion: 2, payload: ordered(JSON.parse(JSON.stringify(payload))) });
 }
+
+type PersonDay = { employeeId: string; workDate: string };
+
+// The sync flag describes the roster at collection time. Before sealing or
+// computing wages, verify both directions against the current dated roster.
+export function matchesPayrollAttendanceRoster(expected: PersonDay[], payload?: {
+  days?: PersonDay[]; sync?: { coverage?: (PersonDay & { complete: boolean })[] };
+}) {
+  const key = (day: PersonDay) => JSON.stringify([day.employeeId, day.workDate]);
+  const keys = new Set(expected.map(key));
+  const matches = (days?: PersonDay[]) => Array.isArray(days) && days.length === keys.size
+    && days.every(day => day && keys.has(key(day))) && new Set(days.map(key)).size === keys.size;
+  const coverage = payload?.sync?.coverage;
+  return expected.length > 0 && keys.size === expected.length && matches(payload?.days)
+    && (coverage === undefined || matches(coverage) && coverage.every(day => day.complete === true));
+}

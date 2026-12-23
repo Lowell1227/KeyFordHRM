@@ -85,7 +85,7 @@ for (const viewport of [{width:1440,height:1000},{width:390,height:844}]) {
       expect(state.directories).toEqual([]); expect(state.writes).toEqual([]);
     });
     test('attendance date filter resets pagination and preserves full-month count', async ({page}) => {
-      await setup(page); await page.goto(`${base}attendance?${query}`);
+      await setup(page); await page.goto(`${base}attendance?${query}&view=summary`);
       await expect(page.getByText('筛选 31 / 31 人日 · 全月 0 项异常',{exact:true})).toBeVisible();
       await page.getByRole('button',{name:'下一页'}).click();
       const date = page.getByRole('combobox',{name:'考勤工作日'}); await date.fill('2037-01-02'); await date.press('Enter');

@@ -110,7 +110,8 @@ function fixture(t, options = {}) {
     './usePayrollScope': { usePayrollScope: () => scope }, './payroll-monthly-presentation': { monthlyCapabilities: ['payroll_edit'] },
     '@/stores/auth.store': { useAuthStore: () => auth }, 'vue-router': { useRoute: () => route, useRouter: () => ({ replace: value => { routes.push(value); route.query = value.query; return Promise.resolve(); } }) },
     '@/api/payroll.api': { payrollError: async error => error.message },
-    '@/api/payroll-monthly.api': { payrollMonthlyApi: { monthly: async (id, month) => { calls.push([id, month]); return options.read ? options.read(id, month) : summary(id, month); } } } };
+    '@/api/payroll-monthly.api': { payrollMonthlyApi: {
+      companies: async month => (options.directory?.(month) ?? { month, companies: auth.user.payrollAccess.subjects.map(({id}, priority) => ({ id, priority, selectable: true, headcount: 1 })) }), monthly: async (id, month) => { calls.push([id, month]); return options.read ? options.read(id, month) : summary(id, month); } } } };
   if (options.realScope) deps['./usePayrollScope'] = load('usePayrollScope', { ...deps, './payroll-state': {
     payrollBusinessMonth: () => '2026-10', subjectCapabilities: (access, id) => access?.subjects.find(row => row.id === id)?.capabilities ?? [],
   } });
@@ -161,8 +162,8 @@ test('authorization refresh freezes selection history and retains it only after 
   assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_B, ID_C, ID_D]);
   f.auth.user.payrollAccess = { enabled: true, subjects: [ID_A, ID_B].map(subject) }; await flush();
   assert.equal(f.state.canUndoCompanySelection.value, false); assert.equal(f.state.canRedoCompanySelection.value, false);
-  f.state.redoCompanySelection(); assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_B, ID_C, ID_D]);
-  assert.equal(f.state.rows.value.length, 0); assert.match(f.state.error.value, /授权/);
+  f.state.redoCompanySelection(); assert.deepEqual(f.state.selectedCompanyIds.value, [ID_A, ID_B]);
+  assert.equal(f.state.removedSelection.value, true); assert.deepEqual(f.state.rows.value.map(row => row.subject.id), [ID_A, ID_B]);
 });
 
 test('external company navigation and identity changes do not replay the previous selection session', async t => {
@@ -208,14 +209,14 @@ test('malformed multi-company URLs and mixed legacy parameters never expand the 
   }
 });
 
-test('revoking one explicitly selected company blocks the whole selection until the user corrects it', async t => {
+test('revoking one explicitly selected company retains only still-authorized selections and warns the user', async t => {
   const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
   const f = fixture(t); await flush();
   f.auth.user.payrollAccess = { enabled: true, subjects: ids.map(subject) }; await flush();
   f.state.selectedCompanyIds.value = ids; await flush();
   f.auth.user.payrollAccess = { enabled: true, subjects: [subject(ids[1])] };
   assert.deepEqual(f.state.rows.value, []); assert.deepEqual(f.state.visibleSubjects.value, []); await flush();
-  assert.match(f.state.error.value, /授权/); assert.deepEqual(f.state.selectedCompanyIds.value, ids);
+  assert.equal(f.state.removedSelection.value, true); assert.deepEqual(f.state.selectedCompanyIds.value, [ids[1]]);
   f.state.selectedCompanyIds.value = [ids[1]]; await flush();
   assert.equal(f.state.error.value, ''); assert.equal(f.state.rows.value[0].subject.id, ids[1]);
 });
@@ -283,4 +284,38 @@ test('a router authorization refresh suspends and replaces the parent scope usin
   gate.resolve(); await pending; await flush();
   assert.equal(f.state.rows.value.length, 1); assert.equal(f.state.rows.value[0].subject.id, ID_B);
   assert.deepEqual(f.state.subjects.value.map(row => row.id), [ID_B]);
+});
+
+test('company directory shows active non-priority companies, excludes empty companies from all and ignores ungranted entries', async t => {
+  const directory = month => ({ month, companies: [
+    { id: ID_A, priority: null, headcount: 1, selectable: true },
+    { id: ID_B, priority: 1, headcount: 0, selectable: true },
+    { id: ID_C, priority: 0, headcount: 3, selectable: true },
+    { id: ID_D, priority: 2, headcount: 0, selectable: false },
+    { id: 'outside', priority: null, headcount: 9, selectable: true },
+  ] });
+  const f = fixture(t, { directory }); await flush();
+  assert.deepEqual(f.state.companyOptions.value.map(c => c.id), [ID_C, ID_B, ID_D, ID_A]);
+  assert.deepEqual(f.state.selectedCompanyIds.value, [ID_C, ID_B, ID_A]);
+  assert.deepEqual(f.calls.map(([id]) => id), [ID_C, ID_B, ID_A]);
+});
+
+test('a stale, failed or incomplete directory never reads another month or expands to all', async t => {
+  const delayed = later();
+  let broken = true;
+  const f = fixture(t, { directory: async month => {
+    if (month === '2026-10') return delayed.promise;
+    if (broken) return { month, companies: [] };
+    return { month, companies: [ID_A, ID_B, ID_C, ID_D].map(id => ({ id, selectable: id === ID_B })) };
+  } });
+  await flush();
+  f.state.month.value = '2026-11'; await flush();
+  assert.match(f.state.error.value, /公司范围已变化/);
+  assert.deepEqual(f.calls, []);
+  broken = false;
+  await f.state.refresh(); await flush();
+  delayed.resolve({ month: '2026-10', companies: [] }); await flush();
+  assert.equal(f.state.error.value, '');
+  assert.deepEqual(f.calls, [[ID_B, '2026-11']]);
+  assert.equal(f.state.rows.value[0].summary.month, '2026-11');
 });

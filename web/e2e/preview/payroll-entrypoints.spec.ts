@@ -13,7 +13,7 @@ test('薪酬经办能从固定预览进入真实核算页', async ({ page }) => 
   await page.getByTestId('nav-module-compensation').click();
   const menu = page.locator('.menu-panel');
   await expect(menu.getByRole('button')).toHaveText([
-    '月度工资', '考勤核对', '基础资料', '工资记录', '我的薪酬权限',
+    '月度工资', '考勤管理', /月度排班\s*新/, '考勤核对', '基础资料', '工资记录', '我的薪酬权限',
   ]);
   const settings = menu.getByRole('button', { name: '基础资料', exact: true });
   const records = menu.getByRole('button', { name: '工资记录', exact: true });

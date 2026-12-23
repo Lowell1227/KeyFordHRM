@@ -5,10 +5,12 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const root = path.resolve(__dirname, '../src/views/compensation/payroll');
-function load() {
-  const file = path.join(root, 'payroll-preparation.ts');
+function load(name = 'payroll-preparation.ts') {
+  const file = path.resolve(root, name);
   assert.ok(fs.existsSync(file), 'preparation guidance must be implemented');
   const m = new Module(file, module); m.paths = Module._nodeModulePaths(root);
+  const original = m.require.bind(m);
+  m.require = id => id.startsWith('.') ? load(path.resolve(path.dirname(file), id + '.ts')) : original(id);
   m._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
   return m.exports;
 }
@@ -19,7 +21,10 @@ test('guidance has four ordered preparation topics and treats supervisor review 
   const { preparationTopics } = load();
   assert.deepEqual(preparationTopics.map(topic => topic.key), ['roster', 'standards', 'deductions', 'attendance']);
   assert.match(preparationTopics[0].where, /本月发薪名单/);
-  assert.match(preparationTopics[0].flow.join(' '), /查看变动.*工资规则.*提交主管审核/);
+  assert.match(preparationTopics[0].prepare, /员工档案.*所属公司.*任职日期/);
+  assert.match(preparationTopics[0].flow.join(' '), /查看变动.*核对员工档案.*刷新名单/);
+  assert.match(preparationTopics[1].done, /主管审核/);
+  assert.match(preparationTopics[3].where, /考勤管理.*月度排班.*考勤核对/);
   assert.match(preparationTopics[1].where, /工资标准/);
   assert.match(preparationTopics[2].done, /计算实发工资.*检查社保、公积金和个税资料/);
   assert.match(preparationTopics[2].prepare, /累计期初是本次发薪前已有的累计收入、扣除和已缴个税/);
@@ -89,7 +94,7 @@ test('numeric badges retain pending and actual completed company counts side by 
   const counts = preparationGroup(rows, 'roster').counts;
   assert.equal(counts.pending, 1); assert.equal(counts.complete, 1); assert.ok(counts.other.includes('等待中 1')); assert.ok(counts.other.includes('待核实 1'));
   const optional = company('a', [step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' })]);
-  assert.equal(preparationGroup([optional], 'roster').counts.complete, 0); assert.ok(preparationGroup([optional], 'roster').counts.other.includes('已审名单可用 1（候选待核）'));
+  assert.equal(preparationGroup([optional], 'roster').counts.complete, 0); assert.ok(preparationGroup([optional], 'roster').counts.other.includes('名单可用 1（候选待核）'));
   const review = preparationGroup([company('a', [step('parameters', 'complete')])], 'parameters').counts;
   assert.equal(review.complete, 0); assert.ok(review.other.includes('当前无待审 1'));
 });
@@ -115,7 +120,7 @@ test('an existing navigation link never grants a preparation responsibility', ()
 test('completed work is an optional view, and a known supervisor wait remains a wait', () => {
   const { preparationCompanyState, preparationPrimary } = load();
   const complete = preparationCompanyState(company('a', [step('roster', 'complete')]), 'roster');
-  assert.equal(complete.statusLabel, '已完成'); assert.equal(complete.canAct, false); assert.match(complete.actionLabel, /^查看/);
+  assert.equal(complete.statusLabel, '已按档案纳入'); assert.equal(complete.canAct, false); assert.match(complete.actionLabel, /^查看/);
   const waiting = preparationCompanyState(company('a', [step('parameters', 'waiting', { handler: '虚构主管' })]), 'parameters');
   assert.equal(waiting.statusLabel, '等待中'); assert.equal(waiting.handler, '虚构主管'); assert.equal(waiting.canAct, false);
   assert.equal(preparationPrimary([company('a', [step('parameters', 'waiting')])]), undefined);
@@ -154,7 +159,7 @@ test('cross-company unassigned candidates do not block a known approved roster o
   const ready = preparationReady(), candidate = step('roster', 'pending', { count: 1, detail: '1名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
   ready.summary.steps[0] = candidate;
   assert.equal(preparationNextState([ready]).ready, true); assert.equal(preparationPrimary([ready]), undefined);
-  const row = preparationCompanyState(ready, 'roster'); assert.equal(row.canAct, false); assert.equal(row.statusLabel, '已审名单可用'); assert.match(row.detail, /已确认人员可继续办理/);
+  const row = preparationCompanyState(ready, 'roster'); assert.equal(row.canAct, false); assert.equal(row.statusLabel, '名单可用'); assert.match(row.detail, /已纳入人员可继续办理/);
   for (const included of [0, null, undefined]) assert.equal(preparationNextState([{ ...ready, summary: { ...ready.summary, roster: { included } } }]).ready, false);
   candidate.status = 'blocked'; assert.equal(preparationNextState([ready]).ready, false);
   candidate.status = 'pending'; candidate.detail = '候选归属未知'; assert.equal(preparationNextState([ready]).ready, false);
@@ -178,10 +183,10 @@ test('shared candidates are separate from each company approved payroll count an
   const pending = step('roster', 'pending', { count: 8, detail: '8名候选待核对，不作为本主体阻断；未定归属不会自动纳入计薪' });
   const own = company('a', [pending]); own.summary.roster = { included: 0, unassigned: 8, conflict: 0, excluded: 0, scopeCoverage: 'all_candidates' };
   const row = preparationCompanyState(own, 'roster');
-  assert.equal(row.canAct, true); assert.equal(row.countText, ''); assert.match(row.detail, /本公司已确认 0 人/); assert.match(row.detail, /跨公司共 8 人待定归属，暂不计薪/);
+  assert.equal(row.canAct, true); assert.equal(row.countText, ''); assert.match(row.detail, /本公司已纳入 0 人/); assert.match(row.detail, /跨公司共 8 人待定归属，暂不计薪/);
   assert.equal(row.item.to, pending.to); assert.equal(row.item.countText, '');
   own.summary.roster.included = 2;
-  assert.equal(preparationCompanyState(own, 'roster').statusLabel, '已审名单可用');
+  assert.equal(preparationCompanyState(own, 'roster').statusLabel, '名单可用');
   assert.equal(preparationCompanyState(own, 'roster').canAct, false);
   for (const changed of [{ scopeCoverage: 'subject_only' }, { unassigned: null }, { conflict: 1 }]) {
     const value = { ...own, summary: { ...own.summary, roster: { ...own.summary.roster, ...changed } } };
@@ -206,7 +211,10 @@ function mountGuide(t, companies) {
   const countsStub = { props: ['pending', 'complete', 'other'], setup: props => () => vue.h('span', { 'data-testid': 'unit-task-counts' }, [`待办 ${props.pending}`, `已完成 ${props.complete}`, ...(props.other || [])]) };
   const drawerStub = { props: ['modelValue', 'title'], setup: (props, { slots }) => () => props.modelValue ? vue.h('aside', { role: 'dialog', 'aria-label': props.title }, slots.default?.()) : null };
   const sectionStub = { props: ['title', 'number', 'hasRows', 'guideLabel', 'guideDisabled'], emits: ['guide'], setup: (props, { slots, emit }) => () => vue.h('section', { class: 'unit-task-section', 'data-number': props.number }, [vue.h('header', [vue.h('h3', props.title), slots.summary?.(), vue.h('button', { 'aria-label': props.guideLabel, disabled: props.guideDisabled, onClick: () => emit('guide') }, '办理说明')]), slots.default?.()]) };
-  const original = m.require.bind(m); m.require = id => id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub } : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : original(id);
+  const original = m.require.bind(m);
+  m.require = id => id === '@/router/payroll-return-context' ? load('../../../router/payroll-return-context.ts')
+    : id === './payroll-preparation' ? load() : id === './PayrollTaskCounts.vue' ? { default: countsStub }
+    : id === './PayrollTaskGuideDrawer.vue' ? { default: drawerStub } : id === './PayrollTaskSection.vue' ? { default: sectionStub } : original(id);
   m._compile(ts.transpileModule(script.content + '\n' + template.code, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   const component = m.exports.default; component.render = m.exports.render;
   const node = (type, text = '') => ({ type, text, props: {}, children: [], parent: null });
@@ -221,6 +229,7 @@ function mountGuide(t, companies) {
   const app = renderer.createApp({ setup: () => () => vue.h(component, { ...props, onOpenTask: item => events.push(['open', item]) }) });
   app.component('el-button', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('button', attrs, slots.default?.()) });
   app.component('el-tag', { setup: (_props, { slots }) => () => vue.h('span', slots.default?.()) });
+  app.component('RouterLink', { inheritAttrs: false, setup: (_props, { attrs, slots }) => () => vue.h('a', attrs, slots.default?.()) });
   const host = node('root'); app.mount(host); t.after(() => app.unmount());
   return { props, host, events };
 }
@@ -237,6 +246,29 @@ test('all four preparation sections are open and pending and complete company ro
   for (const body of walk(f.host).filter(node => node.props.id?.startsWith('preparation-body-'))) { assert.match(textOf(body), /虚构公司a/); assert.match(textOf(body), /虚构公司b/); }
   assert.equal(walk(f.host).filter(node => Object.hasOwn(node.props, 'aria-expanded')).length, 0);
   assert.doesNotMatch(textOf(f.host), /显示已完成的事项/);
+});
+
+test('schedule links carry one authorized company and the complete monthly return scope', async t => {
+  const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'];
+  const f = mountGuide(t, ids.map(id => company(id, [step('attendance')]))); await flush();
+  const links = () => walk(f.host).filter(node => node.type === 'a' && textOf(node) === '月度排班');
+  assert.equal(links().length, 2);
+  for (const [index, node] of links().entries()) {
+    assert.equal(node.props.target, '_blank');
+    assert.equal(node.props.rel, 'noopener noreferrer');
+    assert.deepEqual(node.props.to, { path: '/payroll/schedules', query: { subjectId: ids[index], month: '2026-10',
+      originStage: 'prepare', originMonth: '2026-10', originSubjects: ids.join(',') } });
+  }
+  f.props.companies[0].subject.capabilities = ['payroll_edit']; await flush();
+  assert.deepEqual(links().map(node => node.props.to.query.subjectId), [ids[1]]);
+  f.props.companies[1].state = 'error'; await flush();
+  assert.equal(links().length, 0, 'a failed read cannot reuse a previous schedule link');
+  f.props.companies[1].state = 'ready';
+  f.props.companies[1].summary.subjectId = ids[0]; await flush();
+  assert.equal(links().length, 0, 'a mismatched summary cannot link to another company');
+  f.props.companies[1].summary.subjectId = ids[1]; await flush();
+  assert.equal(links().length, 1);
+  f.props.suspended = true; await flush(); assert.equal(links().length, 0);
 });
 
 test('source task events are rechecked after link removal and suspension', async t => {
@@ -287,7 +319,7 @@ test('an undated company receives only its row-level real record action, never a
   const action = button(f.host, '核对发薪日'); assert.ok(action); assert.equal(button(f.host, '下一步：工资总表'), undefined);
   assert.equal(action.props.title, '在新标签页打开');
   action.props.onClick(); assert.equal(f.events.length, 1); assert.equal(f.events[0][0], 'open'); assert.equal(f.events[0][1].key, 'calculation');
-  assert.match(textOf(f.host), /在核算记录中填写发薪日.*按同一天补齐送审/);
+  assert.match(textOf(f.host), /先新建核算批次，再点「核算」填写发薪日。扣缴资料按同一天核对/);
   f.props.companies[0].summary.steps.find(row => row.key === 'attendance').status = 'blocked'; await flush(); action.props.onClick();
   assert.equal(f.events.length, 1); assert.equal(button(f.host, '核对发薪日'), undefined);
 });
@@ -305,7 +337,7 @@ test('extended preparation instructions open in one guide drawer and close when 
   const f = mountGuide(t, [company('a', [step('roster')]), preparationReady('b')]); await flush();
   assert.doesNotMatch(textOf(f.host), /保存草稿后点/);
   const open = walk(f.host).find(node => node.type === 'button' && node.props['aria-label'] === '核对发薪名单办理说明'); assert.ok(open); open.props.onClick(); await flush();
-  const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '核对发薪名单办理说明'); assert.match(textOf(dialogs[0]), /保存草稿并提交主管审核/);
+  const dialogs = walk(f.host).filter(node => node.props.role === 'dialog'); assert.equal(dialogs.length, 1); assert.equal(dialogs[0].props['aria-label'], '核对发薪名单办理说明'); assert.match(textOf(dialogs[0]), /所属公司和任职日期.*核对员工档案.*刷新名单/);
   assert.match(textOf(dialogs[0]), /按公司选择待办/); assert.doesNotMatch(textOf(dialogs[0]), /无需重复|无需重填|需要你处理/);
   f.props.suspended = true; await flush(); assert.equal(walk(f.host).filter(node => node.props.role === 'dialog').length, 0);
 });
@@ -352,7 +384,7 @@ test('a real review remains actionable and missing permission topics are condens
   const supervisor = company('a', [review]); supervisor.subject.capabilities = ['payroll_parameter_review'];
   const f = mountGuide(t, [supervisor]); await flush();
   assert.equal(walk(f.host).filter(node => node.props.class === 'unit-task-section').length, 1);
-  assert.match(textOf(f.host), /无查看权限.*核对发薪名单.*个人工资与绩效/);
+  assert.match(textOf(f.host), /无查看权限.*核对发薪名单.*公司规则、工资标准与绩效/);
   assert.equal((textOf(f.host).match(/虚构公司a/g) || []).length, 1);
   assert.equal(load().preparationPrimary([supervisor]).key, 'parameters');
   supervisor.summary.steps.push(step('roster', 'blocked'));

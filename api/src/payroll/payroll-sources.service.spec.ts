@@ -132,28 +132,34 @@ describe('payroll source capture', () => {
     const paid = await value.capture();
     expect(paid.issues).toEqual([]); expect(paid.lines.find(row => row.itemCode === 'absence')?.amount).toBe('0.00');
   });
-  it('selects a reviewed actual payer scope across contract subjects without changing employment history', async () => {
+  it('prevents legacy nominations across companies without changing employment history', async () => {
     const value = formalFixture(workdayFixture()); value.data.employments[0].contractSubjectId = 'different-contract';
     const before = JSON.stringify(value.data.employments), result = await value.capture('formal');
-    expect(result.issues).toEqual([]); expect(result.gross).toBe('17500.00');
-    expect((result.sources as any).employments[0]).toMatchObject({ contractSubjectId: 'different-contract', payrollAssignment: { subjectId } });
+    expect(result.issues.join()).toContain('本公司当月没有有效任职人员'); expect(result.gross).toBeNull();
+    expect((result.sources as any).employments).toEqual([]);
     expect(JSON.stringify(value.data.employments)).toBe(before);
   });
-  it('leaves formal payroll unconfigured without a reviewed payer scope, despite existing contracts', async () => {
+  it('shows the archive employee but blocks wages for a missing reviewed policy', async () => {
     const value = workdayFixture(), result = await value.capture('formal');
-    expect(result.gross).toBeNull(); expect(result.issues.join()).toContain('正式发薪人员范围待配置');
-    expect(result.lines).toEqual([]);
+    expect(result.gross).toBeNull(); expect(result.issues.join()).toContain('工资规则尚未完成审核');
+    expect(result.lines.length).toBeGreaterThan(0);
+    expect(result.lines.every(row => row.amount === null)).toBe(true);
   });
-  it('freezes scope in the source hash and invalidates an in-review source after a reviewed assignment changes', async () => {
+  it('invalidates the source hash on a legacy rule change without letting an omission remove an archive employee', async () => {
     const value = formalFixture(workdayFixture()), before = await value.capture('formal'), frozen = JSON.stringify(before.sources);
     (value.data.policies[0].config as any).employeeScope.employeeIds = ['00000000-0000-4000-8000-000000000002'];
     value.data.releases[0].snapshotHash = payrollHash(payrollParameterDefinition('rule', value.data.policies[0] as any));
     const after = await value.capture('formal');
-    expect(after.sourceHash).not.toBe(before.sourceHash); expect(after.gross).toBeNull(); expect(JSON.stringify(before.sources)).toBe(frozen);
+    expect(after.sourceHash).not.toBe(before.sourceHash); expect(after.gross).toBe(before.gross); expect(JSON.stringify(before.sources)).toBe(frozen);
   });
-  it('intersects payer effective dates with HRM employment dates without prorating manual performance', async () => {
+  it('blocks a partial rule without silently cutting off employment days or prorating manual performance', async () => {
     const value = formalFixture(manualFixture()); value.data.policies[0].effectiveFrom = new Date('2026-11-11');
     value.data.releases[0].snapshotHash = payrollHash(payrollParameterDefinition('rule', value.data.policies[0] as any));
+    const partial = await value.capture('formal');
+    expect(partial.gross).toBeNull();
+    expect(partial.issues.join()).toContain('工资标准或规则缺失');
+    value.data.employments[0].effectiveFrom = new Date('2026-11-11');
+    value.data.attendance.payload.days = value.data.attendance.payload.days.slice(10);
     const result = await value.capture('formal');
     expect(result.issues).toEqual([]);
     expect(result.lines.find(row => row.itemCode === 'fixed')?.amount).toBe('8700.00');
@@ -191,7 +197,7 @@ describe('payroll source capture', () => {
     data.releases.push({ id: 'standard-release', ruleId: null, standardId: standard.id, previousParameterId: null, parameterVersion: 1,
       snapshotHash: payrollHash(payrollParameterDefinition('standard', standard as any)) });
     data.employments[0].effectiveFrom = new Date(start);
-    data.attendance.payload.days = data.attendance.payload.days.map(day => ({ ...day, records: [] }));
+    data.attendance.payload.days = data.attendance.payload.days.filter(day => day.workDate >= start).map(day => ({ ...day, records: [] }));
 
     const result = await capture('formal');
     expect(result).toMatchObject({ gross, issues: [] });
@@ -406,12 +412,29 @@ describe('payroll source capture', () => {
     data.attendance.payload.days[0].records.push({ ...original, resolution: 'covered', effectiveHours: '0' });
     expect((await capture()).lines.find(row => row.itemCode === 'absence')?.amount).toBe('-200.00');
   });
+  it.each(['extra-person', 'shorter-period', 'duplicate-coverage', 'incomplete-coverage'])(
+    'blocks a stale sealed roster without changing the frozen source (%s)', async cause => {
+      const { data, capture } = formalFixture(workdayFixture());
+      const { days, sync } = data.attendance.payload;
+      const coverage = days.map(({ employeeId, workDate }) => ({ employeeId, workDate, complete: true }));
+      Object.assign(sync, { coverage });
+      if (cause === 'extra-person') days.push({ ...days[0], employeeId: 'removed' });
+      if (cause === 'shorter-period') data.employments[0].effectiveFrom = new Date('2026-11-02');
+      if (cause === 'duplicate-coverage') coverage[1] = coverage[0];
+      if (cause === 'incomplete-coverage') coverage[0].complete = false;
+      const before = JSON.stringify(data.attendance);
+      const result = await capture('formal');
+      expect(result.gross).toBeNull();
+      expect(result.issues.join()).toContain('封账考勤与当月人员');
+      expect(result.lines.every(row => row.amount === null)).toBe(true);
+      expect(JSON.stringify(data.attendance)).toBe(before);
+    });
   it('does not expose another subject employment but still blocks overlaps', async () => {
     const { data, capture } = fixture();
     data.employments.push({ ...data.employments[0], id: 'foreign-history', contractSubjectId: 'foreign-subject', employeeNo: 'FOREIGN_SECRET' });
     const result = await capture();
     expect(result.gross).toBeNull();
-    expect(result.issues.join()).toContain('任职时间重叠');
+    expect(result.issues.join()).toContain('同日任职记录重叠');
     expect(JSON.stringify(result.sources)).not.toContain('foreign-subject');
     expect(JSON.stringify(result.sources)).not.toContain('FOREIGN_SECRET');
   });

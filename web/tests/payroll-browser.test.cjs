@@ -53,7 +53,7 @@ async function pageFor(t, options = {}) {
   const page = await context.newPage(), calls = [], errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.addInitScript(() => { localStorage.setItem('token', 'fictional-interface-token'); localStorage.setItem('expiresAt', String(Date.now() + 3600000)); });
-  const access = { enabled: true, subjects: [{ id: 'subject', name: '虚构验收主体', capabilities: options.capabilities ?? caps }] };
+  const access = { enabled: true, subjects: [{ id: options.subjectId ?? 'subject', name: '虚构验收主体', capabilities: options.capabilities ?? caps }] };
   await page.route('**/api/v1/**', async route => {
     const request = route.request(), url = new URL(request.url()), p = url.pathname.replace('/api/v1', '');
     const body = request.postDataJSON(); calls.push({ method: request.method(), path: p, body });
@@ -74,10 +74,26 @@ async function pageFor(t, options = {}) {
 const expect = require('@playwright/test').expect;
 test('actual pages: attendance-only never requests wages; 1440/1024/390 layouts do not overflow', async t => {
   for (const viewport of [{ width:1440,height:900 }, { width:1024,height:768 }, { width:390,height:844 }]) {
-    const { page, calls, errors } = await pageFor(t, { viewport, capabilities: ['attendance_edit'] });
+    const subjectId = '11111111-1111-4111-8111-111111111111';
+    const { page, calls, errors } = await pageFor(t, { viewport, subjectId, capabilities: ['attendance_edit'], handle: async ({ path, url }) => {
+      if (path !== '/payroll/attendance/comparison') return;
+      assert.equal(url.searchParams.get('subjectId'), subjectId);
+      assert.equal(url.searchParams.get('month'), '2026-11');
+      return { data: { subjectId, month: '2026-11', source: '尚无考勤版本', sourceReady: false, gaps: [], problems: ['尚未读取考勤'],
+        entries: ['overtime','trip','leave','makeup','timeOff','outing'].map(key =>
+          ({ key, status: key === 'timeOff' ? 'ledger' : 'source', differenceCount: 0, value: null, people: 0, reason: '尚未读取考勤', details: [] })) } };
+    } });
     const accessReady = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/payroll/access');
     await page.goto(`${origin}payroll/attendance?month=2026-11`);
     expect((await accessReady).status()).toBe(200);
+    await expect(page.getByText('审批核对结果', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '全部 6 类', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '相符 0 类', exact: true })).toBeVisible();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.getByRole('button', { name: '月度汇总', exact: true }).click();
+    await expect(page).toHaveURL(/view=summary/);
+    assert.equal(new URL(page.url()).searchParams.get('subjectId'), subjectId);
+    assert.equal(new URL(page.url()).searchParams.get('month'), '2026-11');
     await expect(page.getByRole('button', { name: '接收考勤', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '接收考勤', exact: true }).click();
     await expect(page.getByRole('button', { name: '载入虚构考勤', exact: true })).toBeVisible();

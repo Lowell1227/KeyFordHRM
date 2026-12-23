@@ -7,9 +7,10 @@ describe('manual wage rule scope', () => {
     const tx = {
       $queryRaw: jest.fn(async () => []),
       user: { count: jest.fn(async ({ where }) => where.id.in.length) },
-      employmentRecord: { findMany: jest.fn(async () => [{ userId: person, contractSubjectId: 'subject',
+      employmentRecord: { findMany: jest.fn(async () => [{ userId: person, contractSubjectId: 'subject', user: { id: person, name: 'Fictional' },
         employeeStatus: 'active', effectiveFrom: new Date('2026-01-01'), effectiveTo: null, entryDate: null, leaveDate: null }]) },
-      payrollPolicy: { findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }) => ({ id: 'rule', ...data })) },
+      payrollParameterRelease: { findMany: jest.fn(async () => []) },
+      payrollPolicy: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), create: jest.fn(async ({ data }) => ({ id: 'rule', ...data })) },
       payrollEvent: { create: jest.fn(async () => ({})) },
     };
     const prisma = { ...tx, $transaction: async callback => callback(tx) };

@@ -9,12 +9,12 @@ export const preparationTopics: Array<{
   key: PreparationKey; title: string; prepare: string; where: string; done: string; flow?: string[];
 }> = [
   { key: 'roster', title: '核对发薪名单',
-    prepare: '先看本月入离职、发薪归属变化和异常。系统按已审核归属与当月有效任职列出人员。',
+    prepare: '先看本月入离职、发薪归属变化和异常。名单按员工档案中的所属公司和任职日期生成。',
     where: '月度工资 → 本月发薪名单',
-    done: '核对日期和归属后，确认可用的当月名单。新增或变更发薪归属仍需主管审核。',
-    flow: ['查看变动和异常，必要时切换到完整名单。', '员工档案冲突回档案核对。首次设置或归属变更时，进入「工资规则」，保存草稿并提交主管审核。'] },
-  { key: 'standards', title: '个人工资与绩效',
-    prepare: '逐人核对固定月标准、适用日期及绩效是否含在月薪；另计绩效填写已核定金额和依据。',
+    done: '按档案纳入，归属冲突已处理。可记录核对时间。',
+    flow: ['查看变动和异常，必要时切换到完整名单。', '发现调动、归属缺失或任职重叠时，先核对员工档案，再刷新名单。'] },
+  { key: 'standards', title: '公司规则、工资标准与绩效',
+    prepare: '先核对本月公司规则、应出勤日历，再逐人核对固定月标准、适用日期及绩效是否含在月薪；另计绩效填写已核定金额和依据。',
     where: '工资资料 → 工资标准；另计人工绩效在工资规则中填写',
     done: '本月个人标准与适用绩效均已完成主管审核，并覆盖实际计薪日期。' },
   { key: 'deductions', title: '社保、公积金、个税与期初',
@@ -22,8 +22,8 @@ export const preparationTopics: Array<{
     where: '社保、公积金与个税 → 人员与发薪日、个人缴费、个税与累计',
     done: '资料审核后，系统会在计算实发工资时检查社保、公积金和个税资料。检查通过后，此项显示完成。' },
   { key: 'attendance', title: '考勤核对与封账',
-    prepare: '按已审名单和日历读取本月考勤，核对漏取、补卡、请假和加班终审记录，处理缺项与例外。',
-    where: '考勤核对',
+    prepare: '导入部门排班表，对照打卡和审批记录。缺少依据的事项先核对，再看月度汇总。',
+    where: '考勤管理 → 月度排班、考勤核对',
     done: '本月应核对的人日完整覆盖、待核问题处理完毕，并由获授权人员封账。' },
 ];
 export const preparationKeys = [...preparationTopics.map(topic => topic.key), 'parameters'];
@@ -111,19 +111,36 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
       : key === 'attendance' ? '名单确认后核对日历与考勤。' : '名单和发薪日确定后再核对审核进度。';
     return { ...base, status: 'waiting', decision: 'waiting', statusLabel: '等名单确认', detail: cutoff || next };
   }
+  const dependencies = [sourceStep(company, 'standards')?.status !== 'complete' && '工资资料',
+    sourceStep(company, 'attendance')?.status !== 'complete' && '考勤'].filter(Boolean).join('和');
   if (undatedReview) {
     const dateTask = preparationDateTask(company);
     return { ...base, status: 'waiting', decision: 'waiting', statusLabel: '等发薪日',
-      detail: dateTask ? '核实发薪日后才能匹配本月扣缴资料。' : '等待工资经办人核实发薪日。',
+      detail: dateTask ? '在扣缴事项中核对发薪日。' : dependencies && has(company, 'payroll_edit') ? `等${dependencies}就绪，再由经办人在核算记录中核定发薪日。` : '等待工资经办人核实发薪日。',
       item: dateTask ?? null, actionLabel: dateTask?.to?.label ?? '' };
   }
   if (key === 'deductions' && step.status === 'pending' && step.count === null && step.detail === undatedDeductions) {
     const dateTask = preparationDateTask(company);
     if (dateTask) return { ...base, status: 'pending', decision: 'you', canAct: true, statusLabel: '待核实发薪日',
-      detail: '在核算记录中填写发薪日。缺少扣缴资料时，按同一天补齐送审。',
+      detail: dateTask.to?.path === '/payroll/batches'
+        ? '先新建核算批次，再点「核算」填写发薪日。扣缴资料按同一天核对。'
+        : '打开批次，点「核算」填写发薪日。扣缴资料按同一天核对。',
       item: dateTask, actionLabel: dateTask.to!.label,
       deductionView: step.to?.path === '/payroll/deductions' ? availableTask(company, step) : undefined };
+    const review = sourceStep(company, 'parameters');
+    const needsReview = review && ['pending', 'waiting'].includes(review.status);
+    const view = step.to?.path === '/payroll/deductions' ? availableTask(company, step) : null;
+    return { ...base, status: 'waiting', decision: 'waiting',
+      statusLabel: dependencies ? `等${dependencies}` : needsReview ? '等资料审核' : '等发薪日',
+      detail: dependencies ? '资料就绪后，在核算记录中核定发薪日。' : needsReview ? '资料审核后再核对发薪日。' : '发薪日由核算记录确定，扣缴页只筛选资料。',
+      item: view, actionLabel: view?.to ? '先看扣缴资料' : '' };
   }
+  const roster = company.summary!.roster;
+  const record = key === 'roster' ? roster?.confirmation : undefined;
+  const rosterNote = record ? [roster.personnelChanges ? `人员变动 ${roster.personnelChanges} 人` : '',
+    record.state === 'confirmed' && record.confirmedAt
+      ? '已核对 ' + new Date(record.confirmedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+      : record.state === 'changed' ? '核对后名单有变动' : record.canConfirm ? '核对记录可选' : ''].filter(Boolean).join(' · ') : '';
   const candidatesOptional = nonblockingCandidates(company, step), awaitingCalculation = auditedAwaitingCalculation(step);
   const sharedCandidates = sharedRosterCandidates(company, step);
   const handler = step.status === 'complete' ? '' : step.handler?.trim() || '';
@@ -134,17 +151,17 @@ export function preparationCompanyState(company: WorkspaceCompany, key: string):
   const canAct = !candidatesOptional && !awaitingCalculation && canHandle(company, step);
   const decision: PreparationDecision = step.status === 'complete' || candidatesOptional ? 'complete'
     : step.status === 'waiting' || awaitingCalculation ? 'waiting' : step.status === 'unavailable' ? 'verify' : canAct ? 'you' : 'authorized-person';
-  const statusLabel = step.status === 'complete' ? key === 'parameters' ? '当前无待审' : '已完成'
-    : candidatesOptional ? '已审名单可用'
+  const statusLabel = step.status === 'complete' ? key === 'parameters' ? '当前无待审' : key === 'roster' ? '已按档案纳入' : '已完成'
+    : candidatesOptional ? '名单可用'
     : awaitingCalculation ? '待税后核算'
     : decision === 'waiting' ? '等待中'
     : decision === 'you' ? '待办' : decision === 'authorized-person' ? '待他人办理' : '待核实';
-  return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct ? to.label : viewLabel(key) : '',
+  return { ...base, status: step.status, statusLabel, decision, canAct, actionLabel: to ? canAct || key === 'standards' && to.query.tab === 'rules' ? to.label : viewLabel(key) : '',
     detail: awaitingCalculation ? '个人缴费和个税资料已审核。' : sharedCandidates !== undefined
-      ? `本公司已确认 ${company.summary!.roster.included} 人。跨公司共 ${sharedCandidates} 人待定归属，暂不计薪。${candidatesOptional ? '已确认人员可继续办理。' : ''}`
+      ? `本公司已纳入 ${company.summary!.roster.included} 人。跨公司共 ${sharedCandidates} 人待定归属，暂不计薪。${candidatesOptional ? '已纳入人员可继续办理。' : ''}`
       : candidatesOptional && company.summary?.roster.suggestedCount ? `${step.detail}已纳入人员可继续办理。`
-      : candidatesOptional ? '未定归属人员暂不计薪。已确认人员可继续办理。' : step.detail,
-    handler: awaitingCalculation ? '' : handler, countText: candidatesOptional || awaitingCalculation ? '' : countText, item,
+      : candidatesOptional ? '未定归属人员暂不计薪。已纳入人员可继续办理。' : step.detail,
+    handler: awaitingCalculation ? '' : handler, countText: rosterNote || (candidatesOptional || awaitingCalculation ? '' : countText), item,
     contact: decision === 'authorized-person' && !handler ? '请联系已授权人员。' : '' };
 }
 export function preparationPrimary(companies: WorkspaceCompany[]): PreparationTaskItem | undefined {
@@ -177,7 +194,7 @@ function preparationTaskCounts(rows: PreparationCompanyState[], key: string) {
     [key === 'parameters' ? rows.filter(row => row.status === 'complete').length : 0, '当前无待审'],
   ].filter(([count]) => Number(count) > 0).map(([count, label]) => `${label} ${count}`);
   const optional = rows.filter(row => row.status === 'pending' && row.decision === 'complete').length;
-  if (optional) other.push(`已审名单可用 ${optional}（候选待核）`);
+  if (optional) other.push(`名单可用 ${optional}（候选待核）`);
   if (!rows.length) other.push('暂无公司范围');
   return { pending, complete, other };
 }

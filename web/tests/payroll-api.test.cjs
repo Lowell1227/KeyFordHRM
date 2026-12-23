@@ -7,7 +7,7 @@ const ts = require('typescript');
 function load() {
   const calls = [], filename = path.resolve(__dirname, '../src/api/payroll.api.ts');
   const m = new Module(filename, module);
-  m.require = id => id === './http' ? { default: { get: (...args) => { calls.push(['GET', ...args]); return Promise.resolve([]); }, post: (...args) => { calls.push(['POST', ...args]); return Promise.resolve({}); } } } : require(id);
+  m.require = id => id === './payroll-change' ? { payrollSaved: value => value } : id === './http' ? { default: { get: (...args) => { calls.push(['GET', ...args]); return Promise.resolve([]); }, post: (...args) => { calls.push(['POST', ...args]); return Promise.resolve({}); } } } : require(id);
   m._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   return { ...m.exports, calls };
 }

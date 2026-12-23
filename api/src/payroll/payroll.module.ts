@@ -27,7 +27,25 @@ import { PayrollAttendanceWindowController } from './payroll-attendance-window.c
 import { PayrollAttendanceWindowService } from './payroll-attendance-window.service';
 import { PayrollAttendanceWindowWorker } from './payroll-attendance-window.worker';
 
-@Module({ imports: [PrismaModule, PayrollAccessModule, DingtalkModule], controllers: [PayrollController, PayrollGrantsController, PayrollAttendanceSyncController, PayrollAttendanceWindowController, PayrollReadinessController, PayrollAbsenceController, PayrollRecoveryController, PayrollMonthlyController, PayrollPayslipsController, MyPayslipsController], providers: [PayrollDataService, PayrollGrantsService, PayrollAttendanceSyncService, PayrollAttendanceWindowService, PayrollAttendanceWindowWorker, PayrollReadinessService, PayrollAbsenceService, PayrollRecoveryService, PayrollMonthlyService, PayrollPayslipsService,
+import { PayrollScheduleController } from './payroll-schedule.controller';
+import { PayrollScheduleService } from './payroll-schedule.service';
+import { PayrollAttendanceComparisonController } from './payroll-attendance-comparison.controller';
+import { PayrollAttendanceComparisonService } from './payroll-attendance-comparison.service';
+
+import { PayrollAttendanceReportController } from './payroll-attendance-report.controller';
+import { PayrollInsightsController } from './payroll-insights.controller';
+import { PayrollSpecialPlansController } from './payroll-special-plans.controller';
+import { PayrollMemosController } from './payroll-memos.controller';
+import { PayrollAttendanceReportService } from './payroll-attendance-report.service';
+import { PayrollInsightsService } from './payroll-insights.service';
+import { PayrollSpecialPlansService } from './payroll-special-plans.service';
+import { PayrollMemosService } from './payroll-memos.service';
+
+@Module({ imports: [PrismaModule, PayrollAccessModule, DingtalkModule], controllers: [
+  PayrollAttendanceReportController, PayrollInsightsController, PayrollSpecialPlansController, PayrollMemosController,
+  PayrollScheduleController, PayrollAttendanceComparisonController, PayrollController, PayrollGrantsController, PayrollAttendanceSyncController, PayrollAttendanceWindowController, PayrollReadinessController, PayrollAbsenceController, PayrollRecoveryController, PayrollMonthlyController, PayrollPayslipsController, MyPayslipsController], providers: [
+  PayrollAttendanceReportService, PayrollInsightsService, PayrollSpecialPlansService, PayrollMemosService,
+  PayrollScheduleService, PayrollAttendanceComparisonService, PayrollDataService, PayrollGrantsService, PayrollAttendanceSyncService, PayrollAttendanceWindowService, PayrollAttendanceWindowWorker, PayrollReadinessService, PayrollAbsenceService, PayrollRecoveryService, PayrollMonthlyService, PayrollPayslipsService,
   PayrollSourcesService, { provide: 'PAYROLL_SOURCE_READER', useExisting: PayrollSourcesService }, PayrollBatchesService,
   RosterSensitiveExportService, PayrollExportService, PayrollParameterReleasesService] })
 export class PayrollModule {}

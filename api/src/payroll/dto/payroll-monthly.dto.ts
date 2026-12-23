@@ -1,9 +1,11 @@
 import { Type } from 'class-transformer';
 import { IsIn, IsInt, IsOptional, IsUUID, Matches, Max, Min } from 'class-validator';
 
-export class PayrollMonthlyQueryDto {
-  @IsUUID() subjectId!: string;
+export class PayrollMonthlyCompaniesQueryDto {
   @Matches(/^[2-9]\d{3}-(0[1-9]|1[0-2])$/) month!: string;
+}
+export class PayrollMonthlyQueryDto extends PayrollMonthlyCompaniesQueryDto {
+  @IsUUID() subjectId!: string;
 }
 export class PayrollMonthlyRosterQueryDto extends PayrollMonthlyQueryDto {
   @IsOptional() @IsIn(['company', 'pending']) scope?: 'company' | 'pending';

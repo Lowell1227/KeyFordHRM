@@ -239,7 +239,7 @@ async function load() {
     ]);
     if (request !== sequence) return;
     employees.value = people; operators.value = actors;
-    if (!paymentPending.value) calculationMode.value = value.purpose === 'formal' || value.purpose === 'reconciliation' || currentVersion(value)?.netSnapshot
+    if (!paymentPending.value) calculationMode.value = route.query.focus === 'payDate' || value.purpose === 'formal' || value.purpose === 'reconciliation' || currentVersion(value)?.netSnapshot
       || profiles.some(profile => profile.status === 'active' && profile.settings.ledger && profile.payDate.slice(0, 7) === value.payMonth) ? 'net' : 'gross';
   } catch (cause) { const message = await payrollError(cause); if (request === sequence) error.value = message; }
   finally { if (request === sequence) loading.value = false; }
@@ -446,6 +446,7 @@ async function run() {
       <section><h3>实际办理记录</h3><PayrollBusinessRecords :records="batch.events ?? []" :person="operatorName" :versions="batch.versions" /></section>
       <el-collapse class="trace-details"><el-collapse-item title="高级追溯 · 来源快照" name="sources"><div>校验标识：{{ version?.sourceHash }}</div><pre>{{ JSON.stringify(version?.sources, null, 2) }}</pre></el-collapse-item><el-collapse-item :title="isDirectPayrollApproval(version) ? '本版审批记录' : '本版复核与审批记录'" name="decisions"><ol><li v-for="(id, index) in version?.approvalPath ?? []" :key="index">{{ index < (version?.reviewerCount ?? 0) ? '复核' : '审批' }}：{{ operatorName(id) }}</li></ol><PayrollBusinessRecords :records="version?.decisions ?? []" :person="operatorName" /></el-collapse-item><el-collapse-item title="下载记录（不代表付款）" name="exports"><PayrollBusinessRecords :records="exportRecords" :person="operatorName" /></el-collapse-item><el-collapse-item title="高级追溯 · 原始办理记录" name="events"><pre>{{ JSON.stringify(batch.events ?? [], null, 2) }}</pre></el-collapse-item></el-collapse>
       <PayrollDeductionsPreview v-if="showDeductionsPreview" :batch="batch" :disabled="actionBusy || loading || !!action || paymentPending" @busy="deductionsBusy = $event" />
+      <p v-if="route.query.focus === 'payDate' && actions.includes('calculate') && !action" class="form-note">点「核算」填写本批发薪日。日期随核算结果保存，实际付款另行登记。</p>
       <el-radio-group v-if="actions.includes('calculate') && !action && batch.purpose !== 'formal'" v-model="calculationMode" aria-label="核算方式" :disabled="busy || loading"><el-radio-button value="gross">仅税前{{ reconciliation ? '（预核对）' : '' }}</el-radio-button><el-radio-button value="net">含扣缴实发</el-radio-button></el-radio-group>
       <section v-if="action" ref="actionPanel" tabindex="-1" class="action-form" :data-testid="action === 'net-payment' ? 'payroll-net-payment-form' : action === 'cancel-net-remainder' ? 'payroll-net-cancel-form' : action === 'calculate' ? 'payroll-net-calculation-form' : undefined">
         <h3>{{ actionLabels[action] }}</h3>

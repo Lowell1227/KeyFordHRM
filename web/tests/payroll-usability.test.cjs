@@ -28,6 +28,7 @@ function load(file, overrides = {}, render = false) {
   m.require = id => {
     if (Object.hasOwn(overrides, id)) return overrides[id];
     if (id.endsWith('.vue')) return {};
+    if (id === '../../../api/payroll-change') return load('../../../api/payroll-change.ts', overrides);
     if (id === '@/router/configuration-targets') return load('../../../router/configuration-targets.ts', overrides);
     if (id.startsWith('./')) return load(`${id.slice(2)}.ts`, overrides);
     return require(id);
@@ -57,7 +58,6 @@ function rendered(t, file, props) {
 
 async function standards(t, options = {}) {
   const writes = [], navigations = [];
-  const people = [{ id: 'a', name: 'Fictional A', employeeNo: 'F001' }, { id: 'b', name: 'Fictional B', employeeNo: 'F002' }, { id: 'conflict', name: 'Fictional conflict', employeeNo: 'F003', unavailableReason: '任职重叠待核' }];
   const scope = { subjects: vue.ref([]), subjectId: vue.ref('subject'), month: vue.ref('2037-01'), has: () => true, loading: vue.ref(false), error: vue.ref(''), refreshAccess: async () => {} };
   const component = load('PayrollStandardsView.vue', {
     vue: { ...vue, onMounted() {}, onScopeDispose() {} },
@@ -67,8 +67,8 @@ async function standards(t, options = {}) {
     '@/stores/auth.store': { useAuthStore: () => ({ user: { id: 'operator' } }) },
     '@/api/payroll-monthly.api': { payrollMonthlyApi: { monthly: async () => undefined } },
     '@/api/payroll.api': { payrollApi: {
-      standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (_, month) => options.employees?.(month) ?? [],
-      operators: async () => [{ id: 'p', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [], employeeScopeCandidates: async () => people,
+      standards: async () => options.standards ?? [], rules: async () => options.rules ?? [], employees: async (subject, month) => options.employees?.(month, subject) ?? [],
+      operators: async () => [{ id: 'p', name: 'Fictional approver', capabilities: ['payroll_approve'] }], cycles: async () => [],
       createRule: async value => { writes.push(JSON.parse(JSON.stringify(value))); return { id: 'draft', version: 1, ...value }; },
       submitParameter: async () => ({ id: 'release' }),
     }, payrollError: async error => error.message },
@@ -76,7 +76,6 @@ async function standards(t, options = {}) {
   const effect = vue.effectScope(); t.after(() => effect.stop());
   const vm = effect.run(() => component.setup({}, { expose() {} }));
   vm.edit('rule'); vm.rule.value.effectiveFrom = '2037-01-01'; await flush();
-  vm.rule.value.config.employeeScope = { employeeIds: ['a'], evidenceRef: 'Fictional approved payer scope' };
   vm.rule.value.config.workCalendars['2037-01'] = { sourceVersion: 'fixture-v1', evidenceRef: 'Fictional calendar', days: [{ workDate: '2037-01-05', units: '1' }] };
   if (!options.blankApprovers) vm.rule.value.config.approvers = ['p'];
   return { vm, writes, navigations, scope };
@@ -119,27 +118,53 @@ test('rule numeric validation attaches each error to its actual field, retaining
   assert.equal(writes.length, 0); assert.equal(vm.open.value, true);
 });
 
-test('first draft manual performance uses only selected validated candidates and never another month', async t => {
-  const { vm, writes } = await standards(t);
+test('manual performance uses the authorized company archive for each attribution month', async t => {
+  const reads = [];
+  const { vm, writes } = await standards(t, { employees: (month, subject) => {
+    reads.push([subject, month]);
+    return month === '2037-01' ? [{ id: 'a', name: 'Fictional A' }, { id: 'b', name: 'Fictional B' }]
+      : [{ id: 'c', name: 'Fictional C' }];
+  } });
   vm.addMapping(); await flush();
-  assert.equal(typeof vm.manualPeopleState, 'function', 'draft selection must supply the manual editor');
-  assert.deepEqual(vm.manualPeopleState('2037-01').employees.map(person => person.id), ['a']);
-  vm.mappings.value[0].manualAmounts = { a: '123.40' }; vm.mappings.value[0].evidenceRef = 'Fictional monthly input';
-  await vm.save(); assert.equal(writes.length, 1, JSON.stringify(vm.fields));
-  assert.equal(writes[0].config.performance['2037-01'].manualAmounts.a, '123.40');
+  assert.deepEqual(vm.manualPeopleState('2037-01').employees.map(person => person.id), ['a', 'b']);
   assert.equal(vm.manualPeopleState('2037-02').employees.length, 0);
+  vm.mappings.value[0].manualAmounts = { a: '123.40', b: '0' }; vm.mappings.value[0].evidenceRef = 'Fictional monthly input';
+  vm.addMapping(); vm.mappings.value[1].month = '2037-02'; await flush();
+  assert.deepEqual(reads, [['subject', '2037-01'], ['subject', '2037-02']]);
+  assert.deepEqual(vm.manualPeopleState('2037-02').employees.map(person => person.id), ['c']);
+  vm.mappings.value[1].manualAmounts = { a: '100' }; vm.mappings.value[1].evidenceRef = 'Fictional second month';
+  await vm.save();
+  assert.equal(writes.length, 0);
+  assert.match(vm.fields['performance.1.manualAmounts.a'], /有效人员范围/);
+  assert.equal(vm.fields['performance.0.manualAmounts.a'], undefined);
+  vm.mappings.value[1].manualAmounts = { c: '100' };
+  await vm.save(); assert.equal(writes.length, 1, JSON.stringify(vm.fields));
+  assert.deepEqual(writes[0].config.performance['2037-01'].manualAmounts, { a: '123.40', b: '0.00' });
+  assert.deepEqual(writes[0].config.performance['2037-02'].manualAmounts, { c: '100.00' });
+  assert.equal(Object.hasOwn(writes[0].config, 'employeeScope'), false);
 });
 
-test('candidate conflicts, removed selections and pending reload cannot validate manual money', async t => {
-  const { vm, writes } = await standards(t);
+test('manual amounts are blocked while refreshing and after a transfer or conflict removes a person', async t => {
+  let finish, count = 0;
+  const updated = new Promise(resolve => { finish = resolve; });
+  const { vm, writes } = await standards(t, { employees: () => ++count === 1
+    ? [{ id: 'a', name: 'Fictional A' }, { id: 'b', name: 'Fictional B' }] : updated });
   vm.addMapping(); await flush();
-  vm.rule.value.config.employeeScope.employeeIds = ['b', 'conflict'];
-  vm.mappings.value[0].manualAmounts = { a: '100', conflict: '200' }; vm.mappings.value[0].evidenceRef = 'Fictional';
+  const mapping = vm.mappings.value[0];
+  mapping.manualAmounts = { a: '100', conflict: '200' }; mapping.evidenceRef = 'Fictional';
+  const reload = vm.loadManualPeople(mapping.month, true);
+  assert.equal(vm.manualPeopleState(mapping.month).loading, true);
+  assert.deepEqual(vm.manualPeopleState(mapping.month).employees, []);
+  await vm.save();
+  assert.ok(vm.fields['performance.0.people']); assert.equal(writes.length, 0);
+  finish([{ id: 'b', name: 'Fictional B' }]); await reload;
   await vm.save();
   assert.ok(vm.fields['performance.0.manualAmounts.a']); assert.ok(vm.fields['performance.0.manualAmounts.conflict']);
   assert.equal(writes.length, 0);
-  vm.rule.value.effectiveFrom = '2037-01-02';
-  assert.equal(vm.manualPeopleState('2037-01').loading, true, 'old successful candidates cannot validate a changed effective interval');
+  mapping.manualAmounts = { b: '150' };
+  await vm.save();
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].config.performance['2037-01'].manualAmounts, { b: '150.00' });
 });
 
 test('submission opens the exact review with the chosen company and month, and a saved old draft clears on scope change', async t => {

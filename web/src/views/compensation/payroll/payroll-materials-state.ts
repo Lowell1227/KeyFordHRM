@@ -20,7 +20,7 @@ export function ruleMonthEvidence(rules: PayrollRule[], month: string, usage?: P
   if (!records.length) {
     if (waiting) return { title: '工资规则待主管审核', detail: '审核发布后才可用于算薪。需要修改时，先撤回原申请。', ready: false, action: 'waiting', records };
     return { title: rules.length ? '本月暂无适用的已发布规则' : '先设置公司工资规则',
-      detail: rules.length ? '请核对已有规则的生效期间；制度或适用期间变化时，再保存新草稿并送审。' : '先设置发薪范围、计算口径与审批人，保存后提交直属主管审核。',
+      detail: rules.length ? '请核对已有规则的生效期间；制度或适用期间变化时，再保存新草稿并送审。' : '请设置计薪方式和审批人，保存后提交主管审核。',
       ready: false, action: 'create', records };
   }
   const usedIds = timeline ? new Set(timeline.segments.filter(segment => segment.status === 'selected').flatMap(segment => segment.parameterIds)) : undefined;

@@ -38,7 +38,9 @@ describe('deduction input versions', () => {
     await expect(s.service.saveDeductions(s.input, s.actor)).rejects.toThrow('不属于'); expect(s.rows).toEqual([]);
     expect(s.tx.employmentRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: {
       user: { deletedAt: null }, AND: [
-      expect.any(Object), { userId: s.input.employeeId, contractSubjectId: s.input.subjectId },
+      expect.any(Object), { userId: s.input.employeeId, contractSubjectId: s.input.subjectId,
+        employeeStatus: { in: ['active', 'probation', 'resigned'] } },
+      { effectiveFrom: { lte: new Date(s.input.payDate) }, OR: [{ entryDate: null }, { entryDate: { lte: new Date(s.input.payDate) } }] },
     ] } }));
     expect(s.tx.payrollDeductionProfile.create).not.toHaveBeenCalled();
     expect(s.tx.payrollEvent.create).not.toHaveBeenCalled();

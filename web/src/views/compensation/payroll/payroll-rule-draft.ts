@@ -1,4 +1,4 @@
-import type { PayrollMaterialUsage, PayrollOperator, PayrollRule, PayrollRuleConfig, PayrollRuleInput, PayrollWorkCalendar } from '@/types/payroll.types';
+import type { PayrollMaterialUsage, PayrollOperator, PayrollRule, PayrollRuleInput, PayrollWorkCalendar } from '@/types/payroll.types';
 import { workCalendarCells } from './payroll-work-calendar-form';
 
 function monthDates(month: string) {
@@ -57,14 +57,6 @@ function verifiedWorkCalendar(calendar: PayrollWorkCalendar | undefined, month: 
   return clone(calendar);
 }
 
-function approvedScope(source: PayrollRuleConfig['employeeScope'], sameMonth: boolean) {
-  if (!source?.evidenceRef.trim()) return;
-  if (sameMonth) return clone(source);
-  // An expired, employee-specific exception gives no basis for this month's company-wide selection.
-  if (!source.affiliationCompanyIds?.length || source.employeeIds.length || source.excludedEmployeeIds?.length) return;
-  return clone(source);
-}
-
 export function prefillRuleDraft(
   blank: PayrollRuleInput, source: PayrollRule, sourceMonth: string, month: string, operators: PayrollOperator[], actorId?: string,
 ) {
@@ -77,7 +69,6 @@ export function prefillRuleDraft(
   const validPath = !!actorId && (directApproval ? config.reviewers.length === 0 : canUse(reviewers, 'payroll_review'))
     && canUse(config.approvers, 'payroll_approve')
     && new Set([...reviewers, ...config.approvers]).size === reviewers.length + config.approvers.length;
-  const scope = approvedScope(config.employeeScope, sameMonth);
   const calendar = sameMonth ? verifiedWorkCalendar(config.workCalendars?.[month], month) : undefined;
   return {
     rule: {
@@ -87,7 +78,6 @@ export function prefillRuleDraft(
       config: {
         ...blank.config,
         fixedSalaryBasis: config.fixedSalaryBasis,
-        ...(scope ? { employeeScope: scope } : {}),
         attendanceMappings: clone(config.attendanceMappings ?? {}),
         ...(config.missingPunch ? { missingPunch: clone(config.missingPunch) } : {}),
         rounding: config.rounding,
@@ -101,6 +91,6 @@ export function prefillRuleDraft(
         workCalendars: calendar ? { [month]: calendar } : {},
       },
     },
-    month: sourceMonth, version: source.version, scope: !!scope, path: validPath, calendar: !!calendar,
+    month: sourceMonth, version: source.version, path: validPath, calendar: !!calendar,
   };
 }

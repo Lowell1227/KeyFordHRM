@@ -4,12 +4,21 @@ export type PayrollRosterStatus = 'included' | 'unassigned' | 'conflict' | 'excl
 export type PayrollMonthlyStatus = 'complete' | 'pending' | 'blocked' | 'waiting' | 'unavailable';
 export type PayrollRosterCoverage = 'all_candidates' | 'subject_only';
 
+export interface PayrollCompanyInfo {
+  id: string;
+  headcount: number | null;
+  selectable: boolean;
+  priority: number | null;
+}
+
 export interface PayrollMonthlyLink {
   path: string;
   query: Record<string, string>;
   label: string;
 }
 export interface PayrollMonthlyStep {
+  resultScope?: { batchId: string; versionId: string; people: number; status: string };
+  standardEmployeeIds?: string[];
   key: string;
   label: string;
   status: PayrollMonthlyStatus;
@@ -18,13 +27,23 @@ export interface PayrollMonthlyStep {
   handler: string | null;
   to: PayrollMonthlyLink | null;
 }
+export interface PayrollBatchProgress {
+  batchId: string;
+  purpose: 'formal' | 'validation';
+  version: number | null;
+  correction: boolean;
+  approval: PayrollMonthlyStep;
+  payslip: PayrollMonthlyStep | null;
+  payment: PayrollMonthlyStep | null;
+}
 export interface PayrollMonthlySummary {
   subjectId: string;
   month: string;
   domain: PayrollMonthlyDomain;
   purpose: PayrollMonthlyPurpose;
-  roster: Record<PayrollRosterStatus, number | null> & { scopeCoverage: PayrollRosterCoverage; canRead: boolean; pendingCount?: number; suggestedCount?: number };
+  roster: Record<PayrollRosterStatus, number | null> & { scopeCoverage: PayrollRosterCoverage; canRead: boolean; confirmation?: PayrollRosterConfirmation; personnelChanges?: number; pendingCount?: number; suggestedCount?: number };
   steps: PayrollMonthlyStep[];
+  batchProgress?: PayrollBatchProgress[];
   nextAction: PayrollMonthlyLink | null;
   blockedReasons: string[];
   canReadRoster: boolean;
@@ -72,5 +91,6 @@ export interface PayrollMonthlyRosterResult {
   rows: PayrollMonthlyRosterRow[];
   canConfigure: boolean;
   changeCount: number;
+  personnelChanges?: number;
   confirmation: PayrollRosterConfirmation;
 }

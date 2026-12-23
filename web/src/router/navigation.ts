@@ -28,7 +28,7 @@ export function navigationTarget(path: string, current: { path: string; query: R
   if (path === '/payroll/my-access' || !path.startsWith('/payroll/') || !current.path.startsWith('/payroll/')) return path;
   if (path === '/payroll/monthly' && monthlyReturn?.path === '/payroll/monthly') return monthlyReturn;
   const query: Record<string, string> = {};
-  if (path === '/payroll/monthly') Object.assign(query, companySelectionQuery(parseCompanySelection(current.query)) ?? { subjectIds: '' });
+  if (path === '/payroll/monthly' || path === '/payroll/attendance') Object.assign(query, companySelectionQuery(parseCompanySelection(current.query)) ?? { subjectIds: '' });
   else if ((path !== '/payroll/approvals' || current.path === path || current.path.startsWith(`${path}/`))
     && typeof current.query.subjectId === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(current.query.subjectId)) {
     query.subjectId = current.query.subjectId;

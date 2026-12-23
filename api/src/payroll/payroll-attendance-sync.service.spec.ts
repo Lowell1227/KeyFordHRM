@@ -53,8 +53,7 @@ function fixture() {
     policies: [policy], releases: [{ ruleId: policy.id, subjectId, domain: 'formal', kind: 'rule', status: 'approved', parameterVersion: 1,
       previousParameterId: null, snapshotHash: payrollHash(payrollParameterDefinition('rule', policy)) }],
     grants: [{ userId: operatorId, subjectId, revokedAt: null, capabilities: ['attendance_edit'] }],
-    // Deliberately different contract subject: the approved payer scope, not the contract, authorizes this job.
-    employments: [{ id: randomUUID(), userId: employeeId, contractSubjectId: otherSubject, effectiveFrom: date('2035-11-01'), effectiveTo: date('2035-11-06'),
+    employments: [{ id: randomUUID(), userId: employeeId, contractSubjectId: subjectId, effectiveFrom: date('2035-11-01'), effectiveTo: date('2035-11-06'),
       entryDate: date('2035-11-01'), leaveDate: null, employeeStatus: 'active', employeeNo: 'FAKE-001', createdAt: date('2035-11-01'), sourceRequestId: null }],
     failSnapshot: false };
   const cfg: Record<string, string> = { PAYROLL_ENABLED: 'true', PAYROLL_FORMAL_ENABLED: 'true', HRM_PREVIEW: 'false',
