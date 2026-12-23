@@ -90,11 +90,13 @@ const absenceProposals = computed(() => detail.value && absenceState.value ? pen
 const approvedAbsences = computed(() => absenceState.value?.confirmed.filter(row => row.employeeId === detail.value?.employeeId && row.workDate === detail.value?.workDate) ?? []);
 const dayReviews = computed(() => detail.value ? attendanceDayReviews(absenceState.value?.review ?? (current.value?.review ?? []) as PayrollAttendanceReview[], detail.value) : []);
 const recordRows = computed(() => attendanceRecordRows(detail.value?.records ?? []));
+const displayedSource = computed(() => JSON.stringify(detail.value, (key, value) =>
+  ['employeeId', 'sourceId', 'policyId'].includes(key) ? undefined : value, 2));
 const scopeChanged = computed(() => !!scopeDiff.value && !!(scopeDiff.value.added.length || scopeDiff.value.removed.length));
 const reviewerName = (id: string) => absenceState.value?.actors.find(row => row.id === id)?.name ?? '办理人记录不可用';
 let pollTimer: ReturnType<typeof setTimeout> | undefined, jobsSequence = 0, disposed = false;
 let sequence = 0;
-const employeeName = (id: string) => employees.value.find(person => person.id === id)?.name ?? id;
+const employeeName = (id: string) => employees.value.find(person => person.id === id)?.name || '员工姓名待核对';
 function issueText(day: AttendanceDay) { return day.issues?.map(issue => typeof issue === 'string' ? attendanceIssueLabels[issue] || issue : attendanceIssueLabels[issue.code] || issue.message || issue.code).join('；'); }
 const needsAttendanceRule = computed(() => detail.value?.issues?.some(issue => {
   const code = typeof issue === 'string' ? issue : issue.code;
@@ -433,7 +435,7 @@ async function seal() {
             <el-form-item label="核对说明" :error="noteError"><el-input v-model="note" type="textarea" :rows="3" maxlength="500" :disabled="busy" @input="noteError = ''; feedback = ''" /></el-form-item>
             <p class="muted">记录说明不会消除异常；补卡、假勤或排班更正后需重新同步。</p><el-button :loading="busy" @click="review">保存核对说明</el-button>
           </el-form>
-          <el-collapse class="source-details"><el-collapse-item title="原始依据" name="source"><pre>{{ JSON.stringify(detail, null, 2) }}</pre></el-collapse-item></el-collapse>
+          <el-collapse class="source-details"><el-collapse-item title="原始依据" name="source"><pre>{{ displayedSource }}</pre></el-collapse-item></el-collapse>
         </template>
         <template #footer><el-button :disabled="busy" @click="closeDay">关闭</el-button></template>
       </BusinessDetailDrawer>

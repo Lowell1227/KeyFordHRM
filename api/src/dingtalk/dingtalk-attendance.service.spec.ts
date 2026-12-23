@@ -365,6 +365,133 @@ describe("DingtalkAttendanceService read-only official contracts", () => {
       true,
     );
   });
+  describe("三处应打卡时间的核对", () => {
+    const read = () => service.readRange(query({ workflowInstanceRead: true }));
+    const convert = (result: Awaited<ReturnType<typeof read>>, required = true) => convertDingtalkAttendance(result, {
+      observationVersion: 1, previous: [],
+      expected: [{ employeeId, workDate: query().from, required, units: required ? "1" : "0" }],
+      approvalMappings: {
+        "3:leave:annual": { type: "paid_leave" }, "4:makeup:card": { type: "makeup" },
+        "1:extra:rest": { type: "overtime", overtimeKind: "restday" },
+      },
+    });
+    function arrange() {
+      const records = [punch(1), punch(2, "OffDuty")];
+      const daily = records.map((p): any => ({
+        plan_id: p.planId, record_id: p.recordId, check_type: p.checkType, source_type: p.sourceType,
+        plan_check_time: p.baseCheckTime, user_check_time: p.userCheckTime,
+      }));
+      for (const s of schedules.result) s.check_date_time = s.real_plan_time;
+      detail.result.attendance_result_list = daily;
+      list = () => ({ errcode: 0, hasMore: false, recordresult: records });
+      return { records, daily };
+    }
+    it("keeps both plan directions for flex leave without inventing an attendance interval", async () => {
+      const { records, daily } = arrange();
+      const [on, off] = schedules.result;
+      Object.assign(on, { real_plan_time: stamp("09:30"), features: '{"flexMinutes":[0,30]}' });
+      Object.assign(off, { real_plan_time: stamp("18:30"), features: {
+        timeAdjustBy: "flex_work", flexChangedSource: "normal_leave", rootPointTime: stamp("18:00"),
+        changedCheckTime: stamp("18:30"), checkOriginFlexMinutes: [0, 30], private: "PRIVATE",
+      } });
+      Object.assign(records[0], { sourceType: "SYSTEM", timeResult: "NotSigned", procInstId: approval().procInst_id });
+      daily[0].procInst_id = approval().procInst_id;
+      records[1].baseCheckTime = stamp("18:30");
+      records[1].userCheckTime = stamp("18:31");
+      detail.result.approve_list = [approval()];
+      const result = await read();
+      expect(result.pending).toMatchObject([
+        { code: "FLEX_PLAN_REVIEW", plan: { checkType: "OnDuty", schedule: "09:30:00", daily: "09:00:00" } },
+        { code: "FLEX_LEAVE_ADJUSTED", plan: { checkType: "OffDuty", original: "18:00:00",
+          schedule: "18:30:00", daily: "18:00:00", punch: "18:30:00" } },
+      ]);
+      expect(JSON.stringify(result.pending)).not.toMatch(/18:31|PRIVATE|fictional-process/);
+      expect(convert(result)).toMatchObject({ complete: false, missingPunches: [], input: { records: [] } });
+      off.features.changedCheckTime = stamp("18:31");
+      expect((await read()).pending[1].code).toBe("FLEX_PLAN_REVIEW");
+      off.features = "{bad json";
+      expect((await read()).pending[1].code).toBe("SCHEDULE_PLAN_CONFLICT");
+    });
+    it("never joins an approved makeup by record time alone", async () => {
+      const { records, daily } = arrange();
+      Object.assign(records[0], { sourceType: "APPROVE", baseCheckTime: stamp("09:30") });
+      daily[0].source_type = "APPROVE";
+      detail.result.approve_list = [{ ...approval(), biz_type: 4, tag_name: "makeup", sub_type: "card",
+        end_time: approval().begin_time }];
+      const result = await read();
+      expect(result.pending).toContainEqual(expect.objectContaining({ code: "MAKEUP_LINK_UNPROVEN",
+        plan: expect.objectContaining({ checkType: "OnDuty", punch: "09:30:00", daily: "09:00:00" }) }));
+      expect(result.days[0].punches[0].processInstanceId).toBeUndefined();
+      expect(convert(result)).toMatchObject({ complete: false, makeups: [], input: { records: [] } });
+      daily[0].record_id++;
+      expect((await read()).pending.map(r => r.code).sort()).toEqual(["APPROVAL_LINK_UNPROVEN", "SCHEDULE_PLAN_CONFLICT"]);
+      daily[0].record_id--;
+      records[0].baseCheckTime = records[0].userCheckTime;
+      const sameTime = await read();
+      expect(sameTime.pending.map(r => r.code)).toEqual(["MAKEUP_LINK_UNPROVEN"]);
+      expect(sameTime.complete).toBe(false);
+      expect(convert(sameTime).input.records).toEqual([]);
+      records[1].sourceType = "APPROVE";
+      expect((await read()).pending.map(r => r.code).sort()).toEqual(["APPROVAL_LINK_UNPROVEN", "MAKEUP_LINK_UNPROVEN"]);
+    });
+    it("recognizes only the one-sided minute precision on a mixed rest day without rounding or paying it", async () => {
+      const { records, daily } = arrange();
+      schedules.result.push({ ...schedules.result[0], id: 3, is_rest: "Y" });
+      records.forEach((p, i) => {
+        const time = p.baseCheckTime + (i === 0 ? 15000 : 9000);
+        Object.assign(schedules.result[i], { check_date_time: time, real_plan_time: time, class_id: null });
+        Object.assign(daily[i], { plan_check_time: time, user_check_time: time });
+        p.userCheckTime = time;
+      });
+      detail.result.approve_list = [{ ...approval(), biz_type: 1, tag_name: "extra", sub_type: "rest",
+        begin_time: stamp("09:05"), end_time: stamp("18:00") }];
+      const result = await read();
+      expect(result.pending).toMatchObject([
+        { code: "REST_OVERTIME_REVIEW", plan: { schedule: "09:00:15", punch: "09:00:00", daily: "09:00:15" } },
+        { code: "REST_OVERTIME_REVIEW", plan: { schedule: "18:00:09", punch: "18:00:00", daily: "18:00:09" } },
+      ]);
+      expect(convert(result, false)).toMatchObject({ complete: false, coverageComplete: false, input: { records: [] } });
+      for (const delta of [1000, 60000, 86400000]) {
+        records[1].baseCheckTime = stamp("18:00") + delta;
+        const conflict = await read();
+        expect(conflict.pending.every(p => p.code === "SCHEDULE_PLAN_CONFLICT")).toBe(true);
+        if (delta === 86400000) expect(conflict.pending[1].plan?.punch).toBe("次日 18:00:00");
+      }
+    });
+    it("requires one approved leave covering both original and flex endpoints on both system cards", async () => {
+      const { records, daily } = arrange();
+      const leave = { ...approval(), begin_time: stamp("00:00"), end_time: stamp("18:30"), duration_unit: "day" };
+      detail.result.approve_list = [leave];
+      Object.assign(schedules.result[1], { real_plan_time: stamp("18:30"), features: { flexMinutes: [0, 30] } });
+      records.forEach((p, i) => {
+        Object.assign(p, { timeResult: "NotSigned", sourceType: "SYSTEM", userCheckTime: null, procInstId: leave.procInst_id });
+        daily[i].procInst_id = leave.procInst_id;
+      });
+      const result = await read();
+      expect(result.pending.map(p => p.code)).toEqual(["FLEX_LEAVE_COVERED"]);
+      expect(convert(result)).toMatchObject({ complete: false, missingPunches: [], input: { records: [] } });
+      leave.end_time -= 1000;
+      expect((await read()).pending[0].code).toBe("FLEX_PLAN_REVIEW");
+      leave.end_time += 1000;
+      daily.push({ ...daily[1] });
+      expect((await read()).pending[0].code).toBe("SCHEDULE_PLAN_CONFLICT");
+      daily.pop();
+      workflow.result.status = "RUNNING";
+      expect((await read()).pending.some(p => p.code === "FLEX_LEAVE_COVERED")).toBe(false);
+    });
+    it("preserves conflicts if the subsequent read fails, and accepts identical instants in different zones", async () => {
+      const { daily } = arrange();
+      daily[0].plan_check_time = "2026-11-02T01:00:00Z";
+      expect((await read()).complete).toBe(true);
+      daily[0].plan_check_time = "2026-11-02T01:00:00.001Z";
+      expect((await read()).pending[0].plan?.daily).toBe("09:00:00.001");
+      daily[0].plan_check_time = "2026-11-02T01:01:00Z";
+      detail.result.class_setting_info.rest_time_vo_list = [{}];
+      const result = await read();
+      expect(result.pending.map(r => r.code)).toEqual(["REST_INTERVAL_UNPROVEN", "SCHEDULE_PLAN_CONFLICT"]);
+      expect(result.days[0].schedule[0].plannedAt).toBeNull();
+    });
+  });
   it("uses matching planId and card baseCheckTime, not the employee check time, when real_plan_time is absent", async () => {
     for (const row of schedules.result) {
       delete row.real_plan_time;

@@ -320,6 +320,91 @@ describe('formal attendance durable jobs (fictional persistence and gateway only
     expect(f.gateway.readRange.mock.calls.map(([q]: any) => q.from)).toEqual(['2035-11-01', '2035-11-05']);
     expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({ status: 'completed', completedCells: 6 });
   });
+  it('shows two plan differences on one review day, preserves a real read failure and blocks sealing until rechecked', async () => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementationOnce(async query => {
+      const read = await original(query);
+      read.complete = false;
+      const [, flex, failed] = read.days;
+      flex.complete = failed.complete = false;
+      for (const row of flex.schedule) {
+        (row as any).plannedAt = null;
+        (read.pending as any[]).push({ code: 'FLEX_PLAN_REVIEW', employeeId, workDate: flex.workDate,
+          plan: { checkType: row.checkType, schedule: '09:30:00', daily: '09:00:00', original: 'PRIVATE',
+            punch: '次日 00:10:09', recordId: 'PRIVATE' } });
+      }
+      (read.pending as any[]).push({ code: 'READ_FAILED', employeeId, workDate: failed.workDate });
+      return read;
+    });
+    const job = await f.start();
+    await f.service.dispatch();
+    const listed = (await f.service.list(subjectId, month, actor))[0];
+    expect(listed).toMatchObject({ status: 'blocked', completedCells: 4, pendingCells: 2 });
+    const review = listed.issues.filter(r => r.workDate === '2035-11-02');
+    expect(review.map(r => r.plan?.checkType ?? r.code).sort()).toEqual(['OffDuty', 'OnDuty']);
+    expect(review.every(r => r.kind === 'review' && r.plan?.punch === '次日 00:10:09')).toBe(true);
+    expect(listed.issues.some(r => r.workDate === '2035-11-03' && r.code === 'READ_FAILED' && r.kind === 'fetch')).toBe(true);
+    expect(JSON.stringify(f.state.jobs[0].issues)).not.toContain('PRIVATE');
+    expect(f.state.jobs[0].issues.some((r: any) => r.code === 'DAY_COVERAGE_INCOMPLETE')).toBe(true);
+    const bad = f.state.jobs[0].issues.find((r: any) => r.plan);
+    bad.plan.daily = '99:59:59'; bad.plan.record = 'PRIVATE';
+    const reloaded = (await f.worker().list(subjectId, month, actor))[0];
+    expect(JSON.stringify(reloaded.issues)).not.toMatch(/PRIVATE|99:59:59/);
+    const snapshot = f.state.snapshots.at(-1);
+    expect(snapshot.payload.sync.complete).toBe(false);
+    const sealerId = randomUUID(); f.state.users.push({ ...f.state.users[0], id: sealerId });
+    f.state.grants.push({ userId: sealerId, subjectId, revokedAt: null, capabilities: ['attendance_seal'] });
+    await expect(f.data.seal(snapshot.id, snapshot.version, { id: sealerId } as any)).rejects.toThrow('查询覆盖未完整');
+    await f.service.retry(job.id, { requestId: randomUUID() }, actor);
+    await f.worker().dispatch();
+    expect((await f.service.list(subjectId, month, actor))[0]).toMatchObject({
+      status: 'completed', completedCells: 6, pendingCells: 0, issues: [],
+    });
+  });
+  it('only suppresses the duplicate makeup summary, never a second card link or mixed calendar issue', async () => {
+    const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
+    f.gateway.readRange.mockImplementationOnce(async query => {
+      const read = await original(query);
+      read.complete = false;
+      const [single, double, mixed] = read.days;
+      for (const day of [single, double]) {
+        day.complete = false;
+        day.punches[0].approvalLinked = true;
+        (read.pending as any[]).push({ employeeId, workDate: day.workDate, code: 'MAKEUP_LINK_UNPROVEN',
+          plan: { checkType: 'OnDuty', punch: '09:00:00', daily: '09:00:00' } });
+      }
+      double.punches[1].approvalLinked = true;
+      (read.pending as any[]).push({ employeeId, workDate: double.workDate, code: 'APPROVAL_LINK_UNPROVEN', endpoint: 'workflow' });
+      mixed.complete = false;
+      mixed.schedule.push({ ...mixed.schedule[0], id: 'rest', isRest: true });
+      (read.pending as any[]).push({ employeeId, workDate: mixed.workDate, code: 'REST_OVERTIME_REVIEW',
+        plan: { checkType: 'OffDuty', punch: '17:00:00', daily: '17:00:15' } });
+      return read;
+    });
+    await f.start(); await f.service.dispatch();
+    const [job] = await f.service.list(subjectId, month, actor);
+    const codes = (date: string) => job.issues.filter(r => r.workDate === date).map(r => r.code).sort();
+    expect(codes('2035-11-01')).toEqual(['MAKEUP_LINK_UNPROVEN']);
+    expect(codes('2035-11-02')).toEqual(['APPROVAL_LINK_UNPROVEN', 'MAKEUP_LINK_UNPROVEN']);
+    expect(codes('2035-11-03')).toEqual(['CALENDAR_OR_RESTS_UNPROVEN', 'REST_OVERTIME_REVIEW']);
+  });
+  it('keeps independent read failures alongside reviews and does not invent times for older jobs', async () => {
+    const f = fixture();
+    await f.start();
+    const day = { employeeId, workDate: '2035-11-01' };
+    f.state.jobs[0].issues = [
+      { ...day, code: 'SCHEDULE_PLAN_CONFLICT' },
+      { ...day, code: 'QUERY_COVERAGE_INCOMPLETE' },
+      { ...day, code: 'DAY_COVERAGE_INCOMPLETE' },
+      { ...day, code: 'READ_FAILED' },
+      { ...day, code: 'APPROVAL_LINK_UNPROVEN' },
+    ];
+    const [job] = await f.service.list(subjectId, month, actor);
+    expect(job.issues.map(r => [r.code, r.kind])).toEqual([
+      ['SCHEDULE_PLAN_CONFLICT', 'review'], ['READ_FAILED', 'fetch'], ['APPROVAL_LINK_UNPROVEN', 'review'],
+    ]);
+    expect(job.issues[0].plan).toBeUndefined();
+  });
   it('retains a different day absence proposal when upstream marks only one date incomplete', async () => {
     const f = fixture(), original = f.gateway.readRange.getMockImplementation()!;
     f.gateway.readRange.mockImplementation(async query => {
