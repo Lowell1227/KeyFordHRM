@@ -1,13 +1,45 @@
 import { ConfigService } from '@nestjs/config';
 import JSZip from 'jszip';
 import * as CFB from 'cfb';
-import { TalentResumeService } from './talent-resume.service';
+import { TalentResumeService, validateResumeFile } from './talent-resume.service';
 import { RESUME_LIMITS, ResumeClientError } from './talent-resume-client';
 import type { AuthUser } from '@/common/types/auth.types';
 
 const hr = { id: 'synthetic-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63606060000000040001f61738550000000049454e44ae426082', 'hex');
 const file = (buffer: Buffer = png, originalname = '虚构简历.png', mimetype = 'image/png') => ({ buffer, size: buffer.length, originalname, mimetype }) as Express.Multer.File;
+function pdfWithImage(suffix = '') {
+  const jpeg = Buffer.from('ffd8ffef00062f4a53e3ffd9', 'hex');
+  return file(Buffer.concat([
+    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length 12 >>\nstream\n'),
+    jpeg,
+    Buffer.from('\nendstream\nendobj\n' + suffix + '\n%%EOF\n'),
+  ]), 'synthetic.pdf', 'application/pdf');
+}
+
+describe('resume PDF upload guard', () => {
+  it('accepts the JPEG bytes /JS followed by a non-delimiter', async () => {
+    await expect(validateResumeFile(pdfWithImage())).resolves.toMatchObject({ extension: 'pdf' });
+  });
+
+  it.each([
+    '/JS (placeholder)',
+    '/JS/Placeholder',
+    '/JS[0]',
+    '/JS\0',
+    '/JS#',
+    '/J#53 (placeholder)',
+    '/#4a#53 (placeholder)',
+    '/Open#41ction 1 0 R',
+    '/Launch 1 0 R',
+    '/JavaScript 1 0 R',
+    '/EmbeddedFile 1 0 R',
+    '/Encrypt 1 0 R',
+  ])('still rejects a restricted PDF name in the same file: %p', async (entry) => {
+    const input = pdfWithImage('2 0 obj\n<< ' + entry + ' >>\nendobj\n');
+    await expect(validateResumeFile(input)).rejects.toMatchObject({ status: 400 });
+  });
+});
 async function docx(extra: Record<string, string | Buffer> = {}) {
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
