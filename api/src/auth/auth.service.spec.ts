@@ -140,6 +140,30 @@ describe('resignation account cutoff', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
+  it('rejects an old token if resignation is cancelled during the employment check', async () => {
+    const dates = { refreshUserProjection: jest.fn() };
+    const { service, prisma } = createService(false, dates);
+    jest.useFakeTimers().setSystemTime(cutoff);
+
+    let cancelled = false;
+    prisma.user.findUnique.mockImplementation(async () => ({
+      ...eligibleUser,
+      authVersion: cancelled ? eligibleUser.authVersion + 1 : eligibleUser.authVersion,
+    }));
+    prisma.employmentRecord.findFirst.mockImplementation(async ({ where }) => {
+      if (where.changeType === 'resignation') {
+        return cancelled ? null : { id: 'approved-resignation' };
+      }
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(2);
+      cancelled = true;
+      return employment;
+    });
+
+    await expect(service.validateSession(payload as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(3);
+    expect(prisma.employmentRecord.findFirst).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['formal', 'paused'])('refuses password login after cutoff in %s state', async (mode) => {
     const { service, prisma, jwt } = createService(false);
     const user = { ...eligibleUser, accountAccessState: mode === 'formal' ? 'enabled' : 'paused' };

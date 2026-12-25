@@ -359,9 +359,7 @@ export class AuthService {
     at = new Date(),
     db: Pick<PrismaService, 'employmentRecord'> = this.prisma,
   ): Promise<void> {
-    if (user.deletedAt || user.archivedAt || !CURRENT_WORKER_STATUSES.includes(user.status)) {
-      throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
-    }
+    this.assertActiveAccount(user);
     if (!this.isEmployeeAccount(user)) return;
     const today = shanghaiBusinessDate(at);
     const currentEmployment = await db.employmentRecord.findFirst({
@@ -383,6 +381,12 @@ export class AuthService {
       });
     }
     await assertResignationAccountAccess(db, user, today);
+  }
+
+  private assertActiveAccount(user: Pick<User, 'deletedAt' | 'archivedAt' | 'status'>): void {
+    if (user.deletedAt || user.archivedAt || !CURRENT_WORKER_STATUSES.includes(user.status)) {
+      throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
+    }
   }
 
   private isEmployeeAccount(user: Pick<User, 'accountType'>): boolean {
@@ -407,6 +411,19 @@ export class AuthService {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
     }
     await this.assertLoginEligibility(user, at);
+    if (this.isEmployeeAccount(user)) {
+      const checkedAt = new Date();
+      if (shanghaiBusinessDate(checkedAt).getTime() !== shanghaiBusinessDate(at).getTime()) {
+        await this.assertLoginEligibility(user, checkedAt);
+      }
+      // Cancelling an approved resignation clears the cutoff and rotates authVersion together.
+      const currentUser = await this.prisma.user.findUnique({ where: { id: user.id } });
+      if (!currentUser || payload.employeeNo !== currentUser.employeeNo || currentUser.accountType !== user.accountType) {
+        throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
+      }
+      this.assertActiveAccount(currentUser);
+      user = currentUser;
+    }
     if (user.authVersion !== undefined && (payload.authVersion !== user.authVersion
       || !payload.loginMode || !payload.authMethod)) throw new UnauthorizedException('登录状态已更新，请重新登录');
     if (user.accountType !== AccountType.service) {
