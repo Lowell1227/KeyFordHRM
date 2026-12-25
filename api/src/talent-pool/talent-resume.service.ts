@@ -22,6 +22,24 @@ const MIME_TYPES = {
 } as const;
 const BAD_FILE = '文件格式无效或包含不支持的内容，请使用无密码、无宏及无外部引用的 PDF、Word、JPEG 或 PNG';
 function invalidFile(): never { throw new BadRequestException(BAD_FILE); }
+
+function hasRestrictedPdfName(bytes: string): boolean {
+  // A non-ASCII byte can be part of a PDF name. A JS word boundary would
+  // misclassify sequences like /JS followed by a JPEG byte as the exact /JS name.
+  // Treat ASCII control bytes as separators conservatively for malformed files.
+  if (/\/(?:JavaScript|Launch|EmbeddedFile|Encrypt|OpenAction)\b/.test(bytes) ||
+      /\/JS(?=[\x00-\x20\x7f()<>\[\]{}/%#]|$)/.test(bytes)) return true;
+
+  if (!bytes.includes('#')) return false;
+  // PDF names permit a single level of #hh byte escaping.
+  for (const [, encoded] of bytes.matchAll(/\/([A-Za-z0-9#]{1,36})(?=[\x00-\x20\x7f()<>\[\]{}/%]|$)/g)) {
+    if (!encoded.includes('#')) continue;
+    const name = encoded.replace(/#([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    if (/^(?:JavaScript|JS|Launch|EmbeddedFile|Encrypt|OpenAction)$/.test(name)) return true;
+  }
+  return false;
+}
+
 function imageSize(width: number, height: number) {
   if (!width || !height || width > 10000 || height > 10000 || width * height > RESUME_LIMITS.imagePixels) invalidFile();
 }
@@ -145,7 +163,7 @@ export async function validateResumeFile(file: Express.Multer.File | undefined):
       // Format sniff only, NOT a PDF parser/page counter. Enforce page count on the OCR result.
       if (!/^%PDF-(?:1\.[0-7]|2\.0)[\r\n]/.test(file.buffer.toString('ascii', 0, 16)) ||
         !/%%EOF\s*$/.test(file.buffer.subarray(-1024).toString('ascii')) ||
-        /\/(?:JavaScript|JS|Launch|EmbeddedFile|Encrypt|OpenAction)\b/.test(file.buffer.toString('latin1'))) invalidFile();
+        hasRestrictedPdfName(file.buffer.toString('latin1'))) invalidFile();
     }
   } catch { invalidFile(); }
   return { buffer: file.buffer, extension, mimeType: MIME_TYPES[extension] };
