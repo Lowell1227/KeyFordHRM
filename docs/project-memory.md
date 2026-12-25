@@ -4,6 +4,8 @@
 
 ## 接手位置
 
+- 2026-12-25 [离职两个日期](acceptance/2026-12-25-resignation-two-dates-release.md)已发布，API/Web均为`2ec9c15b`，基于原生产`e4933bfc`叠加本轮改动。最后工作日管登录截止，约定离职日管任职及计薪区间；121项迁移完成，无历史回填。主线功能`42ad9091`/`f4bd5045`与发布移植分别保留，未将主线其他登录/绩效改动一起上线。真人办理待签收。
+
 - 2026-12-23 [薪酬上线回执](modules/payroll.md)记录版本 0.9.3，API 和 Web 已从 `7726eee2` 更新至 `e4933bfc`，新增钉钉考勤计划时刻对照，保留 `hrm.yoyoo.work` 回调。主线对应薪酬代码截至 `64eaf06e`，另有未随此版上线的登录和绩效改动。10 月正式同步及人事签收待完成。
 - 上一版功能基线为 0.9.3，[应聘列表读取续修](acceptance/2026-12-21-talent-portfolio-upload-release.md#同日应聘列表读取续修) 的 Web 对应 `93894e04`，API 为[预计转正日期联动](acceptance/2026-12-21-probation-date-linkage-release.md) 的 `e2c39fce`，保留此前[人员办理与权限恢复](superpowers/plans/2026-12-18-hrm-optimization-queue.md#正式发布回执) 及[薪酬页面](superpowers/plans/2026-12-15-payroll-monthly-journey.md#月度工资导航与批量纠错发布回执)。版本号无法区分各次发布，部署前分别核对运行镜像与主线差异。
 - 工程改进从 [AGENTS.md](../AGENTS.md) 进入。已有计划或验收记录即任务卡。开发、提交、上线和业务签收分别核验，分支或镜像存在只能证明其中一部分。
