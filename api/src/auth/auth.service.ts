@@ -319,6 +319,7 @@ export class AuthService {
         || !await verifyPersonalPassword(dto.currentPassword, user.passwordHash))) {
         throw new ForbiddenException('请重新通过本人钉钉验证，或输入正确的当前个人密码');
       }
+      await this.assertLoginEligibility(user, new Date(), tx);
       const updated = await tx.user.update({
         where: { id: userId },
         data: { passwordHash, mustChangePassword: false, personalPasswordVerifiedAt: new Date(), authVersion: { increment: 1 } },
@@ -458,6 +459,21 @@ export class AuthService {
       await assertResignationAccountAccess(this.prisma, unchanged, shanghaiBusinessDate(at));
     } else {
       await this.assertLoginEligibility(user, at);
+    }
+    if (this.isEmployeeAccount(user)) {
+      const checkedAt = new Date();
+      if (shanghaiBusinessDate(checkedAt).getTime() !== shanghaiBusinessDate(at).getTime()) {
+        await this.assertLoginEligibility(user, checkedAt);
+      }
+      // Cancelling an approved resignation clears the cutoff and rotates authVersion together.
+      const currentUser = await this.prisma.user.findUnique({ where: { id: user.id } });
+      if (!currentUser || payload.employeeNo !== currentUser.employeeNo || currentUser.accountType !== user.accountType) {
+        throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
+      }
+      if (currentUser.deletedAt || currentUser.archivedAt || !CURRENT_WORKER_STATUSES.includes(currentUser.status)) {
+        throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
+      }
+      user = currentUser;
     }
     if (user.authVersion !== undefined && (payload.authVersion !== user.authVersion
       || !payload.loginMode || !payload.authMethod)) throw new UnauthorizedException('登录状态已更新，请重新登录');

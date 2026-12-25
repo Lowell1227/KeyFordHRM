@@ -188,7 +188,7 @@ describe('employee lifecycle business boundaries', () => {
       employeeDataChangeRequest: { findUnique: async () => request,
         update: async ({ data }: any) => ({ ...request, ...data }) },
       employmentRecord: { findFirst: async () => ({ id: 'departing', userId: 'u1', changeType: 'resignation',
-        lastWorkingDate: new Date('2026-10-08') }), updateMany: restore, deleteMany: remove },
+        lastWorkingDate: new Date('2026-10-08'), effectiveFrom: new Date('2026-10-31') }), updateMany: restore, deleteMany: remove },
       user: { update: userUpdate },
       auditLog: { findFirst: async () => ({ oldValue: { employmentId: 'active', effectiveTo: null },
         newValue: { effectiveTo: '2026-10-30T00:00:00.000Z' } }), create: jest.fn() },
@@ -201,6 +201,25 @@ describe('employee lifecycle business boundaries', () => {
     expect(remove).toHaveBeenCalledTimes(1);
     expect(userUpdate).toHaveBeenCalledTimes(invalidated ? 1 : 0);
     if (invalidated) expect(userUpdate).toHaveBeenCalledWith({ where: { id: 'u1' }, data: { authVersion: { increment: 1 } } });
+  });
+
+  it.each([
+    ['2026-10-08T15:59:59Z', '2026-10-08T16:00:00Z', false],
+    ['2026-10-30T15:59:59Z', '2026-10-30T16:00:00Z', true],
+  ])('uses the final business day when withdrawal work crosses midnight from %s', async (before, after, alreadyEffective) => {
+    jest.useFakeTimers().setSystemTime(new Date(before));
+    const request = { ...resignationRequest(), profileReviewStatus: 'approved', appliedAt: null, updatedAt: new Date(before) };
+    const userUpdate = jest.fn(), requestUpdate = jest.fn(async ({ data }: any) => ({ ...request, ...data }));
+    const tx: any = {
+      employeeDataChangeRequest: { findUnique: async () => request, update: requestUpdate },
+      employmentRecord: { findFirst: async () => ({ id: 'departing', userId: 'u1', changeType: 'resignation', lastWorkingDate: new Date('2026-10-08'), effectiveFrom: new Date('2026-10-31') }),
+        updateMany: async () => ({ count: 1 }), deleteMany: async () => { jest.setSystemTime(new Date(after)); return { count: 1 }; } },
+      user: { update: userUpdate }, auditLog: { findFirst: async () => ({ oldValue: { employmentId: 'active', effectiveTo: null }, newValue: { effectiveTo: '2026-10-30T00:00:00Z' } }), create: jest.fn() },
+    };
+    const prisma = { ...tx, $transaction: async (run: any) => run(withModuleActors(tx, [operator])) };
+    const result = new EmployeeArchivesService(prisma as any).cancelApplication('r1', '撤回', operator);
+    if (alreadyEffective) { await expect(result).rejects.toThrow(/离职日期已生效/); expect(requestUpdate).not.toHaveBeenCalled(); expect(userUpdate).not.toHaveBeenCalled(); }
+    else { await expect(result).resolves.toMatchObject({ cancelledAt: new Date(after) }); expect(userUpdate).toHaveBeenCalledWith({ where: { id: 'u1' }, data: { authVersion: { increment: 1 } } }); }
   });
 
   it('allows an ended historical record without changing the current account', async () => {

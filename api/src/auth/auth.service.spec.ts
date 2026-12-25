@@ -141,6 +141,30 @@ describe('resignation account cutoff', () => {
     expect(prisma.user.update).not.toHaveBeenCalled();
   });
 
+  it('rejects an old token if resignation is cancelled during the employment check', async () => {
+    const dates = { refreshUserProjection: jest.fn() };
+    const { service, prisma } = createService(false, dates);
+    jest.useFakeTimers().setSystemTime(cutoff);
+
+    let cancelled = false;
+    prisma.user.findUnique.mockImplementation(async () => ({
+      ...eligibleUser,
+      authVersion: cancelled ? eligibleUser.authVersion + 1 : eligibleUser.authVersion,
+    }));
+    prisma.employmentRecord.findFirst.mockImplementation(async ({ where }) => {
+      if (where.changeType === 'resignation') {
+        return cancelled ? null : { id: 'approved-resignation' };
+      }
+      expect(prisma.user.findUnique).toHaveBeenCalledTimes(2);
+      cancelled = true;
+      return employment;
+    });
+
+    await expect(service.validateSession(payload as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.user.findUnique).toHaveBeenCalledTimes(3);
+    expect(prisma.employmentRecord.findFirst).toHaveBeenCalledTimes(2);
+  });
+
   it.each(['formal', 'paused'])('refuses password login after cutoff in %s state', async (mode) => {
     const { service, prisma, jwt } = createService(false);
     const user = { ...eligibleUser, accountAccessState: mode === 'formal' ? 'enabled' : 'paused' };
@@ -152,6 +176,44 @@ describe('resignation account cutoff', () => {
 
     await expect(service.localLogin({ employeeNo: user.employeeNo, password: mode === 'formal' ? 'fictional-password' : '0000' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses to issue a token if password verification crosses the cutoff', async () => {
+    const { service, prisma, jwt } = createService(false);
+    prisma.user.findFirst.mockResolvedValue(eligibleUser);
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(beforeCutoff);
+    (bcrypt.compare as jest.Mock).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      jest.setSystemTime(cutoff);
+      return true;
+    });
+
+    await expect(service.localLogin({ employeeNo: eligibleUser.employeeNo, password: 'fictional-password' }))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(bcrypt.compare).toHaveBeenLastCalledWith('fictional-password', eligibleUser.passwordHash);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses to save a password if current-password verification crosses the cutoff', async () => {
+    const { service, prisma, jwt } = createService(false);
+    prisma.user.update.mockResolvedValue(eligibleUser);
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(beforeCutoff);
+    (bcrypt.hash as jest.Mock).mockResolvedValue('fixture-password-hash');
+    (bcrypt.compare as jest.Mock).mockImplementationOnce(async () => {
+      await Promise.resolve();
+      jest.setSystemTime(cutoff);
+      return true;
+    });
+
+    await expect(service.changePassword(eligibleUser.id, {
+      password: 'FictionalPassword22', confirmPassword: 'FictionalPassword22', currentPassword: 'fictional-password',
+    }, { ...payload, id: eligibleUser.id } as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(bcrypt.compare).toHaveBeenLastCalledWith('fictional-password', eligibleUser.passwordHash);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
     expect(jwt.signAsync).not.toHaveBeenCalled();
   });
 

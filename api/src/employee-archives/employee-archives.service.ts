@@ -931,16 +931,20 @@ export class EmployeeArchivesService {
         }
         const deleted = await tx.employmentRecord.deleteMany({ where: { id: scheduled.id, sourceRequestId: id, effectiveFrom: { gt: today } } });
         if (deleted.count !== 1) throw new ConflictException('离职记录已变化，请刷新后重试');
-        if (scheduled.changeType === 'resignation' && scheduled.lastWorkingDate && scheduled.lastWorkingDate < today) {
+        const cancelledAt = new Date();
+        const cancelledDay = shanghaiBusinessDate(cancelledAt);
+        if (scheduled.effectiveFrom <= cancelledDay) throw new ConflictException('离职日期已生效，请刷新后核对，不能继续撤回');
+        if (scheduled.changeType === 'resignation' && scheduled.lastWorkingDate && scheduled.lastWorkingDate < cancelledDay) {
           await tx.user.update({ where: { id: scheduled.userId }, data: { authVersion: { increment: 1 } } });
         }
         const updated = await tx.employeeDataChangeRequest.update({
           where: { id, requestVersion: request.requestVersion, updatedAt: request.updatedAt, appliedAt: null },
           data: { profileReviewStatus: 'cancelled', performanceReviewStatus: request.performanceReviewStatus === 'approved' ? 'approved' : 'cancelled',
-            cancelledAt: new Date(), cancelledById: operator.id, cancelledReason: reason, requestVersion: { increment: 1 } },
+            cancelledAt, cancelledById: operator.id, cancelledReason: reason, requestVersion: { increment: 1 } },
         });
         await tx.auditLog.create({ data: { userId: operator.id, action: 'cancel_employee_change',
           entityType: 'employee_data_change_request', entityId: id, newValue: { reason, scheduledEmploymentId: scheduled.id } } });
+        if (shanghaiBusinessDate().getTime() !== cancelledDay.getTime()) throw new ConflictException('日期已变化，请刷新后重试撤回');
         return employeeDataChangeView(updated);
       }
       const scopes = ['profile', 'performance'].filter((scope) =>
