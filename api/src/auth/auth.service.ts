@@ -6,6 +6,7 @@ import { hashPersonalPassword, verifyPersonalPassword } from './personal-passwor
 import { PasswordLoginTimings } from './password-login-timings';
 import { PasswordCheckQueue, requireLiveLogin } from './password-check-queue';
 import { accountLoginMode, canManageEmployeeAccounts, canUseCredentialProof, validatePersonalPassword, type AuthMethod, type LoginMode } from './account-access';
+import { assertResignationAccountAccess } from './resignation-account-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { DingtalkService } from '../dingtalk/dingtalk.service';
 import { ERROR_CODE } from '../common/constants/error-codes';
@@ -157,6 +158,7 @@ export class AuthService {
         throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
       }
       await this.assertLoginEligibility(current, new Date(), tx);
+      await tx.externalIdentityBinding.update({ where: { id: binding.id }, data: { lastLoginAt: new Date() } });
       return this.signLogin(current, { loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now() });
     });
     return this.loginResponse(signed);
@@ -254,6 +256,7 @@ export class AuthService {
         loginMode = 'formal';
       }
     }
+    await this.assertLoginEligibility(user);
     return this.issueToken(user, false, { loginMode, authMethod: 'preview', authenticatedAt: Date.now() });
   }
 
@@ -383,11 +386,6 @@ export class AuthService {
     if (refreshedBinding.user.accountAccessState !== 'enabled') throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
     await this.assertLoginEligibility(refreshedBinding.user);
 
-    await this.prisma.externalIdentityBinding.update({
-      where: { id: refreshedBinding.id },
-      data: { lastLoginAt: new Date() },
-    });
-
     return { ...refreshedBinding.user, authenticatedBindingId: refreshedBinding.id };
   }
 
@@ -420,6 +418,7 @@ export class AuthService {
         message: '当前无有效任职，无法登录',
       });
     }
+    await assertResignationAccountAccess(db, user, today);
   }
 
   private isEmployeeAccount(user: Pick<User, 'accountType'>): boolean {
@@ -455,7 +454,11 @@ export class AuthService {
     if (!user || payload.employeeNo !== user.employeeNo) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '本次任职已变更，请使用当前工号重新登录' });
     }
-    if (!unchanged) await this.assertLoginEligibility(user, at);
+    if (unchanged) {
+      await assertResignationAccountAccess(this.prisma, unchanged, shanghaiBusinessDate(at));
+    } else {
+      await this.assertLoginEligibility(user, at);
+    }
     if (user.authVersion !== undefined && (payload.authVersion !== user.authVersion
       || !payload.loginMode || !payload.authMethod)) throw new UnauthorizedException('登录状态已更新，请重新登录');
     if (user.accountType !== AccountType.service) {

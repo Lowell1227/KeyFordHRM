@@ -283,6 +283,7 @@ export interface EmployeeArchive {
     plannedRegularDate: string | null;
     actualRegularDate: string | null;
     leaveDate: string | null;
+    lastWorkingDate?: string | null;
     probationMonths: number | null;
   } | null;
   employmentWarnings?: string[];
@@ -345,6 +346,7 @@ export interface EmployeeArchive {
     plannedRegularDate: string | null;
     actualRegularDate: string | null;
     leaveDate: string | null;
+    lastWorkingDate?: string | null;
     probationMonths: number | null;
     effectiveFrom: string;
     effectiveTo: string | null;
@@ -472,6 +474,10 @@ export const employeeArchivesApi = {
   },
   getArchive(userId: string): Promise<EmployeeArchive> {
     return http.get(`/employee-archives/${userId}`) as unknown as Promise<EmployeeArchive>;
+  },
+
+  reviseResignationDates(requestId: string, body: { requestVersion: number; lastWorkingDate: string; leaveDate: string }): Promise<EmployeeDataReview> {
+    return http.patch(`/employee-archives/applications/${requestId}/resignation-dates`, body, { skipErrorMessage: true }) as unknown as Promise<EmployeeDataReview>;
   },
 
   setDingtalkState(userId: string, enabled: boolean, reason?: string): Promise<unknown> {

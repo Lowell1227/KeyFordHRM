@@ -1,5 +1,21 @@
 import { ValidationPipe } from '@nestjs/common';
-import { CreateEmployeeDto, SaveEmployeeCreateDraftDto, SubmitEmployeeArchiveDraftDto } from './employee-archive.dto';
+import { CreateEmploymentRecordDto, ReviseEmployeeResignationDatesDto, CreateEmployeeDto, SaveEmployeeCreateDraftDto, SubmitEmployeeArchiveDraftDto } from './employee-archive.dto';
+
+describe('resignation date input', () => {
+  const pipe = new ValidationPipe({ whitelist: true, transform: true,
+    transformOptions: { enableImplicitConversion: true } });
+  const body = { effectiveFrom: '2037-03-01', changeType: 'resignation',
+    employeeStatus: 'resigned', employmentType: 'full_time', requestVersion: 1,
+    lastWorkingDate: '2037-02-15', leaveDate: '2037-02-28' };
+  it.each([CreateEmploymentRecordDto, ReviseEmployeeResignationDatesDto])('validates date labels with %p', async metatype => {
+    await expect(pipe.transform(body, { type: 'body', metatype })).resolves.toMatchObject({
+      lastWorkingDate: new Date('2037-02-15'), leaveDate: new Date('2037-02-28'),
+    });
+    for (const field of ['lastWorkingDate', 'leaveDate']) {
+      await expect(pipe.transform({ ...body, [field]: '2037-02-31' }, { type: 'body', metatype })).rejects.toThrow();
+    }
+  });
+});
 
 describe('SubmitEmployeeArchiveDraftDto with the production validation pipe', () => {
   const pipe = new ValidationPipe({ whitelist: true, transform: true, forbidNonWhitelisted: false,

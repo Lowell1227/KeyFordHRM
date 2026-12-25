@@ -13,7 +13,7 @@ function fixture(override: Record<string, unknown> = {}, timings?: string) {
     deptId: null, dept: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: [], ...override };
   const db: any = { user: { findFirst: jest.fn(async () => ({ ...user })), findUnique: jest.fn(async () => ({ ...user })),
     update: jest.fn(async ({ data }) => { Object.assign(user, data, { authVersion: data.authVersion?.increment ? user.authVersion + data.authVersion.increment : data.authVersion ?? user.authVersion }); return { ...user }; }) },
-    auditLog: { create: jest.fn() }, employmentRecord: { findFirst: jest.fn(async () => ({ employeeStatus: 'active' })) },
+    auditLog: { create: jest.fn() }, employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation' ? null : { employeeStatus: 'active' }) },
     $queryRaw: jest.fn(async () => [{ id: user.id }]) };
   db.$transaction = jest.fn(async callback => callback(db));
   const jwt = { signAsync: jest.fn(async () => 'rotated-token') };
@@ -132,7 +132,10 @@ describe('delivered account authentication', () => {
     (service as any).effectiveDates = dates;
     const payload: any = { sub: user.id, employeeNo: user.employeeNo, authVersion: 7, loginMode: 'formal', authMethod: 'password' };
     await expect(service.validateSession(payload)).resolves.toMatchObject({ id: user.id, hrCapabilities: [] });
-    expect(db.employmentRecord.findFirst).not.toHaveBeenCalled();
+    expect(db.employmentRecord.findFirst).toHaveBeenCalledTimes(1);
+    expect(db.employmentRecord.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ changeType: 'resignation', userId: user.id }),
+    }));
     user.authVersion++;
     await expect(service.validateSession(payload)).rejects.toThrow('登录状态已更新');
     expect(dates.refreshUserProjection).not.toHaveBeenCalled();
@@ -145,7 +148,7 @@ describe('delivered account authentication', () => {
   it('uses the locked connection for admission and releases it before loading capabilities', async () => {
     const { service, db, user, jwt } = fixture();
     let locked = false;
-    const admission = jest.fn(async () => ({ employeeStatus: 'active' }));
+    const admission = jest.fn(async ({ where }) => where.changeType === 'resignation' ? null : { employeeStatus: 'active' });
     db.$transaction.mockImplementation(async callback => {
       locked = true;
       try { return await callback({ ...db, employmentRecord: { findFirst: admission } }); }
@@ -161,7 +164,7 @@ describe('delivered account authentication', () => {
       return {};
     };
     await expect(service.localLogin({ employeeNo: user.employeeNo, password: '0000' })).resolves.toMatchObject({ token: 'signed' });
-    expect(admission).toHaveBeenCalledTimes(1);
+    expect(admission).toHaveBeenCalledTimes(2);
   });
 
   it.each([{ authVersion: 8 }, { passwordHash: null }, { personalPasswordVerifiedAt: null },

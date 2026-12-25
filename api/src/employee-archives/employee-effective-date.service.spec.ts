@@ -218,15 +218,18 @@ describe('EmployeeEffectiveDateService', () => {
 
   it.each([
     ['2026-10-08T15:59:59Z', 'active', false],
-    ['2026-10-08T16:00:00Z', 'resigned', true],
-  ])('refreshes ordinary resignation at the Shanghai boundary %s', async (now, expectedStatus, disabled) => {
+    ['2026-10-08T16:00:00Z', 'active', false],
+    ['2026-10-30T15:59:59Z', 'active', false],
+    ['2026-10-30T16:00:00Z', 'resigned', true],
+  ])('refreshes the employment projection at the agreed leave date boundary %s', async (now, expectedStatus, disabled) => {
     const state: any = { user: { id: 'u1', accountType: 'employee', status: 'active', position: '专员' }, disabled: false };
     const tx: any = {
       employeeDataChangeRequest: { findFirst: async () => null },
       user: { findUnique: async () => state.user, update: async ({ data }: any) => Object.assign(state.user, data) },
       employmentRecord: { findMany: async () => [
-        { id: 'active', effectiveFrom: new Date('2020-01-01'), effectiveTo: new Date('2026-10-08'), employeeStatus: 'active' },
-        { id: 'resigned', effectiveFrom: new Date('2026-10-09'), effectiveTo: null, employeeStatus: 'resigned', leaveDate: new Date('2026-10-08') },
+        { id: 'active', effectiveFrom: new Date('2020-01-01'), effectiveTo: new Date('2026-10-30'), employeeStatus: 'active' },
+        { id: 'resigned', effectiveFrom: new Date('2026-10-31'), effectiveTo: null, employeeStatus: 'resigned',
+          lastWorkingDate: new Date('2026-10-08'), leaveDate: new Date('2026-10-30') },
       ] },
       externalIdentityBinding: { updateMany: async () => { state.disabled = true; return { count: 1 }; } },
     };

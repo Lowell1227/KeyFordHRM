@@ -3,19 +3,19 @@ import { SysRole } from '@prisma/client';
 import { EmployeeDataReviewsService } from './employee-data-reviews.service';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { EmployeeArchivesService } from './employee-archives.service';
-import { selectEmploymentAt } from './employment-timeline';
+import { selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
 
 const operator = { authVersion: 0, loginMode: 'formal' as const, hrCapabilities: ['employee_archive_edit', 'employee_archive_review', 'employee_contract_manage', 'employee_lifecycle_manage'],  id: 'hr1', sysRole: SysRole.hr } as any;
 const resignationRequest = () => ({
   id: 'r1', requestVersion: 1, userId: 'u1', employeeNo: '123', sourceType: 'manual_employment_change', recordStatus: 'submitted',
   profileReviewStatus: 'pending', performanceReviewStatus: 'not_required', validationErrors: [], baseValue: {},
   proposedValue: { employee: { name: '员工', employeeNo: '123', company: 'fuede', deptId: 'd1',
-    entryDate: '2020-01-01', leaveDate: '2026-10-08', effectiveFrom: '2026-10-08',
+    entryDate: '2020-01-01', lastWorkingDate: '2026-10-08', leaveDate: '2026-10-08', effectiveFrom: '2026-10-08',
     employeeStatus: 'resigned', employmentType: 'full_time', changeType: 'resignation' } },
 });
 
-function reviewFixture(request: any) {
-  let persisted: any = { user: { status: 'active', directManagerId: null }, request, employments: [], disabled: false };
+function reviewFixture(request: any, overlapping?: { id: string }, missingCurrentEmployment = false, priorLeaveDate?: Date) {
+  let persisted: any = { user: { status: 'active', employeeNo: '123', accountType: 'employee', directManagerId: null }, request, employments: [], disabled: false };
   const prisma = { $transaction: async (callback: any) => {
     const local = structuredClone(persisted);
     const tx = {
@@ -25,7 +25,13 @@ function reviewFixture(request: any) {
         update: async ({ data }: any) => Object.assign(local.request, data),
       },
       user: { update: async ({ data }: any) => Object.assign(local.user, data), findUnique: async ({ where }: any) => where.id === 'u1' ? local.user : null },
-      employmentRecord: { findFirst: async () => null, create: async ({ data }: any) => local.employments.push(data) },
+      employmentRecord: { findFirst: async ({ where }: any) => {
+        if (where.effectiveFrom?.gte) return overlapping ?? null;
+        if (!missingCurrentEmployment && where.effectiveFrom?.lte && where.effectiveFrom.lte >= shanghaiBusinessDate()) {
+          return { id: 'current', effectiveFrom: new Date('2020-01-01'), effectiveTo: null, leaveDate: priorLeaveDate ?? null };
+        }
+        return null;
+      }, update: async () => ({}), create: async ({ data }: any) => local.employments.push(data) },
       employeeProfile: { upsert: async () => ({}) },
       externalIdentityBinding: { updateMany: async () => { local.disabled = true; return { count: 1 }; } },
       auditLog: { create: async () => ({}) },
@@ -71,10 +77,136 @@ describe('employee lifecycle business boundaries', () => {
     expect(fixture.state().request.profileReviewStatus).toBe('pending');
   });
 
+  it('requires the missing last working day on a legacy pending resignation', async () => {
+    const request = resignationRequest();
+    Object.assign(request.proposedValue.employee, { lastWorkingDate: undefined });
+    const fixture = reviewFixture(request);
+    const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+    expect(result.failed[0]?.reason).toMatch(/最后工作日/);
+    expect(fixture.state().request.profileReviewStatus).toBe('pending');
+    expect(fixture.state().employments).toEqual([]);
+  });
+
+  it('rejects a last working day after the agreed leave date', async () => {
+    const request = resignationRequest();
+    request.proposedValue.employee.lastWorkingDate = '2026-10-09';
+    const fixture = reviewFixture(request);
+    const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+    expect(result.failed[0]?.reason).toMatch(/最后工作日.*约定离职日期/);
+    expect(fixture.state().employments).toEqual([]);
+  });
+
+  it.each(['2026-10-08T16:00:00Z', '2026-10-30T15:59:59Z'])(
+    'persists both dates while retaining employment through the agreed leave date at %s', async now => {
+      jest.useFakeTimers().setSystemTime(new Date(now));
+      const request = resignationRequest();
+      request.proposedValue.employee.leaveDate = '2026-10-30';
+      const fixture = reviewFixture(request);
+      const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+      expect(result.failed).toEqual([]);
+      expect(fixture.state().user.status).toBe('active');
+      expect(fixture.state().disabled).toBe(false);
+      expect(fixture.state().request.appliedAt).toBeNull();
+      expect(fixture.state().employments[0]).toMatchObject({
+        employeeStatus: 'resigned', lastWorkingDate: new Date('2026-10-08'), leaveDate: new Date('2026-10-30'),
+        effectiveFrom: new Date('2026-10-31'),
+      });
+    },
+  );
+
+  it('rejects a live resignation that overlaps an already approved future employment', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-01'));
+    const fixture = reviewFixture(resignationRequest(), { id: 'future-employment' });
+    const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+    expect(result.failed[0]?.reason).toMatch(/已审核任职冲突/);
+    expect(fixture.state().employments).toEqual([]);
+    expect(fixture.state().request.profileReviewStatus).toBe('pending');
+  });
+
+  it('does not approve a future departure if the current employment cannot be restored on withdrawal', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-01'));
+    const fixture = reviewFixture(resignationRequest(), undefined, true);
+    const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+    expect(result.failed[0]?.reason).toMatch(/超出当前有效任职/);
+    expect(fixture.state().employments).toEqual([]);
+  });
+
+  it('rejects a carried-over leave date that would truncate payroll before the agreed date', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-10-01'));
+    const request = resignationRequest();
+    request.proposedValue.employee.leaveDate = '2026-10-30';
+    const fixture = reviewFixture(request, undefined, false, new Date('2026-10-08'));
+    const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
+    expect(result.failed[0]?.reason).toMatch(/提前截断计薪/);
+    expect(fixture.state().employments).toEqual([]);
+  });
+
+  it('completes a legacy pending resignation in place and records the previous version', async () => {
+    const request = { ...resignationRequest(), updatedAt: new Date() };
+    Object.assign(request.proposedValue.employee, { lastWorkingDate: undefined });
+    const update = jest.fn(async ({ data }) => ({ ...request, ...data, requestVersion: request.requestVersion + 1 }));
+    const audit = jest.fn();
+    const tx = {
+      employeeDataChangeRequest: { findUnique: async () => request, findFirst: async () => null, update },
+      user: { findFirst: async () => ({ status: 'active', employeeNo: '123' }) },
+      auditLog: { create: audit },
+    };
+    const prisma = { $transaction: async (run: any) => run(withModuleActors(tx, [operator])) };
+    const result = await new EmployeeArchivesService(prisma as any).reviseResignationDates('r1', {
+      requestVersion: 1, lastWorkingDate: new Date('2026-10-08'), leaveDate: new Date('2026-10-30'),
+    }, operator);
+    expect(result).toMatchObject({
+      id: 'r1', requestVersion: 2, profileReviewStatus: 'pending', reviewOutcome: 'pending',
+      proposedValue: { employee: { lastWorkingDate: '2026-10-08T00:00:00.000Z',
+        leaveDate: '2026-10-30T00:00:00.000Z', effectiveFrom: '2026-10-31T00:00:00.000Z' } },
+      revisionHistory: [{ version: 1, profileReviewStatus: 'pending', proposedValue: { employee: { leaveDate: '2026-10-08' } } }],
+    });
+    expect(audit).toHaveBeenCalledWith({ data: expect.objectContaining({ action: 'revise_employee_resignation_dates', entityId: 'r1' }) });
+  });
+
+  it.each(['approved', 'rejected'])('does not revise dates for a %s resignation', async profileReviewStatus => {
+    const update = jest.fn();
+    const tx = { employeeDataChangeRequest: {
+      findUnique: async () => ({ ...resignationRequest(), profileReviewStatus }), update,
+    } };
+    const prisma = { $transaction: async (run: any) => run(withModuleActors(tx, [operator])) };
+    await expect(new EmployeeArchivesService(prisma as any).reviseResignationDates('r1', {
+      requestVersion: 1, lastWorkingDate: new Date('2026-10-08'), leaveDate: new Date('2026-10-30'),
+    }, operator)).rejects.toThrow(/已处理或版本有变化/);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['2026-10-08T15:59:59Z', false], ['2026-10-08T16:00:00Z', true],
+  ])('withdraws scheduled resignation at %s and invalidates only sessions that crossed the cutoff', async (now, invalidated) => {
+    jest.useFakeTimers().setSystemTime(new Date(now));
+    const request = { ...resignationRequest(), profileReviewStatus: 'approved', appliedAt: null, updatedAt: new Date(now) };
+    const userUpdate = jest.fn();
+    const restore = jest.fn(async () => ({ count: 1 }));
+    const remove = jest.fn(async () => ({ count: 1 }));
+    const tx = {
+      employeeDataChangeRequest: { findUnique: async () => request,
+        update: async ({ data }: any) => ({ ...request, ...data }) },
+      employmentRecord: { findFirst: async () => ({ id: 'departing', userId: 'u1', changeType: 'resignation',
+        lastWorkingDate: new Date('2026-10-08') }), updateMany: restore, deleteMany: remove },
+      user: { update: userUpdate },
+      auditLog: { findFirst: async () => ({ oldValue: { employmentId: 'active', effectiveTo: null },
+        newValue: { effectiveTo: '2026-10-30T00:00:00.000Z' } }), create: jest.fn() },
+    };
+    const prisma = { ...tx, $transaction: async (run: any) => run(withModuleActors(tx, [operator])) };
+    await expect(new EmployeeArchivesService(prisma as any).cancelApplication('r1', '撤回', operator))
+      .resolves.toMatchObject({ profileReviewStatus: 'cancelled' });
+    expect(restore).toHaveBeenCalledWith({ where: { id: 'active', userId: 'u1', effectiveTo: new Date('2026-10-30') },
+      data: { effectiveTo: null } });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(userUpdate).toHaveBeenCalledTimes(invalidated ? 1 : 0);
+    if (invalidated) expect(userUpdate).toHaveBeenCalledWith({ where: { id: 'u1' }, data: { authVersion: { increment: 1 } } });
+  });
+
   it('allows an ended historical record without changing the current account', async () => {
     const request: any = resignationRequest();
     Object.assign(request.proposedValue.employee, {
-      changeType: 'data_correction', leaveDate: null, effectiveFrom: '2020-01-01', effectiveTo: '2020-12-31',
+      changeType: 'data_correction', lastWorkingDate: null, leaveDate: null, effectiveFrom: '2020-01-01', effectiveTo: '2020-12-31',
     });
     const fixture = reviewFixture(request);
     const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
@@ -87,7 +219,7 @@ describe('employee lifecycle business boundaries', () => {
   it.each(['pending_entry', 'resigned'])('rejects future ordinary employment activation for %s', async status => {
     const request: any = resignationRequest();
     Object.assign(request.proposedValue.employee, {
-      changeType: 'transfer', employeeStatus: 'active', leaveDate: null, effectiveFrom: '2099-01-01',
+      changeType: 'transfer', employeeStatus: 'active', lastWorkingDate: null, leaveDate: null, effectiveFrom: '2099-01-01',
     });
     const fixture = reviewFixture(request);
     fixture.state().user.status = status;
@@ -109,8 +241,8 @@ describe('employee lifecycle business boundaries', () => {
 
   it('rejects a legacy ordinary change that would reactivate a resigned employee using the old number', async () => {
     const request = resignationRequest();
-    request.proposedValue.employee.employeeStatus = 'active';
-    request.proposedValue.employee.effectiveFrom = '2020-01-01';
+    Object.assign(request.proposedValue.employee, { employeeStatus: 'active', changeType: 'transfer',
+      lastWorkingDate: null, leaveDate: null, effectiveFrom: '2020-01-01' });
     const fixture = reviewFixture(request);
     fixture.state().user.status = 'resigned';
     const result = await fixture.service.approveBatch({ requestIds: ['r1'], requestVersions: { r1: 1 }, scopes: ['profile'] }, operator);
@@ -141,8 +273,8 @@ describe('employee lifecycle business boundaries', () => {
 
   it('rolls back this click profile approval if the same request performance approval fails', async () => {
     const request = resignationRequest();
-    request.proposedValue.employee.employeeStatus = 'active';
-    request.proposedValue.employee.effectiveFrom = '2020-01-01';
+    Object.assign(request.proposedValue.employee, { employeeStatus: 'active', changeType: 'transfer',
+      lastWorkingDate: null, leaveDate: null, effectiveFrom: '2020-01-01' });
     request.performanceReviewStatus = 'pending';
     (request.proposedValue as any).performance = { managerId: 'missing-manager' };
     const fixture = reviewFixture(request);

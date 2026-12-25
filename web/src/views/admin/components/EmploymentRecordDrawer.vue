@@ -17,12 +17,12 @@ const props = withDefaults(defineProps<{
   departments: Department[];
   mode?: 'default' | 'resignation';
   canEditArchive?: boolean;
-  resignationDraft?: { leaveDate: string; reason: string } | null;
+  resignationDraft?: { lastWorkingDate: string; leaveDate: string; reason: string } | null;
   refreshingDepartment?: boolean;
 }>(), { mode: 'default' });
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]; submitted: [requestId: string]; closed: [];
-  'complete-department': [draft: { leaveDate: string; reason: string }];
+  'complete-department': [draft: { lastWorkingDate: string; leaveDate: string; reason: string }];
   'refresh-department': [];
 }>();
 const positions = ref<PositionRecord[]>([]);
@@ -67,8 +67,10 @@ const employmentStatusError = computed(() => {
 const drawerTitle = computed(() => isResignation.value ? '办理离职' : '新增任职记录');
 const fieldErrors = computed(() => !submitAttempted.value ? {} : {
   company: !isResignation.value ? companyError.value : '',
-  leaveDate: isResignation.value && !form.leaveDate ? '请选择最后工作日' : '',
-  reason: isResignation.value && !form.reason?.trim() ? '请填写离职原因' : '',
+  lastWorkingDate: isResignation.value && !form.lastWorkingDate ? '请选择最后工作日'
+    : isResignation.value && form.leaveDate && form.lastWorkingDate > form.leaveDate ? '最后工作日不得晚于离职日期' : '',
+  leaveDate: isResignation.value && !form.leaveDate ? '请选择离职日期' : '',
+  reason: isResignation.value && resignationReview.value?.profileReviewStatus !== 'pending' && !form.reason?.trim() ? '请填写离职原因' : '',
   effectiveFrom: !isResignation.value && !form.effectiveFrom ? '请选择生效日期' : '',
   employeeStatus: employmentStatusError.value,
 });
@@ -80,13 +82,15 @@ const resignationReviewState = computed<'not_submitted' | 'pending' | 'approved'
   return 'not_submitted';
 });
 const resignationDisableDate = computed(() => {
-  const date = String(resignationReview.value?.proposedValue?.employee?.leaveDate || form.leaveDate || '').slice(0, 10);
+  const date = String(form.lastWorkingDate || '').slice(0, 10);
   return date ? dayjs(date).add(1, 'day').format('YYYY-MM-DD') : '';
 });
 const resignationEffective = computed(() => Boolean(resignationReview.value?.appliedAt));
 const resignationReviewLabel = computed(() => resignationEffective.value ? '已生效'
   : resignationReview.value ? applicationProgress(resignationReview.value) : '待提交');
-const resignationReviewLocked = computed(() => ['pending', 'approved'].includes(resignationReviewState.value));
+const missingLastWorkingDate = computed(() => Boolean(resignationReview.value && !resignationReview.value.proposedValue?.employee?.lastWorkingDate));
+const resignationReviewLocked = computed(() => resignationReviewState.value === 'approved'
+  || (resignationReviewState.value === 'pending' && !missingLastWorkingDate.value));
 const resignationStepActive = computed(() => ({ not_submitted: 0, pending: 1, rejected: 1, approved: resignationEffective.value ? 3 : 2 })[resignationReviewState.value]);
 const resignationProcessStatus = computed(() => resignationReviewState.value === 'rejected' ? 'error' : 'process');
 const resignationTagType = computed<'info' | 'warning' | 'success' | 'danger'>(() => ({
@@ -118,9 +122,9 @@ const resignationReviewDescription = computed(() => {
 });
 const resignationEffectiveDescription = computed(() => resignationReview.value?.appliedAt
   ? `实际生效：${formatDateTime(resignationReview.value.appliedAt)}（北京时间）`
-  : resignationDisableDate.value
-  ? `预计 ${resignationDisableDate.value} 00:00（北京时间）停用；实际以生效记录为准`
-  : '最后工作日次日零点停用');
+  : form.leaveDate
+  ? `预计 ${dayjs(form.leaveDate).add(1, 'day').format('YYYY-MM-DD')} 00:00（北京时间）转为已离职；须审核通过`
+  : '离职日期次日零点转为已离职');
 const overlapWarning = computed(() => {
   const start = String(isResignation.value ? form.leaveDate ?? '' : form.effectiveFrom ?? '').slice(0, 10);
   if (!start) return '';
@@ -134,7 +138,7 @@ const overlapWarning = computed(() => {
     return Boolean(recordStart) && start <= recordEnd && recordStart <= end;
   }).length;
   return count > 0
-    ? `与 ${count} 条已有任职记录时间重叠，仅作提醒，不影响提交和审核`
+    ? `与 ${count} 条已有任职记录时间重叠，请核对；影响离职日期或工资区间时需先处理冲突`
     : '';
 });
 function flatten(items: Department[]): Department[] { return items.flatMap((item) => [item, ...flatten(item.children ?? [])]); }
@@ -153,6 +157,7 @@ function reset() {
     employmentType: current?.employmentType ?? 'full_time', employeeStatus: archive?.status ?? 'active',
     entryDate: archive?.entryDate?.slice(0, 10) ?? null, plannedRegularDate: current?.plannedRegularDate?.slice(0, 10) ?? null,
     actualRegularDate: current?.actualRegularDate?.slice(0, 10) ?? null, leaveDate: current?.leaveDate?.slice(0, 10) ?? null,
+    lastWorkingDate: null,
     probationMonths: current?.probationMonths ?? null, changeType: 'transfer', reason: '',
   });
   if (isResignation.value) {
@@ -161,7 +166,8 @@ function reset() {
     Object.assign(form, {
       deptId: archive?.dept?.id ?? null,
       effectiveFrom: String(proposed.effectiveFrom || localDate).slice(0, 10),
-      leaveDate: String(proposed.leaveDate || localDate).slice(0, 10),
+      lastWorkingDate: String(proposed.lastWorkingDate || '').slice(0, 10),
+      leaveDate: String(proposed.leaveDate || '').slice(0, 10),
       employeeStatus: 'resigned',
       changeType: 'resignation',
       reason: proposed.reason ?? '',
@@ -179,7 +185,7 @@ watch([() => props.modelValue, () => props.mode, () => props.archive?.id], ([ope
 }, { flush: 'sync' });
 watch(() => props.archive, (archive, previous) => {
   if (!props.modelValue || saving.value || resultUnknown.value || !isResignation.value || archive?.id !== previous?.id) return;
-  const draft = { leaveDate: form.leaveDate, reason: form.reason };
+  const draft = { lastWorkingDate: form.lastWorkingDate, leaveDate: form.leaveDate, reason: form.reason };
   reset();
   if (!resignationReviewLocked.value) Object.assign(form, draft);
 });
@@ -230,7 +236,11 @@ async function submit() {
   saving.value = true;
   submitError.value = '';
   try {
-    const review = await employeeArchivesApi.createEmployment(employeeId, { ...form, positionId: form.positionId || null });
+    const review = isResignation.value && resignationReview.value && resignationReviewState.value === 'pending' && missingLastWorkingDate.value && !resignationReview.value.appliedAt
+      ? await employeeArchivesApi.reviseResignationDates(resignationReview.value.id, {
+        requestVersion: resignationReview.value.requestVersion!, lastWorkingDate: form.lastWorkingDate, leaveDate: form.leaveDate,
+      })
+      : await employeeArchivesApi.createEmployment(employeeId, { ...form, lastWorkingDate: form.changeType === 'resignation' ? form.lastWorkingDate : null, positionId: form.positionId || null });
     if (!isCurrentSession()) return;
     resignationReview.value = review;
     ElMessage.success(isResignation.value
@@ -270,20 +280,28 @@ onBeforeUnmount(() => {
           <el-input :model-value="archive?.dept?.fullPath || archive?.dept?.name || '未设置'" disabled />
           <template v-if="!form.deptId && !resignationReviewLocked">
             <span class="employment-field__warning">当前档案未设置部门，请先在员工档案中补充并提交，再办理离职。</span>
-            <el-button v-if="canEditArchive && !archive?.archivedAt" link type="primary" :disabled="refreshingDepartment" @click="emit('complete-department', { leaveDate: form.leaveDate, reason: form.reason })">补充部门</el-button>
+            <el-button v-if="canEditArchive && !archive?.archivedAt" link type="primary" :disabled="refreshingDepartment" @click="emit('complete-department', { lastWorkingDate: form.lastWorkingDate, leaveDate: form.leaveDate, reason: form.reason })">补充部门</el-button>
             <span v-else class="employment-help">请联系有档案编辑权限的 HR 补充部门。</span>
             <el-button link type="primary" :loading="refreshingDepartment" @click="emit('refresh-department')">刷新部门</el-button>
           </template>
         </div>
       </el-form-item>
-      <el-form-item label="最后工作日" required :error="fieldErrors.leaveDate">
+      <el-form-item label="最后工作日" required :error="fieldErrors.lastWorkingDate">
+        <div class="employment-field">
+          <el-date-picker v-model="form.lastWorkingDate" type="date" value-format="YYYY-MM-DD" />
+          <span class="employment-help">实际离开公司的日期，用于关停账号。</span>
+          <span v-if="resignationDisableDate" class="employment-help">审核通过后，{{ resignationDisableDate }} 00:00（北京时间）起不能登录，已有登录也失效；最后工作日当天仍可使用。</span>
+          <span v-if="missingLastWorkingDate" class="employment-field__warning">原申请未记录最后工作日，请核实后补充，系统不会用离职日期代填。</span>
+        </div>
+      </el-form-item>
+      <el-form-item label="离职日期" required :error="fieldErrors.leaveDate">
         <div class="employment-field">
           <el-date-picker v-model="form.leaveDate" type="date" value-format="YYYY-MM-DD" />
-          <span v-if="resignationDisableDate" class="employment-help">预计 {{ resignationDisableDate }} 00:00（北京时间）停用，最后工作日仍可使用系统；实际以生效记录为准。</span>
+          <span class="employment-help">约定的离职日期，用于工资等结算；当天仍计在职，次日转为已离职。</span>
           <span v-if="overlapWarning" class="employment-field__warning">{{ overlapWarning }}</span>
         </div>
       </el-form-item>
-      <el-form-item label="离职原因" required :error="fieldErrors.reason" class="span-2"><el-input v-model="form.reason" type="textarea" :rows="3" /></el-form-item>
+      <el-form-item label="离职原因" :required="resignationReviewState !== 'pending'" :error="fieldErrors.reason" class="span-2"><el-input v-model="form.reason" :readonly="resignationReviewState === 'pending' || resignationReviewState === 'approved'" type="textarea" :rows="3" /></el-form-item>
     </el-form>
     <el-form v-else label-position="top" class="employment-grid" :disabled="saving || resultUnknown">
       <el-form-item label="所属公司" required :error="companyError"><EmployeeCompanySelect v-model="form.contractSubjectId" v-model:snapshot-name="form.companyText" :company="form.company" @update:model-value="companyError = ''" /></el-form-item>
@@ -294,6 +312,10 @@ onBeforeUnmount(() => {
           <span v-if="overlapWarning" class="employment-field__warning">{{ overlapWarning }}</span>
         </div>
       </el-form-item>
+      <template v-if="isHistoricalEmployment && form.changeType === 'resignation'">
+        <el-form-item label="最后工作日"><el-date-picker v-model="form.lastWorkingDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+        <el-form-item label="离职日期"><el-date-picker v-model="form.leaveDate" type="date" value-format="YYYY-MM-DD" /><small>历史资料没有记录时可均留空；有记录时请分别填写实际工作结束日与约定离职日。</small></el-form-item>
+      </template>
       <el-form-item label="结束日期"><el-date-picker v-model="form.effectiveTo" type="date" value-format="YYYY-MM-DD" clearable /></el-form-item>
       <el-form-item label="部门"><el-select v-model="form.deptId" filterable><el-option v-for="dept in flatten(departments)" :key="dept.id" :label="dept.fullPath || dept.name" :value="dept.id" /></el-select></el-form-item>
       <el-form-item label="岗位"><el-select v-model="form.positionId" filterable clearable @change="changePosition"><el-option v-for="position in positionOptions" :key="position.id" :label="position.jobFamily ? `${position.name}（${position.jobFamily}）` : position.name" :value="position.id" :disabled="!position.isActive" /></el-select></el-form-item>
@@ -322,7 +344,7 @@ onBeforeUnmount(() => {
         退回原因：{{ resignationReview.rejectedReason }}
       </p>
     </section>
-    <p class="employment-help">{{ isResignation ? '离职审核生效后停用员工登录，但不会删除档案，也不会自动归档。' : '生效日期早于今天视为历史补录；晚于今天则审核后等待到期自动生效。时间重叠会提醒，但不阻断提交。' }}</p>
+    <p class="employment-help">{{ isResignation ? '审核通过后，最后工作日次日关停登录；离职日期次日转为已离职。档案保留，不自动归档。' : '生效日期早于今天视为历史补录；晚于今天则审核后等待到期生效。时间重叠须核对。' }}</p>
     <template #footer>
       <el-button :disabled="saving" @click="close">{{ resignationReviewLocked ? '关闭' : '取消' }}</el-button>
       <el-button v-if="!isResignation || !resignationReviewLocked" type="primary" :loading="saving" :disabled="resultUnknown" @click="submit">

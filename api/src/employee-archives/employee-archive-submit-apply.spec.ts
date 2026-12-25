@@ -67,7 +67,10 @@ function setup(config?: any) {
         if (!r) return { count: 0 }; Object.assign(r, data); return { count: 1 }; }),
     },
     employmentRecord: {
-      findFirst: jest.fn(async () => user.employmentHistory[0] ?? null),
+      findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation'
+        ? user.employmentHistory.find((record: any) => record.changeType === 'resignation'
+          && record.employeeStatus === where.employeeStatus && record.effectiveFrom > where.effectiveFrom.gt) ?? null
+        : user.employmentHistory[0] ?? null),
       update: jest.fn(async ({ where, data }) => { const r = user.employmentHistory.find((x: any) => x.id === where.id); Object.assign(r, data); return r; }),
       create: jest.fn(async ({ data }) => { const r = { id: 'new-employment', ...data }; user.employmentHistory.unshift(r); return r; }),
     },
@@ -98,6 +101,43 @@ function setup(config?: any) {
   });
   return { service, db, tx, user, requests, audits, input };
 }
+
+describe('approved resignation dates in an archive', () => {
+  function scheduledArchive() {
+    const f = setup();
+    Object.assign(f.user.employmentHistory[0], { employeeStatus: 'active', effectiveTo: new Date('2099-10-30') });
+    f.user.employmentHistory.unshift({ ...f.user.employmentHistory[0], id: 'resignation', employeeNo: f.user.employeeNo,
+      changeType: 'resignation', employeeStatus: 'resigned', effectiveFrom: new Date('2099-10-31'), effectiveTo: null,
+      lastWorkingDate: new Date('2099-10-08'), leaveDate: new Date('2099-10-30') });
+    return f;
+  }
+
+  it('blocks a change to employment while approved departure maintains payroll eligibility to the agreed date', async () => {
+    const f = scheduledArchive();
+    await expect(f.service.submitDraft(f.user.id, f.input({ entryDate: '2025-01-02' }), editor))
+      .rejects.toThrow(/先撤回原离职申请/);
+    expect(f.user.employmentHistory[1].effectiveTo).toEqual(new Date('2099-10-30'));
+    expect(f.tx.employmentRecord.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps personal data editable on the current employment while the resignation is scheduled', async () => {
+    const f = scheduledArchive();
+    await f.service.submitDraft(f.user.id, f.input({}, { bankName: 'Synthetic bank' }), editor);
+    expect(f.user.employeeProfile).toMatchObject({ bankName: 'Synthetic bank' });
+    expect(f.user.leaveDate).toBeNull();
+    expect(f.user.employmentHistory[0].lastWorkingDate).toEqual(new Date('2099-10-08'));
+    expect(f.tx.employmentRecord.update).not.toHaveBeenCalled();
+    expect(f.tx.employmentRecord.create).not.toHaveBeenCalled();
+  });
+
+  it.each([{ lastWorkingDate: '2099-10-07' }, { leaveDate: '2099-10-26' }])(
+    'prevents a forged ordinary archive date change %j', async change => {
+      const f = scheduledArchive();
+      await expect(f.service.submitDraft(f.user.id, f.input(change), editor)).rejects.toThrow(/在离职申请中处理/);
+      expect(f.requests).toEqual([]);
+    },
+  );
+});
 
 describe('N08 formal archive version protection', () => {
   function versionFixture() {

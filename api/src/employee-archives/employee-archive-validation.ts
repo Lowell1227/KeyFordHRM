@@ -15,6 +15,7 @@ class ArchiveEmployeeFields extends EmployeeCreateDetailsDto {
   @IsOptional() @IsString() positionId?: string | null;
   @IsOptional() @IsString() managerId?: string | null;
   @IsOptional() @IsDateString({ strict: true, strictSeparator: true }) @MaxLength(10) entryDate?: string | null;
+  @IsOptional() @IsDateString({ strict: true, strictSeparator: true }) @MaxLength(10) lastWorkingDate?: string | null;
 }
 
 class ArchivePerformanceFields {
@@ -26,7 +27,7 @@ export function canOmitPerformanceManager(userId: string, dept?: { parentId: str
 }
 
 type Fields = Record<string, unknown>;
-const dateFields = new Set(['entryDate', 'plannedRegularDate', 'actualRegularDate', 'leaveDate',
+const dateFields = new Set(['entryDate', 'plannedRegularDate', 'actualRegularDate', 'leaveDate', 'lastWorkingDate',
   'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate', 'signedAt', 'effectiveFrom', 'expiresAt']);
 const value = (item: unknown, key: string): unknown => {
   if (item == null) return null;

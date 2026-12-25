@@ -99,7 +99,7 @@ export function projectApplication(row: Application, viewer: string, day: string
       next: '由有审核权限的 HR 确认实际到岗', link: '/entry-exit?tab=arrivals&requestId=' + row.id } : null;
   }
   if (isResignation && ['pending', 'applying'].includes(row.profileReviewStatus)) {
-    const due = proposalDay(employee.leaveDate ?? employee.effectiveDate);
+    const due = proposalDay(employee.lastWorkingDate ?? employee.leaveDate ?? employee.effectiveDate);
     return due && due <= addDays(day, 7) ? {
       ...common, kind: 'resignation', due, next: '跟进离职申请审核', link: lifecycleLink,
     } : null;

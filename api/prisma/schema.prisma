@@ -895,6 +895,7 @@ model EmploymentRecord {
   plannedRegularDate DateTime?      @map("planned_regular_date") @db.Date
   actualRegularDate  DateTime?      @map("actual_regular_date") @db.Date
   leaveDate          DateTime?      @map("leave_date") @db.Date
+  lastWorkingDate    DateTime?      @map("last_working_date") @db.Date
   probationMonths    Int?           @map("probation_months")
   changeType         String         @map("change_type") @db.VarChar(40)
   reason             String?        @db.Text

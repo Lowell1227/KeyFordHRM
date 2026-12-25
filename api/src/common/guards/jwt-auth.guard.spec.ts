@@ -15,7 +15,8 @@ describe('JwtAuthGuard live employee authorization', () => {
     };
     const prisma: any = {
       user: { findUnique: jest.fn(async () => currentUser) },
-      employmentRecord: { findFirst: jest.fn(async () => ({ id: 'employment-1', employeeStatus: 'active' })) },
+      employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation'
+        ? null : { id: 'employment-1', employeeStatus: 'active' }) },
     };
     const effectiveDates = { refreshUserProjection: jest.fn(async () => ({ activated: false })) };
     const jwt = new JwtService({ secret: randomUUID() });

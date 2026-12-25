@@ -37,7 +37,7 @@ export class EmployeeEffectiveDateService {
   constructor(private readonly prisma: PrismaService) {}
 
   // Only a single, already-applied current employment can skip the reconciliation transaction.
-  async readUnchangedEmployee(userId: string, at: Date): Promise<User | null> {
+  async readUnchangedEmployee(userId: string, at: Date) {
     const today = shanghaiBusinessDate(at);
     const user = await this.prisma.user.findUnique({
       where: {
@@ -53,7 +53,7 @@ export class EmployeeEffectiveDateService {
             AND: [approvedEmploymentSourceWhere],
           },
           take: 2,
-          select: { ...projectionFields, sourceRequestId: true, sourceRequest: { select: { appliedAt: true } } },
+          select: { ...projectionFields, effectiveTo: true, sourceRequestId: true, sourceRequest: { select: { appliedAt: true } } },
         },
       },
     });

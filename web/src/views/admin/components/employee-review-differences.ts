@@ -11,7 +11,7 @@ export type ReviewDifferenceGroup = { key: string; title: string; kind?: '新增
 const fieldLabels: Record<string, string> = {
   employeeNo: '工号', name: '姓名', phone: '手机号', company: '所属公司', companyText: '所属公司', contractSubjectId: '公司关联',
   deptId: '部门', positionId: '岗位关联', position: '岗位', jobGrade: '职级', jobFamily: '职系', workLocation: '工作地点',
-  employeeStatus: '任职状态', status: '任职状态', employmentType: '用工类型', entryDate: '入职日期', effectiveFrom: '生效日期', effectiveDate: '生效日期', effectiveTo: '结束日期', leaveDate: '最后工作日',
+  employeeStatus: '任职状态', status: '任职状态', employmentType: '用工类型', entryDate: '入职日期', effectiveFrom: '生效日期', effectiveDate: '生效日期', effectiveTo: '结束日期', leaveDate: '离职日期', lastWorkingDate: '最后工作日',
   managerId: '花名册直属上级', probationMonths: '试用期（月）', plannedRegularDate: '预计转正日期', actualRegularDate: '实际转正日期', reason: '原因', changeType: '变更类型',
   gender: '性别', birthDate: '出生日期', ethnicity: '民族', education: '学历', professionalTitle: '职称', school: '毕业院校', graduationDate: '毕业日期', major: '专业',
   maritalStatus: '婚姻状况', childrenStatus: '子女状况', childrenCount: '子女数量', politicalStatus: '政治面貌', nativePlace: '籍贯', householdType: '户籍类型', idAddress: '身份证地址', currentAddress: '现住址',
@@ -23,7 +23,7 @@ const contractLabels: Record<string, string> = {
   signedAt: '签订日期', effectiveFrom: '生效日期', expiresAt: '到期日期', termType: '期限', originalCompany: '原公司', newCompany: '新公司',
   confidentialityAgreement: '保密协议', nonCompeteAgreement: '竞业协议', portraitAgreement: '肖像协议', images: '图片', attachments: '附件',
 };
-const dateFields = new Set(['entryDate', 'effectiveFrom', 'effectiveDate', 'effectiveTo', 'leaveDate', 'plannedRegularDate', 'actualRegularDate', 'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate', 'signedAt', 'expiresAt']);
+const dateFields = new Set(['entryDate', 'effectiveFrom', 'effectiveDate', 'effectiveTo', 'lastWorkingDate', 'leaveDate', 'plannedRegularDate', 'actualRegularDate', 'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate', 'signedAt', 'expiresAt']);
 const enumLabels: Record<string, Record<string, string>> = {
   company: { fuede: '孚德', fuede_sports: '孚德体育文化', beijing_fuede: '北京孚德', fansibao: '凡思堡' },
   employeeStatus: { active: '在职', probation: '试用期', pending_entry: '待入职', resigned: '已离职' },

@@ -5,6 +5,7 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { DingtalkService } from '../dingtalk/dingtalk.service';
 import { BusinessCapabilitiesService } from './business-capabilities.service';
+import { approvedEmploymentSourceWhere } from '../employee-archives/employment-timeline';
 import * as bcrypt from 'bcrypt';
 
 jest.mock('bcrypt', () => ({ compare: jest.fn(), hash: jest.fn() }));
@@ -23,7 +24,7 @@ describe('AuthService reusable eligibility', () => {
 
   it.each(['active', 'probation'])('admits current %s employment', async (employeeStatus) => {
     const { service, prisma } = createService(false);
-    prisma.employmentRecord.findFirst.mockResolvedValue({ employeeStatus });
+    mockCurrentEmployment(prisma, { employeeStatus });
     await expect(service.assertLoginEligibility(eligibleUser as any)).resolves.toBeUndefined();
   });
 
@@ -55,6 +56,146 @@ const eligibleUser = {
   avatarUrl: null,
   dept: { name: '测试研发部' },
 };
+
+function mockCurrentEmployment(prisma: ReturnType<typeof createService>['prisma'], record: { id?: string; employeeStatus: string }) {
+  prisma.employmentRecord.findFirst.mockImplementation(async ({ where }) => where.changeType === 'resignation' ? null : record);
+}
+
+describe('resignation account cutoff', () => {
+  const beforeCutoff = new Date('2026-12-15T15:59:59.999Z');
+  const cutoff = new Date('2026-12-15T16:00:00.000Z');
+  const employment = { id: 'current-employment', employeeStatus: 'active', employeeNo: 'MGR001',
+    effectiveTo: new Date('2026-12-30T00:00:00.000Z') };
+  const resignation = { userId: eligibleUser.id, employeeNo: employment.employeeNo,
+    lastWorkingDate: new Date('2026-12-15T00:00:00.000Z'), leaveDate: employment.effectiveTo,
+    effectiveFrom: new Date('2026-12-31T00:00:00.000Z') };
+  const payload = { sub: eligibleUser.id, employeeNo: eligibleUser.employeeNo, authVersion: 0,
+    loginMode: 'formal', authMethod: 'password' } as const;
+
+  function installTimeline(prisma: ReturnType<typeof createService>['prisma'],
+    current: Omit<typeof employment, 'effectiveTo'> & { effectiveTo: Date | null } = employment,
+    scheduled = resignation) {
+    prisma.employmentRecord.findFirst.mockImplementation(async ({ where }) => {
+      if (where.changeType !== 'resignation') return current;
+      return where.userId === scheduled.userId && where.employeeNo === scheduled.employeeNo
+        && scheduled.lastWorkingDate < where.lastWorkingDate.lt
+        && scheduled.leaveDate >= where.leaveDate.gte && scheduled.effectiveFrom > where.effectiveFrom.gt
+        ? { id: 'approved-resignation' } : null;
+    });
+  }
+
+  afterEach(() => jest.useRealTimers());
+
+  it('allows the actual last working day and refuses the next Shanghai midnight while still employed', async () => {
+    const { service, prisma } = createService(false);
+    installTimeline(prisma);
+
+    await expect(service.assertLoginEligibility(eligibleUser as any, beforeCutoff)).resolves.toBeUndefined();
+    await expect(service.assertLoginEligibility(eligibleUser as any, cutoff)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.employmentRecord.findFirst).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: {
+        userId: eligibleUser.id, employeeNo: employment.employeeNo, changeType: 'resignation', employeeStatus: 'resigned',
+        leaveDate: { gte: new Date('2026-12-16T00:00:00.000Z') }, effectiveFrom: { gt: new Date('2026-12-16T00:00:00.000Z') },
+        lastWorkingDate: { lt: new Date('2026-12-16T00:00:00.000Z') }, AND: [approvedEmploymentSourceWhere],
+        sourceRequest: { is: { archivedAt: null, cancelledAt: null } },
+      },
+      select: { id: true },
+    }));
+  });
+
+  it.each([new Date('2026-12-20T00:00:00.000Z'), new Date('2026-12-28T00:00:00.000Z'), null])(
+    'enforces the scheduled cutoff when the current employment interval ends at %s',
+    async effectiveTo => {
+      const { service, prisma } = createService(false);
+      installTimeline(prisma, { ...employment, effectiveTo });
+
+      await expect(service.assertLoginEligibility(eligibleUser as any, cutoff)).rejects.toBeInstanceOf(UnauthorizedException);
+    },
+  );
+
+  it.each([
+    { employeeNo: 'OLD' },
+    { leaveDate: new Date('2026-12-10T00:00:00.000Z'), effectiveFrom: new Date('2026-12-11T00:00:00.000Z'),
+      lastWorkingDate: new Date('2026-12-09T00:00:00.000Z') },
+  ])('ignores an earlier employment resignation for an employee who is back at work: %j', async old => {
+    const { service, prisma } = createService(false);
+    installTimeline(prisma, { ...employment, effectiveTo: null }, { ...resignation, ...old });
+
+    await expect(service.assertLoginEligibility(eligibleUser as any, cutoff)).resolves.toBeUndefined();
+    expect(prisma.employmentRecord.findFirst).toHaveBeenCalledTimes(2);
+  });
+
+  it('rechecks existing tokens even when the current employment projection is unchanged', async () => {
+    const dates = { readUnchangedEmployee: jest.fn(async () => ({
+      ...eligibleUser, employmentHistory: [{ ...employment, effectiveTo: new Date('2026-12-20T00:00:00.000Z') }],
+    })),
+      refreshUserProjection: jest.fn() };
+    const { service, prisma } = createService(false, dates);
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(beforeCutoff);
+
+    await expect(service.validateSession(payload as any)).resolves.toMatchObject({ id: eligibleUser.id });
+    jest.setSystemTime(cutoff);
+    await expect(service.validateSession(payload as any)).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(dates.refreshUserProjection).not.toHaveBeenCalled();
+    expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it.each(['formal', 'paused'])('refuses password login after cutoff in %s state', async (mode) => {
+    const { service, prisma, jwt } = createService(false);
+    const user = { ...eligibleUser, accountAccessState: mode === 'formal' ? 'enabled' : 'paused' };
+    prisma.user.findFirst.mockResolvedValue(user);
+    prisma.user.findUnique.mockResolvedValue(user);
+    (bcrypt.compare as jest.Mock).mockResolvedValue(true);
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(cutoff);
+
+    await expect(service.localLogin({ employeeNo: user.employeeNo, password: mode === 'formal' ? 'fictional-password' : '0000' }))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses DingTalk when the cutoff is crossed while waiting for the login lock', async () => {
+    const { service, prisma, jwt, dingtalk } = createService(false);
+    dingtalk.getAuthCodeUnionId.mockResolvedValue('fictional-union');
+    prisma.externalIdentityBinding.findFirst.mockResolvedValue({ id: 'fixture-binding', userId: eligibleUser.id,
+      status: 'enabled', user: eligibleUser });
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(beforeCutoff);
+    prisma.$queryRaw.mockImplementationOnce(async () => {
+      jest.setSystemTime(cutoff);
+      return [];
+    });
+
+    await expect(service.dingtalkLogin({ authCode: 'fictional-code', loginMode: 'internal' })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+    expect(prisma.externalIdentityBinding.update).not.toHaveBeenCalled();
+  });
+
+  it('refuses the password setup proof after cutoff', async () => {
+    const { service, prisma, jwt } = createService(true);
+    prisma.user.update.mockResolvedValue(eligibleUser);
+    (bcrypt.hash as jest.Mock).mockResolvedValue('fixture-password-hash');
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(cutoff);
+
+    await expect(service.changePassword(eligibleUser.id, { password: 'FictionalPassword22', confirmPassword: 'FictionalPassword22' },
+      { ...payload, id: eligibleUser.id, authenticatedAt: Date.now(), authMethod: 'dingtalk' } as any))
+      .rejects.toBeInstanceOf(UnauthorizedException);
+    expect(prisma.user.update).not.toHaveBeenCalled();
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('refuses fixed quick sign-in after cutoff', async () => {
+    const { service, prisma, jwt } = createService(true);
+    prisma.user.findFirst.mockResolvedValue(eligibleUser);
+    installTimeline(prisma);
+    jest.useFakeTimers().setSystemTime(cutoff);
+
+    await expect(service.testLogin({ employeeNo: eligibleUser.employeeNo })).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(jwt.signAsync).not.toHaveBeenCalled();
+  });
+});
 
 function createService(enabled: boolean, effectiveDates?: any) {
   const prisma = {
@@ -157,6 +298,7 @@ describe('AuthService test quick login', () => {
   it('为完全匹配的测试账号签发登录令牌', async () => {
     const { service, prisma, jwt, businessCapabilities } = createService(true);
     prisma.user.findFirst.mockResolvedValue(eligibleUser);
+    mockCurrentEmployment(prisma, { employeeStatus: 'active' });
 
     await expect(service.testLogin({ employeeNo: 'MGR001' })).resolves.toMatchObject({
       token: 'test-token',
@@ -205,7 +347,7 @@ describe('AuthService DingTalk identity boundary', () => {
       id: 'binding-disabled', userId: eligibleUser.id, status: 'disabled',
       disabledReason: '员工档案审核为离职', endedAt: null, user: eligibleUser,
     });
-    prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'old-record', employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { id: 'old-record', employeeStatus: 'active' });
     await expect(service.dingtalkLogin({ authCode: 'virtual-code', loginMode: 'internal' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
   });
@@ -221,7 +363,7 @@ describe('AuthService DingTalk identity boundary', () => {
       endedAt: null,
       user: eligibleUser,
     });
-    prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'employment-1', employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { id: 'employment-1', employeeStatus: 'active' });
 
     await expect(service.dingtalkLogin({
       authCode: 'auth-code',
@@ -271,7 +413,7 @@ describe('AuthService local identity boundary', () => {
     const { service, prisma } = createService(false, effective);
     prisma.user.findFirst.mockResolvedValue(eligibleUser);
     prisma.user.findUnique.mockResolvedValue({ ...eligibleUser, employeeNo: '301' });
-    prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'new-record', employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { id: 'new-record', employeeStatus: 'active' });
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     await expect(service.localLogin({ employeeNo: eligibleUser.employeeNo, password: 'virtual-password' }))
       .rejects.toBeInstanceOf(UnauthorizedException);
@@ -282,7 +424,7 @@ describe('AuthService local identity boundary', () => {
     const { service, prisma, jwt } = createService(false, effective);
     prisma.user.findFirst.mockResolvedValue({ ...eligibleUser, status: 'pending_entry', sysRole: 'hr' });
     prisma.user.findUnique.mockResolvedValue(eligibleUser);
-    prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'new-record', employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { id: 'new-record', employeeStatus: 'active' });
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
     await expect(service.localLogin({ employeeNo: eligibleUser.employeeNo, password: 'virtual-password' }))
       .resolves.toMatchObject({ token: 'test-token', user: { sysRole: 'employee' } });
@@ -317,7 +459,7 @@ describe('AuthService local identity boundary', () => {
     const { service, prisma, jwt } = createService(false);
     prisma.user.findFirst.mockResolvedValue({ ...eligibleUser, hrCapabilities: ['employee_archive_edit'] });
     prisma.user.findUnique.mockResolvedValue({ ...eligibleUser, hrCapabilities: ['employee_archive_edit'] });
-    prisma.employmentRecord.findFirst.mockResolvedValue({ id: 'employment-1', employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { id: 'employment-1', employeeStatus: 'active' });
     (bcrypt.compare as jest.Mock).mockResolvedValue(true);
 
     await expect(service.localLogin({
@@ -352,7 +494,7 @@ describe('AuthService local identity boundary', () => {
     const { service, prisma } = createService(false);
     prisma.user.findUnique.mockResolvedValue(eligibleUser);
     prisma.user.update.mockResolvedValue({ ...eligibleUser, mustChangePassword: false, authVersion: 1 });
-    prisma.employmentRecord.findFirst.mockResolvedValue({ employeeStatus: 'active' });
+    mockCurrentEmployment(prisma, { employeeStatus: 'active' });
     (bcrypt.hash as jest.Mock).mockResolvedValue('new-hash');
 
     await expect((service as any).changePassword(
