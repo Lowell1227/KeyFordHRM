@@ -8,6 +8,8 @@
 
 ## 接手
 
+[离职两个日期](../acceptance/2026-12-23-resignation-two-dates-preview.md)已完成本轮开发与隔离流程验证，尚未发布：最后工作日是实际离开日，次日起关停登录；离职日期是约定日期，驱动任职和计薪日期区间。未知历史最后工作日留空，旧待审单可补齐，不能再混用两个日期。正式数据未改，业务签收及上线待授权。
+
 [预计转正日期联动](../acceptance/2026-12-21-probation-date-linkage-release.md)已随API/Web e2c39fce发布。首次/再入职及到岗改期默认按入职日和试用月数计算，手工日期保留、可恢复自动；计算方式随申请保存，重审及到岗投影保持同一计划日期，实际转正日不联动。真实员工与历史记录没有批量回填，HR实际办理待签收。
 
 查 [入职状态](../acceptance/2026-12-01-personnel-onboarding-status-release.md)、[批量办理与输入保护](../acceptance/2026-12-05-handoff-correctness.md)、[合同说明](../acceptance/2026-11-25-contract-issue-explanations-release.md) 和 [人员提醒](../acceptance/2026-11-24-personnel-digest.md)。账号开通与权限见[系统管理](administration.md)。

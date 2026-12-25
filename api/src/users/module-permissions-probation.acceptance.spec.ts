@@ -15,7 +15,8 @@ function scenario(binding: 'enabled' | 'disabled' | null, employment = 'probatio
   const db: any = { $queryRaw: jest.fn(), user: {
     findUnique: jest.fn(async ({ where }) => where.id === operator.id ? operator : employee),
     update: jest.fn(async ({ data }) => ({ ...employee, ...data, authVersion: employee.authVersion + 1 })),
-  }, employmentRecord: { findFirst: jest.fn(async () => employment ? { id: 'synthetic-employment', employeeStatus: employment } : null) },
+  }, employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation' || !employment
+    ? null : { id: 'synthetic-employment', employeeStatus: employment }) },
   externalIdentityBinding: { findFirst: jest.fn(async ({ where }) => binding && (!where.status || where.status === binding) ? { status: binding } : null) },
   auditLog: { create: jest.fn(), findMany: jest.fn(async () => []) } };
   db.$transaction = jest.fn(async fn => fn(db));

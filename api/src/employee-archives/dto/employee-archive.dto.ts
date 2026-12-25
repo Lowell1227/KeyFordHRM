@@ -1,3 +1,4 @@
+import { resignationDay } from '../manual-employment-boundary';
 import { PreserveInvalidCalendarDay } from './onboarding-calendar-date.transform';
 import { Transform, Type } from 'class-transformer';
 import {
@@ -340,6 +341,22 @@ export class SubmitDepartmentAssignmentsDto {
   departmentId!: string;
 }
 
+export class ReviseEmployeeResignationDatesDto {
+  @IsInt()
+  @Min(1)
+  requestVersion!: number;
+
+  @Type(() => Date)
+  @Transform(({ obj }) => resignationDay(obj.lastWorkingDate) ?? new Date(NaN))
+  @IsDate()
+  lastWorkingDate!: Date;
+
+  @Type(() => Date)
+  @Transform(({ obj }) => resignationDay(obj.leaveDate) ?? new Date(NaN))
+  @IsDate()
+  leaveDate!: Date;
+}
+
 export class CreateEmploymentRecordDto {
   @IsOptional() @IsUUID('4') contractSubjectId?: string | null;
   @BlankToNull()
@@ -419,7 +436,15 @@ export class CreateEmploymentRecordDto {
   @BlankToNull()
   @Type(() => Date)
   @IsDate()
+  @Transform(({ value, obj }) => obj.changeType === 'resignation' && value != null ? resignationDay(obj.leaveDate) ?? new Date(NaN) : value)
   leaveDate?: Date | null;
+
+  @IsOptional()
+  @BlankToNull()
+  @Type(() => Date)
+  @Transform(({ obj }) => obj.lastWorkingDate == null ? null : resignationDay(obj.lastWorkingDate) ?? new Date(NaN))
+  @IsDate()
+  lastWorkingDate?: Date | null;
 
   @IsOptional()
   @IsInt()

@@ -8,7 +8,7 @@ function fixture(override: Record<string, unknown> = {}) {
     deptId: null, dept: null, isAssessorOnly: false, canViewAll: false, hrCapabilities: [], ...override };
   const db: any = { user: { findFirst: jest.fn(async () => ({ ...user })), findUnique: jest.fn(async () => ({ ...user })),
     update: jest.fn(async ({ data }) => { Object.assign(user, data, { authVersion: data.authVersion?.increment ? user.authVersion + data.authVersion.increment : data.authVersion ?? user.authVersion }); return { ...user }; }) },
-    auditLog: { create: jest.fn() }, employmentRecord: { findFirst: jest.fn(async () => ({ employeeStatus: 'active' })) },
+    auditLog: { create: jest.fn() }, employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation' ? null : { employeeStatus: 'active' }) },
     $queryRaw: jest.fn(async () => [{ id: user.id }]) };
   db.$transaction = jest.fn(async callback => callback(db));
   const jwt = { signAsync: jest.fn(async () => 'rotated-token') };
@@ -27,6 +27,9 @@ describe('delivered account authentication', () => {
       where.externalUnionId === 'fictional-verified-union' || where.id === binding.id ? binding : null), update: jest.fn() };
     await expect(service.dingtalkLogin({ authCode: 'fictional-code', loginMode: 'oauth' })).resolves.toMatchObject({ user: { loginMode: 'formal' } });
     expect(db.externalIdentityBinding.findFirst).toHaveBeenLastCalledWith({ where: expect.objectContaining({ id: binding.id, userId: user.id, status: 'enabled', endedAt: null }) });
+    expect(db.externalIdentityBinding.update).toHaveBeenCalledWith({
+      where: { id: binding.id }, data: { lastLoginAt: expect.any(Date) },
+    });
   });
   it('test login needs no personal hash and does not demand changing the default password', async () => {
     const { service, jwt } = fixture();

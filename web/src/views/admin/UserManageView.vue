@@ -733,6 +733,13 @@ const archiveCurrentEmployment = computed(() => (
   employeeArchiveDrawer.value.data?.currentEmployment
   ?? null
 ));
+const archiveResignationDates = computed(() => {
+  const archive = employeeArchiveDrawer.value.data;
+  const source = archive?.latestResignationReview?.profileReviewStatus === 'approved'
+    ? archive.latestResignationReview.proposedValue?.employee : archive?.currentEmployment;
+  return { lastWorkingDate: typeof source?.lastWorkingDate === 'string' ? source.lastWorkingDate : null,
+    leaveDate: typeof source?.leaveDate === 'string' ? source.leaveDate : null };
+});
 const archiveReadOnly = computed(() => Boolean(employeeArchiveDrawer.value.data?.archivedAt));
 const archiveEditing = ref(false);
 const archiveContractOnly = ref(false);
@@ -1109,7 +1116,7 @@ const employmentRecordDrawerArchive = ref<EmployeeArchive | null>(null);
 const employmentRecordDrawerMode = ref<'default' | 'resignation'>('default');
 const employmentArchiveReturn = ref<{ employeeId: string; section: string; generation: number } | null>(null);
 const pendingEmploymentOpen = ref(false);
-const resignationDraft = ref<{ leaveDate: string; reason: string } | null>(null);
+const resignationDraft = ref<{ lastWorkingDate: string; leaveDate: string; reason: string } | null>(null);
 const resignationDepartmentEmployeeId = ref<string | null>(null);
 const refreshingResignationDepartment = ref(false);
 const draftDialog = ref({
@@ -1737,7 +1744,7 @@ async function afterEmploymentClosed() {
   employeeArchiveDrawer.value.visible = true;
 }
 
-function completeResignationDepartment(draft: { leaveDate: string; reason: string }) {
+function completeResignationDepartment(draft: { lastWorkingDate: string; leaveDate: string; reason: string }) {
   if (!canEditArchive.value || !employmentRecordDrawerArchive.value || employmentRecordDrawerArchive.value.archivedAt) return;
   resignationDraft.value = draft;
   resignationDepartmentEmployeeId.value = employmentRecordDrawerArchive.value.id;
@@ -2848,7 +2855,7 @@ onBeforeUnmount(() => {
               <div><span>所属公司</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.companyText, '待补充') }}</strong><small v-if="archiveCurrentEmployment?.contractSubjectId">已关联合同主体</small><small v-else-if="archiveCurrentEmployment?.companyText">历史名称，尚未关联主体</small></div>
               <div><span>所属部门</span><strong>{{ employeeArchiveDrawer.data.dept?.fullPath || employeeArchiveDrawer.data.dept?.name || '未设置' }}</strong><small v-if="archiveHint('employee.deptId')" class="maintenance-hint">{{ archiveHint('employee.deptId') }}</small></div>
               <div><span>岗位</span><strong>{{ employeeArchiveDrawer.data.position || '未设置' }}</strong></div>
-              <div><span>本次司龄 <el-tooltip content="从本次入职日期计算，再入职重新起算。在职截至今天；离职截至最后工作日。" placement="top"><el-icon aria-label="本次司龄说明"><QuestionFilled /></el-icon></el-tooltip></span><strong>{{ employeeArchiveDrawer.data.firstHireArrivalUnconfirmed ? '—' : employeeArchiveDrawer.data.companyTenure || '待完善' }}</strong></div>
+              <div><span>本次司龄 <el-tooltip content="从本次入职日期计算，再入职重新起算。在职截至今天；离职截至约定离职日期。" placement="top"><el-icon aria-label="本次司龄说明"><QuestionFilled /></el-icon></el-tooltip></span><strong>{{ employeeArchiveDrawer.data.firstHireArrivalUnconfirmed ? '—' : employeeArchiveDrawer.data.companyTenure || '待完善' }}</strong></div>
               <div><span>职级</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.jobGrade) }}</strong></div>
               <div><span>职系</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.jobFamily) }}</strong></div>
               <div><span>花名册直属主管</span><strong>{{ employeeArchiveDrawer.data.rosterManager?.name || '未设置' }}</strong></div>
@@ -2865,7 +2872,8 @@ onBeforeUnmount(() => {
               <div><span>试用期（月）</span><strong>{{ archiveDisplayValue(archiveCurrentEmployment?.probationMonths) }}</strong></div>
               <div><span>预计转正日期</span><strong>{{ formatDate(archiveCurrentEmployment?.plannedRegularDate) }}</strong></div>
               <div><span>实际转正日期</span><strong>{{ formatDate(archiveCurrentEmployment?.actualRegularDate) }}</strong><small v-if="archiveHint('employee.actualRegularDate')" class="maintenance-hint">{{ archiveHint('employee.actualRegularDate') }}</small></div>
-              <div><span>离职日期</span><strong>{{ formatDate(archiveCurrentEmployment?.leaveDate) }}</strong></div>
+              <div><span>最后工作日</span><strong>{{ formatDate(archiveResignationDates.lastWorkingDate) }}</strong></div>
+              <div><span>离职日期</span><strong>{{ formatDate(archiveResignationDates.leaveDate) }}</strong></div>
             </div>
           </section>
 
@@ -2975,6 +2983,7 @@ onBeforeUnmount(() => {
               <el-table-column label="状态" width="90">
                 <template #default="{ row }">{{ statusLabels[row.employeeStatus as UserStatus] }}</template>
               </el-table-column>
+              <el-table-column label="最后工作日 / 离职日期" min-width="175"><template #default="{ row }"><div>{{ formatDate(row.lastWorkingDate) }}</div><div>{{ formatDate(row.leaveDate) }}</div></template></el-table-column>
               <el-table-column label="办理记录" width="120"><template #default="{ row }"><el-button v-if="row.sourceRequestId" link type="primary" @click="openApplication(row.sourceRequestId)">查看办理详情</el-button><span v-else class="muted-text">历史导入</span></template></el-table-column>
             </el-table>
             </div>
@@ -2985,6 +2994,8 @@ onBeforeUnmount(() => {
                 <div class="mobile-result-field"><span class="mobile-result-field__label">所属公司</span><span class="mobile-result-field__value">{{ record.companyText || '未填写' }}<small v-if="record.companyText"> · {{ record.contractSubjectId ? '已关联合同主体' : '历史名称，尚未关联主体' }}</small></span></div>
                 <div class="mobile-result-field"><span class="mobile-result-field__label">部门 / 岗位</span><span class="mobile-result-field__value">{{ record.dept?.name || '未设置' }} / {{ record.position || '未设置' }}</span></div>
                 <div class="mobile-result-field"><span class="mobile-result-field__label">变更</span><span class="mobile-result-field__value">{{ employmentChangeLabels[record.changeType] || record.changeType }}</span></div>
+                <div class="mobile-result-field"><span class="mobile-result-field__label">最后工作日</span><span class="mobile-result-field__value">{{ formatDate(record.lastWorkingDate) }}</span></div>
+                <div class="mobile-result-field"><span class="mobile-result-field__label">离职日期</span><span class="mobile-result-field__value">{{ formatDate(record.leaveDate) }}</span></div>
                 <template #actions><el-button v-if="record.sourceRequestId" link type="primary" @click="openApplication(record.sourceRequestId)">查看办理详情</el-button><span v-else class="muted-text">历史导入</span></template>
               </MobileResultCard>
             </div>

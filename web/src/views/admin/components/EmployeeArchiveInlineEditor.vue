@@ -417,6 +417,7 @@ function changePayload(): ArchiveChangePayload {
   const employee: Record<string, unknown> = { ...form.employee, phone: form.profile.phone || null,
     positionId: form.employee.positionId ?? null, managerId: form.employee.managerId ?? null };
   if (form.employee.company == null && unchangedCompany()) delete employee.company;
+  if (props.archive?.latestResignationReview?.profileReviewStatus === 'approved') delete employee.leaveDate;
   return {
     draftId,
     expectedVersion: draftId ? draftVersion : undefined,
@@ -644,7 +645,8 @@ defineExpose({ submit, saveDraft, reset, isDirty, focusField, showWriteError, sh
         <el-form-item label="试用期（月）" data-archive-field="employee.probationMonths" :error="serverFieldErrors['employee.probationMonths']"><el-input-number v-model="form.employee.probationMonths" :min="0" :max="12" /></el-form-item>
         <el-form-item label="预计转正日期" data-archive-field="employee.plannedRegularDate" :error="serverFieldErrors['employee.plannedRegularDate']"><el-date-picker v-model="form.employee.plannedRegularDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
         <el-form-item label="实际转正日期" data-archive-field="employee.actualRegularDate" :error="serverFieldErrors['employee.actualRegularDate']"><el-date-picker v-model="form.employee.actualRegularDate" type="date" value-format="YYYY-MM-DD" /><small v-if="maintenanceHint('employee.actualRegularDate')" class="maintenance-hint">{{ maintenanceHint('employee.actualRegularDate') }}</small></el-form-item>
-        <el-form-item label="离职日期" data-archive-field="employee.leaveDate" :error="serverFieldErrors['employee.leaveDate']"><el-date-picker v-model="form.employee.leaveDate" type="date" value-format="YYYY-MM-DD" /></el-form-item>
+        <el-form-item label="最后工作日"><el-input :model-value="dateValue(archive?.latestResignationReview?.profileReviewStatus === 'approved' ? archive.latestResignationReview.proposedValue?.employee?.lastWorkingDate : archive?.currentEmployment?.lastWorkingDate) || '未记录'" readonly /><small>实际离开公司、用于关停账号的日期，通过离职办理维护。</small></el-form-item>
+        <el-form-item label="离职日期" data-archive-field="employee.leaveDate" :error="serverFieldErrors['employee.leaveDate']"><el-input v-if="archive?.latestResignationReview?.profileReviewStatus === 'approved'" :model-value="dateValue(archive.latestResignationReview.proposedValue?.employee?.leaveDate) || '未记录'" readonly /><el-date-picker v-else v-model="form.employee.leaveDate" type="date" value-format="YYYY-MM-DD" :disabled="Boolean(archive?.currentEmployment?.lastWorkingDate)" /><small>约定离职日期，用于工资等结算；已批准的两日期请通过原离职申请办理。</small></el-form-item>
       </el-form>
     </section>
 

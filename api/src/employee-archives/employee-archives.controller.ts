@@ -23,6 +23,7 @@ import {
   CreateEmployeeDto,
   EmployeeApplicationQueryDto,
   CreateEmploymentRecordDto,
+  ReviseEmployeeResignationDatesDto,
   EmployeeDraftQueryDto,
   PreviewEmployeeRosterDto,
   SaveEmployeeCreateDraftDto,
@@ -105,6 +106,16 @@ export class EmployeeArchivesController {
   getCurrentReentry(@Param('userId', new ParseUUIDPipe()) userId: string,
     @Query('talentApplicationId', new ParseUUIDPipe({ optional: true })) talentApplicationId?: string) {
     return this.onboarding.getCurrentReentry(userId, talentApplicationId);
+  }
+
+  @Patch('applications/:id/resignation-dates')
+  @HrCapabilities('employee_lifecycle_manage')
+  reviseResignationDates(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() input: ReviseEmployeeResignationDatesDto,
+    @CurrentUser() operator: AuthUser,
+  ) {
+    return this.archives.reviseResignationDates(id, input, operator);
   }
 
   @Patch('reentry/:requestId')

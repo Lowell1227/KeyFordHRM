@@ -46,7 +46,7 @@ const fieldLabels: Record<string, string> = {
   effectiveFrom: '生效日期',
   effectiveDate: '生效日期',
   effectiveTo: '结束日期',
-  leaveDate: '最后工作日',
+  leaveDate: '离职日期', lastWorkingDate: '最后工作日',
   managerId: '直属上级',
   probationMonths: '试用期（月）',
   plannedRegularDate: '预计转正日期',
@@ -79,7 +79,7 @@ const fieldLabels: Record<string, string> = {
   idNumberConfigured: '身份证',
   bankAccountConfigured: '银行卡',
 };
-const dateFields = new Set(['entryDate', 'effectiveFrom', 'effectiveDate', 'effectiveTo', 'leaveDate', 'plannedRegularDate', 'actualRegularDate', 'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate']);
+const dateFields = new Set(['entryDate', 'effectiveFrom', 'effectiveDate', 'effectiveTo', 'lastWorkingDate', 'leaveDate', 'plannedRegularDate', 'actualRegularDate', 'birthDate', 'graduationDate', 'socialSecurityStartDate', 'housingFundStartDate']);
 
 const employee = computed<Record<string, any>>(() => props.request.proposedValue?.employee ?? {});
 const profile = computed<Record<string, any>>(() => props.request.proposedValue?.profile ?? {});
@@ -105,7 +105,7 @@ function displayValue(key: string, value: unknown, source: Record<string, any>) 
 }
 
 const employmentItems = computed(() => {
-  const keys = ['companyText', 'company', 'deptId', 'position', 'jobGrade', 'jobFamily', 'workLocation', 'employeeStatus', 'status', 'employmentType', 'entryDate', 'effectiveDate', 'effectiveFrom', 'effectiveTo', 'leaveDate', 'managerId', 'probationMonths', 'plannedRegularDate', 'actualRegularDate'];
+  const keys = ['companyText', 'company', 'deptId', 'position', 'jobGrade', 'jobFamily', 'workLocation', 'employeeStatus', 'status', 'employmentType', 'entryDate', 'effectiveDate', 'effectiveFrom', 'effectiveTo', 'lastWorkingDate', 'leaveDate', 'managerId', 'probationMonths', 'plannedRegularDate', 'actualRegularDate'];
   const seenLabels = new Set<string>();
   const firstHire = props.request.intakeType === 'new_hire' && props.request.requiresArrivalConfirmation;
   const samePlannedDay = String(employee.value.entryDate ?? '').slice(0, 10) === String(employee.value.effectiveFrom ?? '').slice(0, 10);

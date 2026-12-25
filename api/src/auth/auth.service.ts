@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { AccountType, ExternalIdentityProvider, ExternalIdentityStatus, User, UserStatus } from '@prisma/client';
 import { hashPersonalPassword, verifyPersonalPassword } from './personal-password';
 import { accountLoginMode, canManageEmployeeAccounts, canUseCredentialProof, validatePersonalPassword, type AuthMethod, type LoginMode } from './account-access';
+import { assertResignationAccountAccess } from './resignation-account-access';
 import { PrismaService } from '../prisma/prisma.service';
 import { DingtalkService } from '../dingtalk/dingtalk.service';
 import { ERROR_CODE } from '../common/constants/error-codes';
@@ -101,10 +102,10 @@ export class AuthService {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id}::uuid FOR UPDATE`;
       const current = await tx.user.findUnique({ where: { id: user.id }, include: { dept: true } });
       if (!current || current.employeeNo !== dto.employeeNo) throw new UnauthorizedException('工号或密码错误');
-      await this.assertLoginEligibility(current);
       const mode = accountLoginMode(current, dto.password);
       if (mode === 'formal' && (!current.passwordHash || (current.accountType !== AccountType.service && !current.personalPasswordVerifiedAt)
         || !await verifyPersonalPassword(dto.password, current.passwordHash))) throw new UnauthorizedException('工号或密码错误');
+      await this.assertLoginEligibility(current, new Date(), tx);
       return this.issueToken(current, false, { loginMode: mode,
         authMethod: current.accountType === AccountType.service ? 'service' : mode === 'test' ? 'test_password' : 'password', authenticatedAt: Date.now() });
     });
@@ -121,7 +122,8 @@ export class AuthService {
       if (!current || !binding || current.accountAccessState !== 'enabled' || current.accountType === AccountType.service) {
         throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
       }
-      await this.assertLoginEligibility(current);
+      await this.assertLoginEligibility(current, new Date(), tx);
+      await tx.externalIdentityBinding.update({ where: { id: binding.id }, data: { lastLoginAt: new Date() } });
       return this.issueToken(current, false, { loginMode: 'formal', authMethod: 'dingtalk', authenticatedAt: Date.now() });
     });
   }
@@ -218,6 +220,7 @@ export class AuthService {
         loginMode = 'formal';
       }
     }
+    await this.assertLoginEligibility(user);
     return this.issueToken(user, false, { loginMode, authMethod: 'preview', authenticatedAt: Date.now() });
   }
 
@@ -272,7 +275,6 @@ export class AuthService {
       await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
       const user = await tx.user.findUnique({ where: { id: userId } });
       if (!user || user.authVersion !== session.authVersion) throw new UnauthorizedException('登录状态已更新，请重新登录');
-      await this.assertLoginEligibility(user);
       if (user.accountType !== AccountType.service && user.accountAccessState !== 'enabled') throw new ForbiddenException('账号尚未开通正式使用');
       const proof = user.accountType !== AccountType.service && canUseCredentialProof(session);
       if (!proof && (!dto.currentPassword || /^0+$/.test(dto.currentPassword) || !user.passwordHash
@@ -280,6 +282,7 @@ export class AuthService {
         || !await verifyPersonalPassword(dto.currentPassword, user.passwordHash))) {
         throw new ForbiddenException('请重新通过本人钉钉验证，或输入正确的当前个人密码');
       }
+      await this.assertLoginEligibility(user, new Date(), tx);
       const updated = await tx.user.update({
         where: { id: userId },
         data: { passwordHash, mustChangePassword: false, personalPasswordVerifiedAt: new Date(), authVersion: { increment: 1 } },
@@ -347,22 +350,21 @@ export class AuthService {
     if (refreshedBinding.user.accountAccessState !== 'enabled') throw new UnauthorizedException('账号尚未开通正式使用，请联系人事');
     await this.assertLoginEligibility(refreshedBinding.user);
 
-    await this.prisma.externalIdentityBinding.update({
-      where: { id: refreshedBinding.id },
-      data: { lastLoginAt: new Date() },
-    });
-
     return { ...refreshedBinding.user, authenticatedBindingId: refreshedBinding.id };
   }
 
   /** 所有真实登录方式都以员工主数据中的当前有效任职作为准入依据。 */
-  async assertLoginEligibility(user: User, at = new Date()): Promise<void> {
+  async assertLoginEligibility(
+    user: User,
+    at = new Date(),
+    db: Pick<PrismaService, 'employmentRecord'> = this.prisma,
+  ): Promise<void> {
     if (user.deletedAt || user.archivedAt || !CURRENT_WORKER_STATUSES.includes(user.status)) {
       throw new UnauthorizedException({ code: ERROR_CODE.UNAUTHORIZED, message: '账号尚未生效或已停用' });
     }
     if (!this.isEmployeeAccount(user)) return;
     const today = shanghaiBusinessDate(at);
-    const currentEmployment = await this.prisma.employmentRecord.findFirst({
+    const currentEmployment = await db.employmentRecord.findFirst({
       where: {
         userId: user.id,
         effectiveFrom: { lte: today },
@@ -380,6 +382,7 @@ export class AuthService {
         message: '当前无有效任职，无法登录',
       });
     }
+    await assertResignationAccountAccess(db, user, today);
   }
 
   private isEmployeeAccount(user: Pick<User, 'accountType'>): boolean {

@@ -1027,7 +1027,8 @@ describe('EmployeeDataReviewsService', () => {
       proposedValue: {
         employee: {
           employeeNo: '009', name: '离职员工', phone: null, company: 'fuede', deptId: 'dept-1',
-          positionId: 'p1', position: '专员', entryDate: '2024-01-01T00:00:00.000Z', leaveDate: '2026-09-16T00:00:00.000Z',
+          positionId: 'p1', position: '专员', entryDate: '2024-01-01T00:00:00.000Z',
+          lastWorkingDate: '2026-09-14', leaveDate: '2026-09-16T00:00:00.000Z',
           effectiveFrom: '2026-09-16T00:00:00.000Z', effectiveTo: null, changeType: 'resignation',
           employmentType: 'full_time', employeeStatus: 'resigned', managerId: null,
         },
@@ -1043,12 +1044,12 @@ describe('EmployeeDataReviewsService', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
         update: jest.fn().mockResolvedValue({ ...request, profileReviewStatus: 'approved' }),
       },
-      user: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ status: 'active' }) },
+      user: { update: jest.fn(), findUnique: jest.fn().mockResolvedValue({ status: 'active', employeeNo: '009', accountType: 'employee' }) },
       employeeProfile: { upsert: jest.fn() },
       employmentRecord: {
-        findFirst: jest.fn().mockResolvedValue({
+        findFirst: jest.fn(async ({ where }) => where.effectiveFrom?.gte ? null : ({
           id: 'employment-current', effectiveFrom: new Date('2024-01-01T00:00:00.000Z'),
-        }),
+        })),
         findUnique: jest.fn().mockResolvedValue({ id: 'employment-current', userId: request.userId,
           entryDate: new Date('2024-01-01'), employeeNo: '009' }),
         findMany: jest.fn().mockResolvedValue([{ id: 'employment-current' }]),

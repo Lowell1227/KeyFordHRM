@@ -25,11 +25,12 @@ import { AuthUser } from '@/common/types/auth.types';
 import { PrismaService } from '@/prisma/prisma.service';
 import type {
   CreateEmployeeDto,
+  ReviseEmployeeResignationDatesDto,
   SaveEmployeeCreateDraftDto,
   SubmitEmployeeArchiveDraftDto,
 } from './dto/employee-archive.dto';
-import { approvedEmploymentSourceWhere, employmentWarnings, selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
-import { assertManualEmploymentBoundary } from './manual-employment-boundary';
+import { approvedEmploymentSourceWhere, employmentWarnings, nextBusinessDate, selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
+import { assertManualEmploymentBoundary, resignationDay } from './manual-employment-boundary';
 import { normalizeArchiveSubmission } from './employee-archive-validation';
 import { EmployeeIdentityMatchService } from './employee-identity-match.service';
 import { EmployeeNumberService } from './employee-number.service';
@@ -74,6 +75,7 @@ export interface CreateEmploymentRecordInput {
   plannedRegularDate?: Date | null;
   actualRegularDate?: Date | null;
   leaveDate?: Date | null;
+  lastWorkingDate?: Date | null;
   probationMonths?: number | null;
   changeType: string;
   reason?: string | null;
@@ -909,9 +911,10 @@ export class EmployeeArchivesService {
         const current = await tx.employeeDataChangeRequest.findUnique({ where: { id }, select: { createdById: true } });
         if (current?.createdById !== operator.id) throw new NotFoundException('申请不存在');
       }
+      const today = shanghaiBusinessDate();
       const scheduled = request.sourceType === 'manual_employment_change'
         && request.profileReviewStatus === 'approved' && !request.appliedAt
-        ? await tx.employmentRecord.findFirst({ where: { sourceRequestId: id, effectiveFrom: { gt: shanghaiBusinessDate() } } }) : null;
+        ? await tx.employmentRecord.findFirst({ where: { sourceRequestId: id, effectiveFrom: { gt: today } } }) : null;
       if (scheduled) {
         const delta = await tx.auditLog.findFirst({ where: { entityType: 'employee_data_change_request', entityId: id,
           action: 'schedule_employment_interval' }, orderBy: { createdAt: 'desc' } });
@@ -926,14 +929,22 @@ export class EmployeeArchivesService {
         } else if (scheduled.changeType === 'resignation') {
           throw new ConflictException('这条历史离职申请缺少撤回快照，请核对原任职结束日期后再处理');
         }
-        await tx.employmentRecord.deleteMany({ where: { id: scheduled.id, sourceRequestId: id, effectiveFrom: { gt: shanghaiBusinessDate() } } });
+        const deleted = await tx.employmentRecord.deleteMany({ where: { id: scheduled.id, sourceRequestId: id, effectiveFrom: { gt: today } } });
+        if (deleted.count !== 1) throw new ConflictException('离职记录已变化，请刷新后重试');
+        const cancelledAt = new Date();
+        const cancelledDay = shanghaiBusinessDate(cancelledAt);
+        if (scheduled.effectiveFrom <= cancelledDay) throw new ConflictException('离职日期已生效，请刷新后核对，不能继续撤回');
+        if (scheduled.changeType === 'resignation' && scheduled.lastWorkingDate && scheduled.lastWorkingDate < cancelledDay) {
+          await tx.user.update({ where: { id: scheduled.userId }, data: { authVersion: { increment: 1 } } });
+        }
         const updated = await tx.employeeDataChangeRequest.update({
           where: { id, requestVersion: request.requestVersion, updatedAt: request.updatedAt, appliedAt: null },
           data: { profileReviewStatus: 'cancelled', performanceReviewStatus: request.performanceReviewStatus === 'approved' ? 'approved' : 'cancelled',
-            cancelledAt: new Date(), cancelledById: operator.id, cancelledReason: reason, requestVersion: { increment: 1 } },
+            cancelledAt, cancelledById: operator.id, cancelledReason: reason, requestVersion: { increment: 1 } },
         });
         await tx.auditLog.create({ data: { userId: operator.id, action: 'cancel_employee_change',
           entityType: 'employee_data_change_request', entityId: id, newValue: { reason, scheduledEmploymentId: scheduled.id } } });
+        if (shanghaiBusinessDate().getTime() !== cancelledDay.getTime()) throw new ConflictException('日期已变化，请刷新后重试撤回');
         return employeeDataChangeView(updated);
       }
       const scopes = ['profile', 'performance'].filter((scope) =>
@@ -1047,6 +1058,18 @@ export class EmployeeArchivesService {
     return requests.map((request) => ({ ...request, baseValue: enrich(request.baseValue), proposedValue: enrich(request.proposedValue) }));
   }
 
+  private currentResignationReviewWhere(userId: string, employeeNo: string | null): Prisma.EmployeeDataChangeRequestWhereInput {
+    return {
+      userId, employeeNo, sourceType: 'manual_employment_change', recordStatus: 'submitted',
+      archivedAt: null, cancelledAt: null, profileReviewStatus: { not: 'cancelled' },
+      proposedValue: { path: ['employee', 'changeType'], equals: 'resignation' },
+      OR: [
+        { proposedValue: { path: ['employee', 'effectiveTo'], equals: Prisma.AnyNull } },
+        { proposedValue: { path: ['employee', 'effectiveTo'], gte: shanghaiBusinessDate().toISOString().slice(0, 10) } },
+      ],
+    };
+  }
+
   async lifecycleProfile(userId: string) {
     const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null, accountType: AccountType.employee },
       select: { id: true, name: true, employeeNo: true, status: true, archivedAt: true, deptId: true, position: true, positionId: true,
@@ -1057,20 +1080,18 @@ export class EmployeeArchivesService {
             jobFamily: true, jobFamilyId: true, jobGrade: true, jobGradeId: true, workLocation: true, workLocationId: true,
             directManagerId: true, directManager: { select: { id: true, name: true } },
             plannedRegularDate: true, actualRegularDate: true, probationMonths: true,
-            employmentType: true, employeeStatus: true, effectiveFrom: true, effectiveTo: true, entryDate: true, leaveDate: true } } } });
+            employmentType: true, employeeStatus: true, effectiveFrom: true, effectiveTo: true, entryDate: true, leaveDate: true, lastWorkingDate: true } } } });
     if (!user) throw new NotFoundException('员工不存在');
     const currentEmployment = selectEmploymentAt(user.employmentHistory, shanghaiBusinessDate()).current
       ?? user.employmentHistory[0] ?? null;
-    const resignation = await this.prisma.employeeDataChangeRequest.findFirst({ where: { userId,
-      sourceType: 'manual_employment_change', archivedAt: null, cancelledAt: null,
-      proposedValue: { path: ['employee', 'changeType'], equals: 'resignation' } },
+    const resignation = await this.prisma.employeeDataChangeRequest.findFirst({ where: this.currentResignationReviewWhere(userId, user.employeeNo),
       orderBy: { createdAt: 'desc' }, select: { id: true, requestVersion: true, recordStatus: true, profileReviewStatus: true,
         performanceReviewStatus: true, proposedValue: true, rejectedReason: true, appliedAt: true, updatedAt: true } });
     const employee = this.record(this.record(resignation?.proposedValue).employee);
     return { ...user, currentEmployment, rosterManager: currentEmployment?.directManager ?? null,
       employeeProfile: null, employeeContracts: [], changeHistory: [], archiveEvents: [],
       latestResignationReview: resignation ? { ...resignation, proposedValue: { employee: this.pickFields(employee,
-        ['effectiveFrom', 'leaveDate', 'changeType', 'reason', 'employeeStatus']) } } : null };
+        ['effectiveFrom', 'leaveDate', 'lastWorkingDate', 'changeType', 'reason', 'employeeStatus']) } } : null };
   }
 
   async findOne(userId: string) {
@@ -1153,13 +1174,7 @@ export class EmployeeArchivesService {
       throw new NotFoundException({ code: ERROR_CODE.NOT_FOUND, message: '员工不存在' });
     }
     const latestResignationReview = await this.prisma.employeeDataChangeRequest.findFirst({
-      where: {
-        userId,
-        sourceType: 'manual_employment_change',
-        recordStatus: 'submitted',
-        archivedAt: null,
-        proposedValue: { path: ['employee', 'changeType'], equals: 'resignation' },
-      },
+      where: this.currentResignationReviewWhere(userId, archive.employeeNo),
       include: {
         createdBy: { select: { id: true, name: true, sysRole: true } },
         profileReviewedBy: { select: { id: true, name: true } },
@@ -1343,8 +1358,16 @@ export class EmployeeArchivesService {
     // 自动保存草稿不会调用任何生效逻辑。
     const directApplied: string[] = [];
     const directChanges: Record<string, unknown> = {};
-    const employment = user.employmentHistory[0] ?? null;
+    const newestEmployment = user.employmentHistory[0] ?? null;
+    const isApprovedResignation = user.employmentHistory.some(record =>
+      record.changeType === 'resignation' && record.employeeNo === user.employeeNo && record.employeeStatus === UserStatus.resigned);
+    const employment = newestEmployment?.changeType === 'resignation' && newestEmployment.effectiveFrom > shanghaiBusinessDate()
+      ? selectEmploymentAt(user.employmentHistory, shanghaiBusinessDate()).current : newestEmployment;
     let baseEmployee = this.employeeReviewData(user, employment);
+    const protectedResignationFields = isApprovedResignation ? ['lastWorkingDate', 'leaveDate'] : ['lastWorkingDate'];
+    if (protectedResignationFields.some(key => key in input.employee && !this.sameReviewRecord(baseEmployee, input.employee, [key]))) {
+      throw new ConflictException('最后工作日和已审核的约定离职日期请在离职申请中处理');
+    }
     let baseProfile = this.profileReviewData(user.employeeProfile);
     const baseContracts = user.employeeContracts.map((contract) => this.contractReviewData(contract));
     if (!hasHrCapability(operator, 'employee_archive_edit') && (
@@ -1680,7 +1703,7 @@ export class EmployeeArchivesService {
     return this.prisma.$transaction(async tx => {
     await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
     const user = await tx.user.findUnique({
-      where: { id: userId, deletedAt: null },
+      where: { id: userId, deletedAt: null, accountType: AccountType.employee },
       include: {
         employeeProfile: true,
         employmentHistory: {
@@ -1703,12 +1726,14 @@ export class EmployeeArchivesService {
     }
 
     assertManualEmploymentBoundary({ ...input, currentStatus: user.status });
+    const effectiveFrom = input.changeType === 'resignation' && input.leaveDate ? nextBusinessDate(input.leaveDate) : input.effectiveFrom;
     const pendingEmploymentChange = await tx.employeeDataChangeRequest.findFirst({
       where: {
         userId,
         sourceType: 'manual_employment_change',
         recordStatus: 'submitted',
         archivedAt: null,
+        cancelledAt: null,
         OR: [{ profileReviewStatus: { in: ['pending', 'applying'] } },
           { profileReviewStatus: 'approved', appliedAt: null, employmentRecords: { some: { effectiveFrom: { gt: shanghaiBusinessDate() } } } }],
       },
@@ -1727,14 +1752,14 @@ export class EmployeeArchivesService {
         effectiveFrom: { lte: input.effectiveTo ?? new Date('9999-12-31T00:00:00.000Z') },
         OR: [
           { effectiveTo: null },
-          { effectiveTo: { gte: input.effectiveFrom } },
+          { effectiveTo: { gte: effectiveFrom } },
         ],
       },
       select: { id: true, effectiveFrom: true, effectiveTo: true },
     });
     const warnings = employmentWarnings(overlappingRecords, {
       id: 'pending',
-      effectiveFrom: input.effectiveFrom,
+      effectiveFrom,
       effectiveTo: input.effectiveTo ?? null,
     });
 
@@ -1760,8 +1785,9 @@ export class EmployeeArchivesService {
       plannedRegularDate: input.plannedRegularDate ?? null,
       actualRegularDate: input.actualRegularDate ?? null,
       leaveDate: input.leaveDate ?? null,
+      ...(input.changeType === 'resignation' ? { lastWorkingDate: input.lastWorkingDate } : {}),
       probationMonths: input.probationMonths ?? null,
-      effectiveFrom: input.effectiveFrom,
+      effectiveFrom,
       effectiveTo: input.effectiveTo ?? null,
       changeType: input.changeType,
       reason: input.reason ?? null,
@@ -1806,6 +1832,63 @@ export class EmployeeArchivesService {
     }));
     return { ...view, reviewOutcome: 'pending' as const };
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+  }
+
+  async reviseResignationDates(id: string, input: ReviseEmployeeResignationDatesDto, operator: AuthUser) {
+    if (!hasHrCapability(operator, 'employee_lifecycle_manage')) throw new ForbiddenException('无权限办理员工离职');
+    try {
+      return await this.prisma.$transaction(async tx => {
+        await assertCurrentModuleCapability(tx, operator, 'employee_lifecycle_manage');
+        const request = await tx.employeeDataChangeRequest.findUnique({ where: { id } });
+        const proposed = this.record(request?.proposedValue);
+        const employee = this.record(proposed.employee);
+        if (!request?.userId || request.sourceType !== 'manual_employment_change' || employee.changeType !== 'resignation') {
+          throw new NotFoundException('离职申请不存在');
+        }
+        if (request.requestVersion !== input.requestVersion || request.recordStatus !== 'submitted' || request.archivedAt
+          || request.cancelledAt || request.appliedAt || request.profileReviewStatus !== 'pending') {
+          throw new ConflictException('离职申请已处理或版本有变化，请刷新后核对');
+        }
+        if (resignationDay(employee.lastWorkingDate)) {
+          throw new ConflictException('离职申请已在审核中，请先撤回或由审核人退回后再修改日期');
+        }
+        const user = await tx.user.findFirst({ where: { id: request.userId, accountType: AccountType.employee, deletedAt: null, archivedAt: null },
+          select: { employeeNo: true, status: true } });
+        if (!user || user.employeeNo !== request.employeeNo || !CURRENT_WORKER_STATUSES.some(status => status === user.status)) {
+          throw new ConflictException('当前任职已变化，请核对后重新办理离职');
+        }
+        const effectiveTo = resignationDay(employee.effectiveTo);
+        const today = shanghaiBusinessDate();
+        if (effectiveTo && effectiveTo < today) throw new ConflictException('历史离职资料不能通过当前任期补录');
+        assertManualEmploymentBoundary({ employeeStatus: employee.employeeStatus as UserStatus, currentStatus: user.status,
+          changeType: 'resignation', lastWorkingDate: input.lastWorkingDate, leaveDate: input.leaveDate, effectiveTo });
+        const other = await tx.employeeDataChangeRequest.findFirst({ where: {
+          ...this.currentResignationReviewWhere(request.userId, request.employeeNo), id: { not: id },
+          profileReviewStatus: { in: ['pending', 'applying', 'approved'] },
+        }, select: { id: true } });
+        if (other) throw new ConflictException('当前任期已有其他离职申请，请先处理原单');
+        const effectiveFrom = nextBusinessDate(input.leaveDate);
+        const dates = { lastWorkingDate: input.lastWorkingDate, leaveDate: input.leaveDate, effectiveFrom };
+        const revised = await tx.employeeDataChangeRequest.update({
+          where: { id, requestVersion: request.requestVersion, updatedAt: request.updatedAt,
+            profileReviewStatus: request.profileReviewStatus, cancelledAt: null, archivedAt: null, appliedAt: null },
+          data: { proposedValue: this.toJson({ ...proposed, employee: { ...employee, ...dates } }),
+            profileReviewStatus: 'pending', profileReviewedById: null, profileReviewedAt: null, rejectedReason: null,
+            requestVersion: { increment: 1 }, revisionHistory: this.revisionSnapshot(request) },
+        });
+        await tx.auditLog.create({ data: { userId: operator.id, action: 'revise_employee_resignation_dates',
+          entityType: 'employee_data_change_request', entityId: id,
+          oldValue: this.toJson(this.pickFields(employee, ['lastWorkingDate', 'leaveDate', 'effectiveFrom'])),
+          newValue: this.toJson({ ...dates, requestVersion: revised.requestVersion }),
+        } });
+        return { ...employeeDataChangeView(revised), reviewOutcome: 'pending' as const };
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (['P2025', 'P2034'].includes(String(this.record(error).code))) {
+        throw new ConflictException('离职申请已由其他人修改，请刷新后核对');
+      }
+      throw error;
+    }
   }
 
   async bindDingtalkIdentity(_userId: string, _input: BindDingtalkIdentityInput, _operator: AuthUser) {
@@ -1865,6 +1948,7 @@ export class EmployeeArchivesService {
       plannedRegularDate: user.plannedRegularDate ?? employment?.plannedRegularDate ?? null,
       actualRegularDate: user.actualRegularDate ?? employment?.actualRegularDate ?? null,
       leaveDate: user.leaveDate ?? employment?.leaveDate ?? null,
+      lastWorkingDate: employment?.lastWorkingDate ?? null,
       probationMonths: employment?.probationMonths ?? null,
     };
   }
@@ -2168,7 +2252,7 @@ export class EmployeeArchivesService {
   private comparableReviewValue(value: unknown, key: string): string {
     if (value === undefined || value === null || value === '') return 'null';
     if ([
-      'entryDate', 'plannedRegularDate', 'actualRegularDate', 'leaveDate', 'birthDate', 'graduationDate',
+      'entryDate', 'plannedRegularDate', 'actualRegularDate', 'leaveDate', 'lastWorkingDate', 'birthDate', 'graduationDate',
       'socialSecurityStartDate', 'housingFundStartDate', 'signedAt', 'effectiveFrom', 'expiresAt',
     ].includes(key)) {
       const date = value instanceof Date ? value : new Date(String(value));

@@ -18,7 +18,8 @@ function setup() {
     externalIdentityBinding: { findFirst: jest.fn().mockResolvedValue({
       id: 'binding', status: 'enabled', endedAt: null, userId: user.id, user,
     }) },
-    employmentRecord: { findFirst: jest.fn().mockResolvedValue({ id: 'job', employeeStatus: 'active' }) },
+    employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation'
+      ? null : { id: 'job', employeeStatus: 'active' }) },
   };
   const config = new ConfigService({ DINGTALK_CORP_ID: 'corp' });
   const aiConfig = { getPublicState: jest.fn().mockResolvedValue({ botEnabled: true, allowlist: [user.id] }) };

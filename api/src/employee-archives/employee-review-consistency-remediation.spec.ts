@@ -87,6 +87,8 @@ function fixture(talentCandidateId: string | null = null, currentFrom = '2024-01
     },
     employmentRecord: {
       findFirst: async ({ where }: any) => {
+        if (where.effectiveFrom?.gte) return read().records.find((record: any) =>
+          record.effectiveFrom >= where.effectiveFrom.gte && (!where.effectiveFrom.lte || record.effectiveFrom <= where.effectiveFrom.lte)) ?? null;
         const row = where.employeeStatus ? read().records.find((record: any) =>
           where.employeeStatus.in.includes(record.employeeStatus)
           && record.effectiveFrom <= where.effectiveFrom.lte
@@ -133,7 +135,7 @@ describe('employee review consistency remediation', () => {
   it.each(['2024-01-01', '2025-01-02'])('only appends historical resignation beside current employment starting %s', async currentFrom => {
     const f = fixture(null, currentFrom);
     Object.assign(f.state().request.proposedValue.employee, {
-      employeeStatus: 'resigned', changeType: 'resignation', leaveDate: '2025-01-01', effectiveTo: '2025-12-31',
+      employeeStatus: 'resigned', changeType: 'resignation', lastWorkingDate: '2024-12-20', leaveDate: '2025-01-01', effectiveTo: '2025-12-31',
     });
     const original = clone(f.state().records[0]);
     const user = clone(f.state().user);
@@ -148,14 +150,15 @@ describe('employee review consistency remediation', () => {
     expect(f.state().bindingEnabled).toBe(true);
   });
 
-  it('still closes current employment at the last working day for a scheduled resignation', async () => {
+  it('closes current employment on the agreed leave date for a scheduled resignation', async () => {
     const f = fixture();
     Object.assign(f.state().request.proposedValue.employee, {
-      employeeStatus: 'resigned', changeType: 'resignation', leaveDate: '2026-11-14', effectiveTo: null,
+      employeeStatus: 'resigned', changeType: 'resignation', lastWorkingDate: '2026-11-12', leaveDate: '2026-11-14', effectiveTo: null,
     });
     expect((await f.approve('profile')).failed).toEqual([]);
     expect(f.state().records[0].effectiveTo).toEqual(new Date('2026-11-14'));
-    expect(f.state().records[1].effectiveFrom).toEqual(new Date('2026-11-15'));
+    expect(f.state().records[1]).toMatchObject({ effectiveFrom: new Date('2026-11-15'),
+      lastWorkingDate: new Date('2026-11-12'), leaveDate: new Date('2026-11-14') });
     expect(f.state().user.status).toBe('active');
     expect(f.state().bindingEnabled).toBe(true);
     expect(f.state().request.appliedAt).toBeNull();

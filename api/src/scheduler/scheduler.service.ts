@@ -78,8 +78,8 @@ export class SchedulerService {
     private readonly flow: FlowService,
   ) {}
 
-  /** 每天 00:10 把已审核、当天生效的任职记录投影到员工当前状态。 */
-  @Cron('10 0 * * *', { timeZone: 'Asia/Shanghai' })
+  /** 每天北京时间零点开始刷新已审核、当天生效的任职；登录截止另按请求实时核验。 */
+  @Cron('0 0 * * *', { timeZone: 'Asia/Shanghai' })
   async refreshEmployeeEffectiveDates(): Promise<void> {
     try {
       const result = await this.employeeEffectiveDates.refreshEffectiveProjections(new Date());

@@ -42,6 +42,71 @@ const renderer = vue.createRenderer({
   parentNode: () => null, nextSibling: () => null,
 });
 
+test('resignation keeps actual last working day separate from agreed payroll leave date', async t => {
+  let sent;
+  const { state } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'resignation' }, {
+    createEmployment: async (_, body) => { sent = body; return { id: 'two-date-request', profileReviewStatus: 'pending' }; },
+  });
+  Object.assign(state.form, { lastWorkingDate: '2037-12-15', leaveDate: '2037-12-30', reason: '虚构日期验收' });
+  await settle();
+  assert.equal(state.resignationDisableDate.value, '2037-12-16');
+  assert.match(state.resignationEffectiveDescription.value, /2037-12-31/);
+  await state.submit();
+  assert.equal(sent.lastWorkingDate, '2037-12-15');
+  assert.equal(sent.leaveDate, '2037-12-30');
+  assert.equal(sent.effectiveFrom, '2037-12-30');
+});
+
+test('resignation missing or reversed dates stays editable and valid retry submits both values', async t => {
+  let submissions = 0;
+  const { state } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: archive(), mode: 'resignation' }, {
+    createEmployment: async () => { submissions++; return { id: 'two-date-retry', profileReviewStatus: 'pending' }; },
+  });
+  Object.assign(state.form, { lastWorkingDate: '', leaveDate: '2037-12-30', reason: '虚构日期验收' });
+  await state.submit(); assert.equal(submissions, 0); assert.equal(state.fieldErrors.value.lastWorkingDate, '请选择最后工作日');
+  state.form.lastWorkingDate = '2037-12-31';
+  await state.submit(); assert.equal(submissions, 0); assert.match(state.fieldErrors.value.lastWorkingDate, /不得晚于离职日期/);
+  state.form.lastWorkingDate = '2037-12-15';
+  await state.submit(); assert.equal(submissions, 1);
+});
+
+test('legacy pending resignation requires an actual day and revises the original version rather than creating another request', async t => {
+  const fixture = archive(); fixture.latestResignationReview = { id: 'legacy-resignation', requestVersion: 7, profileReviewStatus: 'pending',
+    proposedValue: { employee: { leaveDate: '2037-12-30', reason: '' } } };
+  let sent;
+  const { state } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: fixture, mode: 'resignation' }, {
+    reviseResignationDates: async (id, body) => { sent = { id, body }; return { ...fixture.latestResignationReview, requestVersion: 8 }; },
+    createEmployment: async () => assert.fail('must revise the original request'),
+  });
+  assert.equal(state.form.lastWorkingDate, '');
+  assert.equal(state.form.leaveDate, '2037-12-30');
+  assert.equal(state.resignationReviewLocked.value, false);
+  state.form.lastWorkingDate = '2037-12-15'; await state.submit();
+  assert.deepEqual(sent, { id: 'legacy-resignation', body: { requestVersion: 7, lastWorkingDate: '2037-12-15', leaveDate: '2037-12-30' } });
+});
+
+test('typed pending resignation remains read-only after reopening with two independent dates', async t => {
+  const fixture = archive(); fixture.latestResignationReview = { id: 'typed-resignation', requestVersion: 2, profileReviewStatus: 'pending',
+    proposedValue: { employee: { lastWorkingDate: '2037-12-15', leaveDate: '2037-12-30', reason: '已提交' } } };
+  const { state } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: fixture, mode: 'resignation' });
+  assert.equal(state.form.lastWorkingDate, '2037-12-15');
+  assert.equal(state.form.leaveDate, '2037-12-30');
+  assert.equal(state.resignationReviewLocked.value, true);
+  assert.equal(state.resignationDisableDate.value, '2037-12-16');
+});
+
+test('returned resignation can correct its reason and resubmit through the existing full request path', async t => {
+  const fixture = archive(); fixture.latestResignationReview = { id: 'returned-resignation', requestVersion: 2, profileReviewStatus: 'rejected',
+    proposedValue: { employee: { lastWorkingDate: '2037-12-15', leaveDate: '2037-12-30', reason: '' } } };
+  let sent;
+  const { state } = await mount(t, 'EmploymentRecordDrawer.vue', { archive: fixture, mode: 'resignation' }, {
+    createEmployment: async (_, body) => { sent = body; return { id: 'resubmitted-resignation', profileReviewStatus: 'pending' }; },
+    reviseResignationDates: async () => assert.fail('returned request must retain full correction path'),
+  });
+  state.form.reason = '补充核实后的离职原因'; await state.submit();
+  assert.equal(sent.reason, '补充核实后的离职原因'); assert.equal(sent.lastWorkingDate, '2037-12-15'); assert.equal(sent.leaveDate, '2037-12-30');
+});
+
 async function settle() {
   await vue.nextTick();
   await new Promise(resolve => setImmediate(resolve));
@@ -214,7 +279,7 @@ function review(id = 'request-a') {
 }
 
 function fillEmployment(state, reason = 'Fictional reason') {
-  Object.assign(state.form, { effectiveFrom: '2026-11-14', leaveDate: '2026-11-14', reason });
+  Object.assign(state.form, { effectiveFrom: '2026-11-14', lastWorkingDate: '2026-11-14', leaveDate: '2026-11-14', reason });
 }
 
 for (const late of [false, true]) test(`new-hire draft matches the selected directory position when directory is ${late ? 'late' : 'ready'}`, async t => {

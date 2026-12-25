@@ -9,6 +9,7 @@ const employee = { ...hr, id: 'fictional-employee', employeeNo: 'EMP001', name: 
 function fixture(user: any = admin, environment: Record<string, string | undefined> = {}, marker: any = { fictional: true }) {
   const configValues = { ENABLE_TEST_QUICK_LOGIN: 'true', NODE_ENV: 'development', HRM_PREVIEW: 'true', ...environment };
   const prisma = { user: { findFirst: jest.fn(async () => user), findMany: jest.fn(async () => [user]) },
+    employmentRecord: { findFirst: jest.fn(async ({ where }) => where.changeType === 'resignation' ? null : { employeeStatus: 'active' }) },
     externalIdentityBinding: { findFirst: jest.fn().mockResolvedValue(null) },
     systemConfig: { findUnique: jest.fn(async () => marker ? { value: marker } : null) } };
   const jwt = { signAsync: jest.fn(async () => 'synthetic-token') };
@@ -34,9 +35,14 @@ describe('isolated preview quick login', () => {
     } });
     expect(f.jwt.signAsync).not.toHaveBeenCalled();
   });
-  it.each([employee, { ...employee, accountType: 'service' }, { ...admin, archivedAt: new Date() }, { ...admin, accountType: 'employee' }, { ...admin, isAssessorOnly: true }])('keeps other preview identities in test mode', async user => {
+  it.each([employee, { ...employee, accountType: 'service' }, { ...admin, accountType: 'employee' }, { ...admin, isAssessorOnly: true }])('keeps other preview identities in test mode', async user => {
     const f = fixture(user);
     expect((await f.service.testLogin({ employeeNo: user.employeeNo })).user.loginMode).toBe('test');
+  });
+  it('rejects an archived controlled preview account', async () => {
+    const f = fixture({ ...admin, archivedAt: new Date() });
+    await expect(f.service.testLogin({ employeeNo: 'ADMIN' })).rejects.toMatchObject({ status: 401 });
+    expect(f.jwt.signAsync).not.toHaveBeenCalled();
   });
   it.each([{ NODE_ENV: 'production' }, { NODE_ENV: 'test' }, { HRM_PREVIEW: 'false' }])('never makes a non-isolated environment formal %j', async environment => {
     const f = fixture(admin, environment);

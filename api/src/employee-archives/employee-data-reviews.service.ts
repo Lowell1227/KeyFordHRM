@@ -28,10 +28,10 @@ import * as bcrypt from 'bcrypt';
 import { EmployeeOnboardingService } from './employee-onboarding.service';
 import { RESIGNATION_BINDING_DISABLED_REASON } from './employee-effective-date.service';
 import { CURRENT_WORKER_STATUSES } from '@/common/personnel/current-worker';
-import { assertManualEmploymentBoundary } from './manual-employment-boundary';
+import { assertManualEmploymentBoundary, resignationDay } from './manual-employment-boundary';
 import { lockTalentSource, resolveTalentApplicationSource } from './employee-talent-source';
 import { employeeDataChangeView } from './employee-data-change-view';
-import { approvedEmploymentSourceWhere, nextBusinessDate, shanghaiBusinessDate } from './employment-timeline';
+import { approvedEmploymentSourceWhere, nextBusinessDate, selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
 
 export type EmployeeReviewScope = 'profile' | 'performance';
 
@@ -441,9 +441,9 @@ export class EmployeeDataReviewsService {
           if (request.profileReviewStatus !== 'pending') updateData.appliedAt = now;
         }
         const proposedEmployee = this.record(this.record(request.proposedValue).employee);
-        const lastWorkingDate = this.nullableDate(proposedEmployee.leaveDate);
-        const effectiveDate = proposedEmployee.changeType === 'resignation' && lastWorkingDate
-          ? nextBusinessDate(lastWorkingDate)
+        const leaveDate = resignationDay(proposedEmployee.leaveDate);
+        const effectiveDate = proposedEmployee.changeType === 'resignation' && leaveDate
+          ? nextBusinessDate(leaveDate)
           : this.nullableDate(proposedEmployee.effectiveDate ?? proposedEmployee.effectiveFrom);
         if (effectiveDate && effectiveDate > shanghaiBusinessDate(now)) updateData.appliedAt = null;
         if (request.requiresArrivalConfirmation && !request.arrivalConfirmedAt) updateData.appliedAt = null;
@@ -583,7 +583,7 @@ export class EmployeeDataReviewsService {
     if (!request) return;
     const proposed = this.record(request.proposedValue);
     const archive = this.record(archiveRequest.proposedValue);
-    const protectedFields = ['employeeNo', 'employeeStatus', 'entryDate', 'effectiveFrom', 'effectiveTo', 'effectiveDate', 'leaveDate', 'changeType'];
+    const protectedFields = ['employeeNo', 'employeeStatus', 'entryDate', 'effectiveFrom', 'effectiveTo', 'effectiveDate', 'leaveDate', 'lastWorkingDate', 'changeType'];
     const employee = { ...this.record(proposed.employee), ...Object.fromEntries(Object.entries(this.record(archive.employee))
       .filter(([key]) => !protectedFields.includes(key))) };
     const performance = this.record(archive.performance);
@@ -758,15 +758,22 @@ export class EmployeeDataReviewsService {
     const jobFamily = this.nullableString(employee.jobFamily);
     const plannedRegularDate = this.nullableDate(employee.plannedRegularDate);
     const actualRegularDate = this.nullableDate(employee.actualRegularDate);
-    const leaveDate = this.nullableDate(employee.leaveDate);
+    const isResignation = request.sourceType === 'manual_employment_change' && employee.changeType === 'resignation';
+    const leaveDate = isResignation ? resignationDay(employee.leaveDate) : this.nullableDate(employee.leaveDate);
+    const lastWorkingDate = isResignation ? resignationDay(employee.lastWorkingDate) : null;
     const isManualEmployment = request.sourceType === 'manual_employment_change'
       || request.sourceType === 'manual_employee_create';
     const today = shanghaiBusinessDate();
-    const isResignation = employeeStatus === UserStatus.resigned && employee.changeType === 'resignation';
     if (request.sourceType === 'manual_employment_change') {
-      const current = request.userId ? await tx.user.findUnique({ where: { id: request.userId }, select: { status: true } }) : null;
-      assertManualEmploymentBoundary({ employeeStatus, currentStatus: current?.status, changeType: employee.changeType, leaveDate,
-        effectiveTo: this.nullableDate(employee.effectiveTo) });
+      const current = request.userId ? await tx.user.findUnique({ where: { id: request.userId, deletedAt: null, archivedAt: null },
+        select: { status: true, accountType: true, employeeNo: true } }) : null;
+      const submittedEnd = this.nullableDate(employee.effectiveTo);
+      assertManualEmploymentBoundary({ employeeStatus, currentStatus: current?.status, changeType: employee.changeType, leaveDate, lastWorkingDate: isResignation ? lastWorkingDate : this.nullableDate(employee.lastWorkingDate),
+        effectiveTo: submittedEnd });
+      if (isResignation && (!submittedEnd || submittedEnd >= today)
+        && (current?.accountType !== AccountType.employee || !current.employeeNo || current.employeeNo !== employeeNo)) {
+        throw new ConflictException('员工或当前工号已变化，请核对后重新办理离职');
+      }
     }
     const effectiveFrom = isResignation && leaveDate ? nextBusinessDate(leaveDate) : isManualEmployment
       ? this.requiredDate(employee.effectiveFrom, '任职生效日期不能为空')
@@ -775,6 +782,14 @@ export class EmployeeDataReviewsService {
       ? this.nullableDate(employee.effectiveTo)
       : employeeStatus === UserStatus.resigned ? today : null;
     const awaitingArrival = request.requiresArrivalConfirmation && !request.arrivalConfirmedAt;
+    const canCloseEmployment = isResignation && (!effectiveTo || effectiveTo >= today);
+    if (request.userId && canCloseEmployment && lastWorkingDate) {
+      const overlapping = await tx.employmentRecord.findFirst({ where: {
+        userId: request.userId, ...approvedEmploymentSourceWhere,
+        effectiveFrom: { gte: nextBusinessDate(lastWorkingDate), ...(effectiveTo ? { lte: effectiveTo } : {}) },
+      }, select: { id: true } });
+      if (overlapping) throw new ConflictException('离职日期与已审核任职冲突，请先核对员工任职记录');
+    }
     const shouldUpdateUserProjection = !awaitingArrival && (!isManualEmployment
       || (effectiveFrom <= today && (!effectiveTo || effectiveTo >= today)));
     let reopenedNewHire = false;
@@ -862,6 +877,13 @@ export class EmployeeDataReviewsService {
     const shouldWriteEmployment = !request.userId
       || isManualEmployment
       || this.hasEmploymentChange(baseEmployee, employee);
+    if (request.userId && request.sourceType === 'manual_archive_change' && shouldWriteEmployment) {
+      const scheduledResignation = await tx.employmentRecord.findFirst({ where: {
+        userId, changeType: 'resignation', employeeStatus: UserStatus.resigned, effectiveFrom: { gt: today },
+        sourceRequest: { profileReviewStatus: 'approved', appliedAt: null, cancelledAt: null, archivedAt: null },
+      }, select: { id: true } });
+      if (scheduledResignation) throw new ConflictException('已有审核通过的待生效离职，请先撤回原离职申请再修改任职资料');
+    }
     const pendingArchiveEdit = directArchiveEdit && employeeStatus === UserStatus.pending_entry;
     if (pendingArchiveEdit && this.nullableDate(baseEmployee.entryDate)?.getTime() !== entryDate?.getTime()) {
       throw new ConflictException('待到岗员工的入职日期请在原入职申请中修订');
@@ -900,6 +922,7 @@ export class EmployeeDataReviewsService {
       plannedRegularDate,
       actualRegularDate,
       leaveDate,
+      ...(isResignation ? { lastWorkingDate } : {}),
       probationMonths: typeof employee.probationMonths === 'number' ? employee.probationMonths : null,
       changeType: request.intakeType === OnboardingIntakeType.new_hire ? 'hire' : request.userId ? 'data_correction' : 'hire',
       reason: isManualEmployment ? this.nullableString(employee.reason) : directArchiveEdit ? '员工档案提交生效' : '员工档案审核通过',
@@ -909,21 +932,27 @@ export class EmployeeDataReviewsService {
       createdById: operator.id,
     };
     const changeType = this.nullableString(employee.changeType);
-    const closesCurrentEmployment = !isManualEmployment
-      || (isResignation && (!effectiveTo || effectiveTo >= today));
-    const employmentReferenceDate = isManualEmployment ? effectiveFrom : today;
+    const closesCurrentEmployment = !isManualEmployment || canCloseEmployment;
+    const employmentReferenceDate = isResignation && leaveDate ? leaveDate : isManualEmployment ? effectiveFrom : today;
     const currentEmployment = request.userId && shouldWriteEmployment && closesCurrentEmployment && !pendingArchiveEdit
       ? await tx.employmentRecord.findFirst({
         where: {
           userId,
           effectiveFrom: { lte: employmentReferenceDate },
           OR: [{ effectiveTo: null }, { effectiveTo: { gte: employmentReferenceDate } }],
+          ...(isResignation ? { AND: [approvedEmploymentSourceWhere] } : {}),
           employeeStatus: { in: [UserStatus.active, UserStatus.probation] },
         },
         orderBy: { effectiveFrom: 'desc' },
-        select: { id: true, effectiveFrom: true, effectiveTo: true },
+        select: { id: true, effectiveFrom: true, effectiveTo: true, leaveDate: true },
       })
       : null;
+    if (canCloseEmployment && currentEmployment?.leaveDate && leaveDate && currentEmployment.leaveDate < leaveDate) {
+      throw new ConflictException('原任职离职日期早于本次约定离职日期，请先核对原档案以免提前截断计薪');
+    }
+    if (canCloseEmployment && effectiveFrom > today && !currentEmployment) {
+      throw new ConflictException('约定离职日期超出当前有效任职，请先核对任职结束日期');
+    }
     let updatedSameDayEmployment = false;
     if (pendingEmployment) {
       const { employeeStatus: _status, employeeNo: _number, sourceRequestId: _source, sourceType: _type,
@@ -944,17 +973,17 @@ export class EmployeeDataReviewsService {
       });
       updatedSameDayEmployment = true;
     } else if (currentEmployment) {
-      const yesterday = new Date(employmentReferenceDate.getTime() - 86_400_000);
+      const previousEnd = isResignation && leaveDate ? leaveDate : new Date(employmentReferenceDate.getTime() - 86_400_000);
       if (effectiveFrom > today) {
         await tx.auditLog.create({ data: { userId: operator.id,
           action: 'schedule_employment_interval', entityType: 'employee_data_change_request', entityId: request.id,
           oldValue: { employmentId: currentEmployment.id, effectiveTo: currentEmployment.effectiveTo?.toISOString() ?? null },
-          newValue: { effectiveTo: yesterday.toISOString() },
+          newValue: { effectiveTo: previousEnd.toISOString() },
         } });
       }
       await tx.employmentRecord.update({
         where: { id: currentEmployment.id },
-        data: { effectiveTo: yesterday },
+        data: { effectiveTo: previousEnd },
       });
     }
     if (shouldWriteEmployment && !updatedSameDayEmployment) {
@@ -1220,7 +1249,7 @@ export class EmployeeDataReviewsService {
             requiresArrivalConfirmation: true, onboardingStatus: OnboardingStatus.pending_entry, profileReviewStatus: 'approved',
             archivedAt: null, cancelledAt: null, arrivalConfirmedAt: null } }] } } : {}),
           orderBy: { effectiveFrom: 'desc' },
-          take: 1,
+          take: directArchiveEdit ? 2 : 1,
           include: { directManager: { select: { name: true } } },
         },
       },
@@ -1228,7 +1257,10 @@ export class EmployeeDataReviewsService {
     if (!current) {
       throw new BadRequestException({ code: ERROR_CODE.NOT_FOUND, message: '员工不存在或已停用' });
     }
-    const employment = current.employmentHistory[0];
+    const newestEmployment = current.employmentHistory[0];
+    const today = shanghaiBusinessDate();
+    const employment = directArchiveEdit && newestEmployment?.changeType === 'resignation' && newestEmployment.effectiveFrom > today
+      ? selectEmploymentAt(current.employmentHistory, today).current : newestEmployment;
     const currentEmployee: Record<string, unknown> = {
       employeeNo: current.employeeNo,
       name: current.name,
@@ -1251,6 +1283,7 @@ export class EmployeeDataReviewsService {
       plannedRegularDate: directArchiveEdit ? current.plannedRegularDate ?? employment?.plannedRegularDate ?? null : current.plannedRegularDate,
       actualRegularDate: directArchiveEdit ? current.actualRegularDate ?? employment?.actualRegularDate ?? null : current.actualRegularDate,
       leaveDate: directArchiveEdit ? current.leaveDate ?? employment?.leaveDate ?? null : current.leaveDate,
+      lastWorkingDate: employment?.lastWorkingDate ?? null,
       probationMonths: employment?.probationMonths ?? null,
       employmentType: directArchiveEdit ? current.employmentType ?? employment?.employmentType ?? EmploymentType.full_time : current.employmentType,
       employeeStatus: directArchiveEdit ? current.status ?? employment?.employeeStatus ?? UserStatus.active : current.status,
