@@ -86,6 +86,14 @@
 
 ## 7. 开发和 Git 规则
 
+### 跨 AI 共用一条主线
+
+- 本机 Codex、WorkBuddy 等共用原 HRM 仓库，`main` 是唯一集成主线，`origin/main` 是其远端跟踪引用。并行任务使用原仓库登记的 Git worktree 和任务分支，不另行克隆、复制源码建库或另设主线。入口见[跨 AI 交接](docs/handover/README.md)。
+- 开工核对 `git rev-parse --path-format=absolute --git-common-dir` 与 `git worktree list`。工作树共享分支和历史，不自动同步工作文件。旧任务先只读核对主线，协调文件归属和基线后再开发。不得为单个工具修改共享 Git 配置、远端或其他任务的工作树。
+- 各任务只交付本分支的明确变更，由指定集成负责人统一核对和合入。主线合入不等于生产发布。
+
+### 操作检查
+
 1. 开始前运行 `git status --short --branch`，读取相关文件和近期提交。
 2. 用户明确要求在领先的 `main` 上修改时，直接在 `main` 做最小变更；否则按任务风险决定是否隔离。
 3. 不使用 `git reset --hard`、强制推送或会丢失未提交工作的命令。

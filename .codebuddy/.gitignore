@@ -1,0 +1,6 @@
+# Only the shared adapters belong in version control.
+/*
+!.gitignore
+!agents/
+!rules/
+!skills/
