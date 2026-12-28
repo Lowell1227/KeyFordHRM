@@ -5,7 +5,7 @@ import { PaginationDto } from '@/common/dto/pagination.dto';
 import { CreateTalentDto } from './dto/create-talent.dto';
 import { CreateTalentApplicationDto } from './dto/talent-recruitment.dto';
 import { TALENT_SOURCE_CHANNELS } from './talent.constants';
-import { RECRUITMENT_INTAKE_STATES } from './recruitment-intakes.types';
+import { RECRUITMENT_INTAKE_PENDING_REASONS, RECRUITMENT_INTAKE_STATES, type RecruitmentIntakePendingReason } from './recruitment-intakes.types';
 
 const trim = ({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value;
 export class RecruitmentIntakeCandidateDraftDto extends PartialType(CreateTalentDto) {}
@@ -21,6 +21,7 @@ export class RecruitmentIntakeQueryDto extends PaginationDto {
   @IsOptional() @IsIn(['current','deleted']) recordScope?: 'current'|'deleted';
   @IsOptional() @IsString() @MaxLength(100) keyword?: string;
   @IsOptional() @IsIn(RECRUITMENT_INTAKE_STATES) state?: string;
+  @IsOptional() @IsIn(RECRUITMENT_INTAKE_PENDING_REASONS) pendingReason?: RecruitmentIntakePendingReason;
   @IsOptional() @IsUUID() ownerId?: string;
   @IsOptional() @IsUUID() demandId?: string;
   @IsOptional() @IsUUID() postingId?: string;

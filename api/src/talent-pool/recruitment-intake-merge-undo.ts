@@ -5,7 +5,7 @@ import { sourceFingerprint } from './recruitment-postings.service';
 type Tx=Prisma.TransactionClient;
 const linkKeys=['state','candidateId','applicationId','associatedToId','closeReason','confirmRequestId','confirmFingerprint','confirmedById'] as const;
 type Before=Pick<RecruitmentIntake,typeof linkKeys[number]|'id'|'revision'>;
-export interface MergeUndoSnapshot {version:1;before:Before[];after:Before[];candidateId:string;candidateFingerprint:string;businessFingerprint:string;files:Array<{id:string;fingerprint:string}>;addedFileIds:string[];mergeRequestId:string}
+export interface MergeUndoSnapshot {version:1;before:Before[];after:Before[];candidateId:string;candidateFingerprint:string;businessFingerprint:string;files:Array<{id:string;fingerprint:string}>;addedFileIds:string[];mergeRequestId:string;archivesNewCandidate?:boolean;receiptFingerprint?:string}
 export interface MergeUndoPlan {event:RecruitmentIntakeEvent;snapshot:MergeUndoSnapshot;rows:RecruitmentIntake[]}
 export const intakeLinkBefore=(row:RecruitmentIntake):Before=>({id:row.id,revision:row.revision,...Object.fromEntries(linkKeys.map(key=>[key,row[key]]))} as Before);
 async function relatedBusiness(tx:Tx,candidateId:string){
@@ -16,12 +16,20 @@ async function relatedBusiness(tx:Tx,candidateId:string){
     tx.employeeDataChangeRequest.findMany({where:{talentCandidateId:candidateId},orderBy:{id:'asc'}}),
   ]);return {followUps,shares,interviews,onboarding};
 }
-export async function captureMergeUndo(tx:Tx,rows:RecruitmentIntake[],candidateId:string,requestId:string,fileIdsBefore:string[]):Promise<MergeUndoSnapshot>{
+async function candidateReceipts(tx:Tx,candidateId:string){
+  return tx.recruitmentIntake.findMany({where:{candidateId},select:{id:true},orderBy:{id:'asc'}});
+}
+export async function captureMergeUndo(tx:Tx,rows:RecruitmentIntake[],candidateId:string,requestId:string,fileIdsBefore:string[],archivesNewCandidate=false):Promise<MergeUndoSnapshot>{
   const candidate=await tx.talentCandidate.findUniqueOrThrow({where:{id:candidateId}}),files=await tx.talentResumeFile.findMany({where:{candidateId},orderBy:{id:'asc'}});
   const current=await tx.recruitmentIntake.findMany({where:{id:{in:rows.map(row=>row.id)}}});
-  return {version:1,before:rows.map(intakeLinkBefore),after:current.map(intakeLinkBefore),candidateId,candidateFingerprint:sourceFingerprint(candidate),businessFingerprint:sourceFingerprint(await relatedBusiness(tx,candidateId)),files:files.map(row=>({id:row.id,fingerprint:sourceFingerprint(row)})),addedFileIds:files.filter(row=>!fileIdsBefore.includes(row.id)).map(row=>row.id),mergeRequestId:requestId};
+  return {version:1,before:rows.map(intakeLinkBefore),after:current.map(intakeLinkBefore),candidateId,candidateFingerprint:sourceFingerprint(candidate),businessFingerprint:sourceFingerprint(await relatedBusiness(tx,candidateId)),files:files.map(row=>({id:row.id,fingerprint:sourceFingerprint(row)})),addedFileIds:files.filter(row=>!fileIdsBefore.includes(row.id)).map(row=>row.id),mergeRequestId:requestId,
+    receiptFingerprint:sourceFingerprint(await candidateReceipts(tx,candidateId)),...(archivesNewCandidate?{archivesNewCandidate:true}:{})};
 }
 const data=(value:Prisma.JsonValue)=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,Prisma.JsonValue>:{};
+export function hasUndoSnapshot(metadata:Prisma.JsonValue):boolean {
+  const snapshot=data(data(metadata).mergeUndo);
+  return snapshot.version===1;
+}
 async function legacySnapshot(tx:Tx,event:RecruitmentIntakeEvent,root:RecruitmentIntake):Promise<MergeUndoSnapshot|null>{
   const meta=data(event.metadata);
   if(!root.candidateId||!root.confirmRequestId||meta.followUpSourceIntakeId||meta.mode==='candidate_application')return null;
@@ -51,6 +59,7 @@ async function legacySnapshot(tx:Tx,event:RecruitmentIntakeEvent,root:Recruitmen
 export async function resolveMergeUndo(tx:Tx,id:string):Promise<MergeUndoPlan|null>{
   let root=await tx.recruitmentIntake.findUnique({where:{id}});if(!root)return null;
   if(root.associatedToId)root=await tx.recruitmentIntake.findUnique({where:{id:root.associatedToId}});if(!root)return null;
+  if(!root.candidateId||root.state!=='completed')return null;
   const event=await tx.recruitmentIntakeEvent.findFirst({where:{intakeId:root.id,action:{in:['merge_intakes','confirm_intake']}},orderBy:{revision:'desc'}});if(!event)return null;
   const raw=data(event.metadata).mergeUndo;
   const snapshot=raw&&typeof raw==='object'&&!Array.isArray(raw)&&raw.version===1?raw as unknown as MergeUndoSnapshot:await legacySnapshot(tx,event,root);
@@ -65,10 +74,18 @@ export async function assertMergeUndoSafe(tx:Tx,plan:MergeUndoPlan){
   const candidate=await tx.talentCandidate.findUnique({where:{id:snapshot.candidateId}});
   if(!candidate||candidate.deletedAt||candidate.convertedUserId||sourceFingerprint(candidate)!==snapshot.candidateFingerprint)throw new ConflictException('合并后人才资料已变更或转入员工档案，不能自动撤销；人才资料保持不变。');
   if(data(event.metadata).followUpSourceIntakeId)throw new ConflictException('本次入库已承接跟进安排，不能自动撤销；请先核对跟进。');
-  if(sourceFingerprint(await relatedBusiness(tx,snapshot.candidateId))!==snapshot.businessFingerprint)throw new ConflictException('合并后跟进、分享、面试或入职记录已变更，不能自动撤销；请先核对后续业务。');
-  const downstream=await tx.talentApplication.count({where:{candidateId:snapshot.candidateId,OR:[{createdAt:{gte:event.createdAt}},{updatedAt:{gte:event.createdAt}}]}});
+  const business=await relatedBusiness(tx,snapshot.candidateId);
+  if(sourceFingerprint(business)!==snapshot.businessFingerprint || (snapshot.archivesNewCandidate&&Object.values(business).some(items=>items.length)))throw new ConflictException('入库后已有跟进、分享、面试或入职记录，不能自动撤销。请先核对后续业务。');
+  const downstream=await tx.talentApplication.count({where:{candidateId:snapshot.candidateId,...(snapshot.archivesNewCandidate?{}:{OR:[{createdAt:{gte:event.createdAt}},{updatedAt:{gte:event.createdAt}}]})}});
   const onboard=await tx.employeeDataChangeRequest.count({where:{talentCandidateId:snapshot.candidateId,createdAt:{gte:event.createdAt}}});
   if(downstream||onboard)throw new ConflictException('合并后已办理应聘或入职，不能自动撤销；请先核对后续业务。');
   const files=await tx.talentResumeFile.findMany({where:{candidateId:snapshot.candidateId},orderBy:{id:'asc'}});
   if(sourceFingerprint(files.map(row=>({id:row.id,fingerprint:sourceFingerprint(row)})))!==sourceFingerprint(snapshot.files))throw new ConflictException('合并后人才附件已变化，不能自动撤销；请先核对附件。');
+  const receipts=await candidateReceipts(tx,snapshot.candidateId);
+  const moved= snapshot.receiptFingerprint ? sourceFingerprint(receipts)!==snapshot.receiptFingerprint
+    : !!(snapshot.addedFileIds.length && await tx.recruitmentIntakeEvent.findFirst({where:{id:{not:event.id},createdAt:{gte:event.createdAt},
+      action:{in:['merge_intakes','confirm_intake']},metadata:{path:['candidateId'],equals:snapshot.candidateId}},select:{id:true}}));
+  if(moved)throw new ConflictException('入库后该人才的关联收件已变化，不能自动撤销。请先核对后续资料。');
+  if(snapshot.archivesNewCandidate&&(receipts.some(receipt=>!rows.some(row=>row.id===receipt.id))||files.length!==snapshot.addedFileIds.length))
+    throw new ConflictException('该人才已有其他收件或附件，不能自动撤销。请先核对后续资料。');
 }
