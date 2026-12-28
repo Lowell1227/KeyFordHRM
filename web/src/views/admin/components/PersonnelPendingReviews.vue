@@ -46,6 +46,8 @@ const employeeTotal = ref(0);
 const employeePage = ref(1);
 const employeePageSize = ref(10);
 const employeeLoading = ref(false);
+const employeeLoadError = ref('');
+let employeeLoadGeneration = 0;
 const selectedEmployees = ref<EmployeeDataReview[]>([]);
 const employeeRejectReasons = new Map<string, string>();
 const departmentItems = ref<DepartmentChangeRequest[]>([]);
@@ -249,14 +251,22 @@ function departmentChangeSummary(row: DepartmentChangeRequest): string {
 
 async function loadEmployeeReviews() {
   if (!props.canReviewEmployee) return;
+  const generation = ++employeeLoadGeneration;
   employeeLoading.value = true;
+  employeeLoadError.value = '';
   try {
     const result = await employeeArchivesApi.listReviews({ status: 'pending', page: employeePage.value, pageSize: employeePageSize.value });
+    if (generation !== employeeLoadGeneration) return;
     employeeItems.value = result.items;
     employeeTotal.value = result.total;
     selectedEmployees.value = [];
+  } catch {
+    if (generation !== employeeLoadGeneration) return;
+    employeeItems.value = [];
+    selectedEmployees.value = [];
+    employeeLoadError.value = '待审核列表读取失败，请重试。';
   } finally {
-    employeeLoading.value = false;
+    if (generation === employeeLoadGeneration) employeeLoading.value = false;
   }
 }
 
@@ -572,6 +582,9 @@ onMounted(async () => {
 
     <div v-if="showEmployeeReviews" class="review-workspace review-category-section">
       <h4 v-if="activeCategory === 'all'" class="review-category-heading">员工档案 <span>{{ employeeTotal }}</span></h4>
+      <el-alert v-if="employeeLoadError" :title="employeeLoadError" type="error" :closable="false" role="alert">
+        <el-button link type="primary" :loading="employeeLoading" @click="loadEmployeeReviews">重试加载</el-button>
+      </el-alert>
       <div v-if="selectedEmployees.length" class="review-batchbar">
         <span>已选择 <strong>{{ selectedEmployees.length }}</strong> 项</span>
         <el-button :loading="employeeLoading" @click="rejectSelectedEmployees">批量退回</el-button>
