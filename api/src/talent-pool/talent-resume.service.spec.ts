@@ -38,6 +38,45 @@ describe('resume PDF upload guard', () => {
     await expect(validateResumeFile(file(widget, 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
   });
 
+  const pageLink = (address: string, catalog?: string, extraAction = '') => file(resumePdfFixture({
+    catalog,
+    annotation: '<< /Type /Annot /Subtype /Link /Rect [0 0 36 36] /A << /S /URI /URI (' + address + ') ' + extraAction + ' >> >>',
+  }), 'synthetic.pdf', 'application/pdf');
+
+  it.each(['applicant.name@example.invalid', 'https://example.invalid/portfolio\\r'])(
+    'keeps the narrowly allowed page link form %p', async (address) => {
+      await expect(validateResumeFile(pageLink(address))).resolves.toMatchObject({ extension: 'pdf' });
+    },
+  );
+
+  it.each([
+    'portfolios/current',
+    '//example.invalid/portfolio',
+    'file:///private/portfolio.pdf',
+    'data:text/plain,placeholder',
+    'applicant%40example.invalid',
+    'applicant@example.invalid?subject=example',
+    'applicant@example.invalid\\r',
+    'https://example.invalid/port\\rfolio',
+    'https://example.invalid/portfolio\\r\\n',
+    'https://user@example.invalid/portfolio\\r',
+  ])('continues to reject ambiguous and unsafe page link forms %p', async (address) => {
+    await expect(validateResumeFile(pageLink(address))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('keeps a page email link when the form dictionary has no fields', async () => {
+    const input = pageLink('applicant@example.invalid', '/AcroForm << /Fields [] >>');
+    await expect(validateResumeFile(input)).resolves.toMatchObject({ extension: 'pdf' });
+  });
+
+  it('rejects bare email links with a document base URI or another action chained to the link', async () => {
+    const address = 'applicant@example.invalid';
+    await expect(validateResumeFile(pageLink(address, '/URI << /Base (https://example.invalid/) >>')))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(validateResumeFile(pageLink(address, undefined, '/Next << /S /Named /N /NextPage >>')))
+      .rejects.toMatchObject({ status: 400 });
+  });
+
   it('rejects marker-like data outside an image payload and broken cross references', async () => {
     await expect(validateResumeFile(file(resumePdfFixture({ comment: '/JS ' }), 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
     const broken = Buffer.from(resumePdfFixture().toString('latin1').replace(/startxref\n\d+/, 'startxref\n10'), 'latin1');
