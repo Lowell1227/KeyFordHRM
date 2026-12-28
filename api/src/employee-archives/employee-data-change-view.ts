@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { shanghaiBusinessDate } from './employment-timeline';
+import { resignationDateWarningResolved } from './resignation-date-review-warning';
 
 export function canReadEmployeeApplication(request: { sourceSystem: string | null; createdById: string }, operatorId?: string) {
   return request.sourceSystem !== 'archive_assistant_pilot' || (!!operatorId && request.createdById === operatorId);
@@ -67,7 +68,8 @@ function sanitizeJson(value: unknown): unknown {
   for (const [key, item] of Object.entries(source)) {
     if (SENSITIVE_PROFILE_KEYS.has(key)) continue;
     if (key === 'changedFields') continue;
-    result[key] = sanitizeJson(item);
+    result[key] = sanitizeJson(key === 'validationWarnings' && Array.isArray(item)
+      ? item.filter(warning => !resignationDateWarningResolved(source, warning)) : item);
   }
   const changedFields = [...new Set([
     ...(Array.isArray(source.changedFields) ? source.changedFields.filter(field => SAFE_CHANGED_FIELDS.has(field)) : []),

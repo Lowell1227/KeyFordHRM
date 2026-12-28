@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { selectEmploymentAt, shanghaiBusinessDate } from './employment-timeline';
+import { resignationDateWarningResolved } from './resignation-date-review-warning';
 
 type RecordValue = Record<string, any>;
 export type ArchiveIssueKind = 'conflict' | 'identity' | 'missing' | 'invalid_date' | 'review';
@@ -81,6 +82,7 @@ export function archiveIssueStates(request: RecordValue, user: RecordValue | nul
   if (!Array.isArray(request.validationWarnings)) return [];
   const proposal = object(request.proposedValue), result: Array<{ issue: ArchiveIssue; warningIndex: number; warningSourceDigest: string }> = [];
   request.validationWarnings.forEach((raw: unknown, warningIndex: number) => {
+    if (resignationDateWarningResolved(request, raw)) return;
     const warning = object(raw); if (typeof warning.field !== 'string' || typeof warning.message !== 'string') return;
     const field = warning.field, key = field.split('.').at(-1)!, draft = !request.userId && request.recordStatus === 'draft';
     const draftMissing = request.sourceSystem === 'roster_reconcile_20261030' && ['employeeStatus', 'employmentType', 'profile'].includes(field);
