@@ -1,25 +1,70 @@
 import { ConfigService } from '@nestjs/config';
 import JSZip from 'jszip';
 import * as CFB from 'cfb';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { TalentResumeService, validateResumeFile } from './talent-resume.service';
 import { RESUME_LIMITS, ResumeClientError } from './talent-resume-client';
 import type { AuthUser } from '@/common/types/auth.types';
+import { resumePdfFixture } from '../../test/support/resume-pdf-fixture';
 
 const hr = { id: 'synthetic-recruiter', sysRole: 'employee', hrCapabilities: ['recruitment_edit'], loginMode: 'formal', authVersion: 0 } as AuthUser;
 const png = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63606060000000040001f61738550000000049454e44ae426082', 'hex');
 const file = (buffer: Buffer = png, originalname = '虚构简历.png', mimetype = 'image/png') => ({ buffer, size: buffer.length, originalname, mimetype }) as Express.Multer.File;
-function pdfWithImage(suffix = '') {
-  const jpeg = Buffer.from('ffd8ffef00062f4a53e3ffd9', 'hex');
-  return file(Buffer.concat([
-    Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /XObject /Subtype /Image /Filter /DCTDecode /Length 12 >>\nstream\n'),
-    jpeg,
-    Buffer.from('\nendstream\nendobj\n' + suffix + '\n%%EOF\n'),
-  ]), 'synthetic.pdf', 'application/pdf');
+function pdfWithImage(catalog = '', jpeg = 'ffd8ffef00062f4a5320ffd9') {
+  return file(resumePdfFixture({ catalog, image: Buffer.from(jpeg, 'hex') }), 'synthetic.pdf', 'application/pdf');
 }
 
 describe('resume PDF upload guard', () => {
-  it('accepts the JPEG bytes /JS followed by a non-delimiter', async () => {
+  it('accepts a complete /JS-looking sequence inside the verified JPEG stream', async () => {
     await expect(validateResumeFile(pdfWithImage())).resolves.toMatchObject({ extension: 'pdf' });
+  });
+
+  it('accepts the previous JPEG high-byte suffix regression', async () => {
+    await expect(validateResumeFile(pdfWithImage('', 'ffd8ffef00062f4a53e3ffd9'))).resolves.toMatchObject({ extension: 'pdf' });
+  });
+
+  it('accepts a static destination to a page of the same PDF', async () => {
+    await expect(validateResumeFile(pdfWithImage('/OpenAction [3 0 R /FitH null]'))).resolves.toMatchObject({ extension: 'pdf' });
+  });
+
+  it('keeps a normal clickable link and rejects an action on a form widget', async () => {
+    const action = '/Rect [0 0 36 36] /A << /S /URI /URI (https://example.invalid/) >>';
+    const link = resumePdfFixture({ annotation: '<< /Type /Annot /Subtype /Link ' + action + ' >>' });
+    const widget = resumePdfFixture({ annotation: '<< /Type /Annot /Subtype /Widget ' + action + ' >>' });
+    await expect(validateResumeFile(file(link, 'synthetic.pdf'))).resolves.toMatchObject({ extension: 'pdf' });
+    await expect(validateResumeFile(file(widget, 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects marker-like data outside an image payload and broken cross references', async () => {
+    await expect(validateResumeFile(file(resumePdfFixture({ comment: '/JS ' }), 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
+    const broken = Buffer.from(resumePdfFixture().toString('latin1').replace(/startxref\n\d+/, 'startxref\n10'), 'latin1');
+    await expect(validateResumeFile(file(broken, 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects a real PDF action in a compressed object and an encrypted PDF', async () => {
+    const temporary = mkdtempSync(join(tmpdir(), 'hrm-pdf-fixture-'));
+    const source = join(temporary, 'source.pdf');
+    const packed = join(temporary, 'packed.pdf');
+    const encrypted = join(temporary, 'encrypted.pdf');
+    try {
+      writeFileSync(source, pdfWithImage('/OpenAction << /S /JavaScript /JS (placeholder) >>', 'ffd8ffef00062f4a53e3ffd9').buffer);
+      execFileSync('qpdf', ['--object-streams=generate', source, packed], { stdio: 'pipe', timeout: 5000 });
+      const compressed = readFileSync(packed);
+      expect(compressed.includes(Buffer.from('/JavaScript'))).toBe(false);
+      await expect(validateResumeFile(file(compressed, 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
+      writeFileSync(source, resumePdfFixture());
+      execFileSync('qpdf', ['--encrypt', '', 'fixture-owner-password', '256', '--', source, encrypted], { stdio: 'pipe', timeout: 5000 });
+      await expect(validateResumeFile(file(readFileSync(encrypted), 'synthetic.pdf'))).rejects.toMatchObject({ status: 400 });
+    } finally {
+      for (const path of [source, packed, encrypted]) {
+        try { unlinkSync(path); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      }
+      rmdirSync(temporary);
+    }
   });
 
   it.each([
@@ -30,13 +75,17 @@ describe('resume PDF upload guard', () => {
     '/JS#',
     '/J#53 (placeholder)',
     '/#4a#53 (placeholder)',
-    '/Open#41ction 1 0 R',
+    '/Open#41ction << /S /URI /URI (https://example.invalid/) >>',
+    '/OpenAction [4 0 R /FitH null]',
+    '/A << /S /GoToR /F (fictional.pdf) /D [0 /Fit] >>',
+    '/AA << /O << /S /Launch >> >>',
+    '/Names << /EmbeddedFiles << >> >>',
     '/Launch 1 0 R',
     '/JavaScript 1 0 R',
     '/EmbeddedFile 1 0 R',
     '/Encrypt 1 0 R',
   ])('still rejects a restricted PDF name in the same file: %p', async (entry) => {
-    const input = pdfWithImage('2 0 obj\n<< ' + entry + ' >>\nendobj\n');
+    const input = pdfWithImage(entry);
     await expect(validateResumeFile(input)).rejects.toMatchObject({ status: 400 });
   });
 });
@@ -210,7 +259,7 @@ describe('TalentResumeService (no persistence / external calls)', () => {
 
   it('identifies PDF and JPEG content rather than trusting an arbitrary MIME header', async () => {
     enabled = true;
-    await service.parse(file(Buffer.from('%PDF-1.4\nsynthetic\n%%EOF\n'), 'resume.pdf', 'image/png'), hr);
+    await service.parse(file(resumePdfFixture(), 'resume.pdf', 'image/png'), hr);
     const jpeg = Buffer.from('ffd8ffc0000b080001000101011100ffda0008010100003f0000ffd9', 'hex');
     await service.parse(file(Buffer.concat([jpeg.subarray(0, -2), Buffer.alloc(8), jpeg.subarray(-2)]), 'resume.jpeg', 'application/octet-stream'), hr);
     expect(client.parse.mock.calls.map(call => call[0].mimeType)).toEqual(['application/pdf', 'image/jpeg']);
