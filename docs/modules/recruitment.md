@@ -17,4 +17,4 @@
 
 [应聘列表读取续修](../acceptance/2026-12-21-talent-portfolio-upload-release.md#同日应聘列表读取续修) 已上线。打开或关闭人才详情不重复读取列表，实际查询条件更改和业务办理成功触发有效刷新；取消过期读取，网络临时故障单次自动重试，持续失败标识可用的上次列表并提供重试。
 
-[PDF 简历校验修复](../acceptance/2026-12-25-resume-pdf-validation-release.md) 已上线。保留短 `/JS` 完整名称和转义标记的拦截，加上 JPEG 字节误判回归。单份实测原件完成保存、回读和识别。历史材料批量导入尚待单独批准。
+[PDF 结构校验](../acceptance/2026-12-28-resume-pdf-structure-release.md) 已上线。由 PDF 对象和图像流校验解决字节误判，继续拦截脚本、加密和外部表单动作。12 份原件离线回归 10 份通过、2 份拦截。历史材料批量导入尚待单独批准。[前次原件上传和识别验收](../acceptance/2026-12-25-resume-pdf-validation-release.md)。
