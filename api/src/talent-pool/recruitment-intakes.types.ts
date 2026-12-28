@@ -1,6 +1,8 @@
 /** HTTP contract: dates are ISO strings; raw sources/files are recruitment-editor-only. */
 export const RECRUITMENT_INTAKE_STATES = ['awaiting_resume', 'pending_review', 'needs_material', 'completed', 'closed'] as const;
 export type RecruitmentIntakeState = typeof RECRUITMENT_INTAKE_STATES[number];
+export const RECRUITMENT_INTAKE_PENDING_REASONS = ['missing_phone', 'portfolio_review', 'missing_attachment', 'identity_review', 'awaiting_resume'] as const;
+export type RecruitmentIntakePendingReason = typeof RECRUITMENT_INTAKE_PENDING_REASONS[number];
 export interface RecruitmentSourceEventView {
   id: string; action: string; revision: number; actorName: string | null; reason: string | null; createdAt: string;
   metadata?: Record<string, unknown>; snapshot?: Record<string, unknown>;
@@ -17,6 +19,8 @@ export interface RecruitmentIntakeFileView {
 export interface RecruitmentIntakeView {
   filingCheck?:import('./recruitment-intake-matching').FilingCheck;
   mergeRecord?:boolean;
+  undoKind?: 'filing' | 'merge';
+  pendingReason?: RecruitmentIntakePendingReason | null;
   candidateName?:string|null; receiptCount?:number; duplicateCount?:number;
   candidateMatches?:Array<{id:string;name:string;reason:'phone'|'email'}>;
   deletedAt: string|null;
