@@ -65,11 +65,9 @@ test('long pending reviews scroll to pagination and recover after a failed page 
       const url=new URL(route.request().url());if(url.searchParams.get('page')==='2'&&fail){fail=false;return route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({code:503,message:'虚构分页暂时失败'})});}return route.continue();
     });
     const failed=page.waitForResponse(r=>r.url().includes('/employee-archives/reviews/list?')&&r.status()===503);await pageTwo.click();await failed;
-    await expect(page.getByText('虚构分页暂时失败',{exact:false})).toBeVisible();
-    const refreshed=page.waitForResponse(r=>r.url().includes('/employee-archives/reviews/list?')&&new URL(r.url()).searchParams.get('page')==='1'&&r.status()===200);
-    await page.getByRole('button',{name:'刷新',exact:true}).click();await refreshed;
-    await pager.scrollIntoViewIfNeeded();const pageTwoLoaded=page.waitForResponse(r=>r.url().includes('/employee-archives/reviews/list?')&&new URL(r.url()).searchParams.get('page')==='2'&&r.status()===200);
-    await pageTwo.click();const response=await pageTwoLoaded;const data=(await response.json()).data;expect(data.page).toBe(2);expect(data.items.length).toBeGreaterThan(0);
+    await expect(page.getByText('待审核列表读取失败，请重试。',{exact:true})).toBeVisible();
+    const pageTwoLoaded=page.waitForResponse(r=>r.url().includes('/employee-archives/reviews/list?')&&new URL(r.url()).searchParams.get('page')==='2'&&r.status()===200);
+    await page.getByRole('button',{name:'重试加载',exact:true}).click();const response=await pageTwoLoaded;const data=(await response.json()).data;expect(data.page).toBe(2);expect(data.items.length).toBeGreaterThan(0);
     const own=data.items.find((row:any)=>row.employeeName.includes(f.prefix));expect(own).toBeTruthy();
     const visibleRows=workspace.locator((page.viewportSize()?.width??0)>768?'.desktop-result-table':'.mobile-result-list');await expect(visibleRows).toContainText(own.employeeName);
     await pager.scrollIntoViewIfNeeded();await expect(pager).toBeInViewport({ratio:0.8});
