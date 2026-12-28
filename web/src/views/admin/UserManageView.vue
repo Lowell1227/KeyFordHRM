@@ -3409,6 +3409,16 @@ onBeforeUnmount(() => {
 
 .person-settings__role-tip { width: 100%; margin: 4px 0 0; }
 .user-manage-view :deep(.pending-review-workspace) { margin-top: 0; padding: 0; border: 0; border-radius: 0; }
+@media (min-width: 769px) {
+  .user-manage-view :deep(.pending-review-workspace) {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+  }
+}
 .application-detail-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .approved-summary { margin: 18px 0 12px; cursor: pointer; color: var(--el-color-primary); font-weight: 600; }
 .application-detail-summary > span { color: var(--el-text-color-secondary); font-size: 13px; }
