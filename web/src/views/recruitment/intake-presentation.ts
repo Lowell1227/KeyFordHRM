@@ -1,11 +1,26 @@
 import type { TalentCandidateInput } from '@/types/talent.types';
 import { talentSalaryYuan } from '@/utils/talent-salary';
-import type { IntakeEvent, PostingFields, RecruitmentIntake } from '@/types/recruitment-intake.types';
+import type { IntakeEvent, IntakePendingReason, IntakeUndoKind, PostingFields, RecruitmentIntake } from '@/types/recruitment-intake.types';
 import { formatInterviewTime } from '@/views/talent/interview-time';
 
 export const INTAKE_STATE_LABELS = {
   awaiting_resume: '待收简历', pending_review: '待核对', needs_material: '待补资料', completed: '已入库', closed: '已关闭',
 };
+export const INTAKE_PENDING_REASON_LABELS: Record<IntakePendingReason, string> = {
+  missing_phone: '缺手机号',
+  portfolio_review: '核对作品集归属',
+  missing_attachment: '缺少附件',
+  identity_review: '核对身份',
+  awaiting_resume: '等待简历',
+};
+export const INTAKE_UNDO_LABELS: Record<IntakeUndoKind, string> = {
+  filing: '撤销入库',
+  merge: '撤销合并',
+};
+export function intakeUndoKind(row: RecruitmentIntake): IntakeUndoKind | null {
+  if (row.deletedAt || row.materialExpiredAt) return null;
+  return row.undoKind || (row.mergeRecord ? 'merge' : null);
+}
 export const INTAKE_PARSE_LABELS: Record<string, string> = {
   idle: '未解析', pending: '等待解析', processing: '解析中', succeeded: '解析完成', failed: '解析失败', timed_out: '解析超时',
 };
@@ -135,7 +150,11 @@ export function validatePosting(value: PostingFields): Record<string, string> {
   if ((value.verifiedIdentity && !value.evidence?.trim()) || (value.evidence?.length || 0) > 2000) errors.evidence = '核实身份须填写依据（最多2000字）';
   return errors;
 }
-export function intakeEventLabel(action: string): string {
+export function intakeEventLabel(action: string, metadata?: IntakeEvent['metadata']): string {
+  if (metadata?.receiptCount === 1) {
+    if (action === 'undo_merge') return '撤销入库，恢复原收件';
+    if (action === 'merge_intakes') return '归入已有人才';
+  }
   return ({undo_merge:'撤销本次合并，恢复原投递',undo_merge_source:'从误合并中恢复本次投递', merge_intakes:'多次投递合并入库',merge_intake:'归入同一人才，保留本次投递',extract_mail_attachment:'从原邮件提取附件',expire_intake_material:'按保留规则清理收件材料',delete_intake:'删除收件',restore_intake:'恢复收件',create_intake: '登记收件', update_intake: '保存核对资料', close_intake: '关闭收件', associate_intake: '关联原待收简历', upload_intake_file: '补充简历附件',
     start_intake_parse: '开始解析', finish_intake_parse: '解析完成', fail_intake_parse: '解析未完成', confirm_intake: '确认入库',
     create_posting: '登记外部职位', update_posting: '修改职位归属', remap_posting: '更换职位归属', receive_mail_intake: '收到邮件简历', associate_intake_source: '关联邮件来源' } as Record<string, string>)[action] || '资料更新';
