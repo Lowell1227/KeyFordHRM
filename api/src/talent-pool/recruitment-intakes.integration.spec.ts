@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import {resumePdfFixture} from '../../test/support/resume-pdf-fixture';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -39,7 +40,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   };
   let serial=0;
   const candidate=()=>({name:'Synthetic intake candidate',phone:`199${String(++serial).padStart(8,'0')}`,sourceChannel:'referral'});
-  const pdf=()=>({originalname:'fictional.pdf',mimetype:'application/pdf',buffer:Buffer.from('%PDF-1.4\nSynthetic resume\n%%EOF'),size:Buffer.byteLength('%PDF-1.4\nSynthetic resume\n%%EOF')} as Express.Multer.File);
+  const pdf=()=>{const buffer=resumePdfFixture();return {originalname:'fictional.pdf',mimetype:'application/pdf',buffer,size:buffer.length} as Express.Multer.File;};
   beforeAll(async()=>{
     container=await new PostgreSqlContainer('postgres:15-alpine').withDatabase('hrm_resume_intake_owned_test').withStartupTimeout(60000).start();
     const databaseUrl=container.getConnectionUri(),url=new URL(databaseUrl);
@@ -242,7 +243,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     const receipts:Array<{id:string;revision:number}>=[];
     for(let n=0;n<5;n++){
       const row=await manual({candidateDraft:identity,positionName:`Synthetic role ${n}`});
-      const file=pdf();file.originalname=`renamed-${n}.pdf`;if(n>1){file.buffer=Buffer.from(`%PDF-1.4\nSynthetic history ${n}\n%%EOF`);file.size=file.buffer.length;}
+      const file=pdf();file.originalname=`renamed-${n}.pdf`;if(n>1){file.buffer=resumePdfFixture({comment:'Synthetic history '+n});file.size=file.buffer.length;}
       receipts.push(await intakes.upload(row.id,row.revision,file,editor));
     }
     const body={requestId:randomUUID(),existingCandidateId:target.candidateId,samePersonConfirmed:true,intakes:receipts.map(row=>({id:row.id,expectedRevision:row.revision}))};
@@ -771,7 +772,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
     expect(observed).toBe(true);expect(writerResult.okay).toBe(true);expect(confirmResult.okay).toBe(true);
   });
   it('allows a13MiB manual resume to preview and enter talent records but rejects over20MiB and keeps batch10MiB',async()=>{
-    const make=(size:number)=>{const buffer=Buffer.alloc(size,32);buffer.write('%PDF-1.4\n');buffer.write('\n%%EOF',size-6);return{originalname:'fictional-large.pdf',mimetype:'application/pdf',buffer,size} as Express.Multer.File;};
+    const make=(size:number)=>{const buffer=resumePdfFixture({size});return{originalname:'fictional-large.pdf',mimetype:'application/pdf',buffer,size} as Express.Multer.File;};
     const row=await manual(),large=make(13*1024*1024),saved=await intakes.upload(row.id,row.revision,large,editor);expect(saved.files[0].fileSize).toBe(large.size);
     expect((await intakes.file(row.id,saved.files[0].id,editor)).getStream()).toBeDefined();const entered=await intakes.confirm(row.id,{expectedRevision:saved.revision,requestId:randomUUID(),mode:'candidate_only',candidate:candidate()},editor);expect(await db.talentResumeFile.count({where:{candidateId:entered.candidateId!,fileSize:large.size}})).toBe(1);
     const pending=await manual();await expect(intakes.upload(pending.id,pending.revision,make(20*1024*1024+1),editor)).rejects.toMatchObject({status:400});
@@ -789,7 +790,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   it('reserves extraction admission before awaiting the capacity check',async()=>{
     const gateway=mailbox as any,key='manual20-admission',date=new Date('2037-01-02T00:00:00Z');
     const row=await db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:key,messageId:randomUUID(),sourcePartId:'body',receivedAt:date}});
-    const bytes=Buffer.from('%PDF-1.4\nfictional\n%%EOF');
+    const bytes=resumePdfFixture();
     gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({sourceKey:key,readAttachment:async()=>({id:'2',fileName:'fictional.pdf',mimeType:'application/pdf',bytes})});
     let release!:()=>void,entered!:()=>void;const ready=new Promise<void>(resolve=>entered=resolve),gate=new Promise<void>(resolve=>release=resolve),usage=intakeStorageQuota.materialUsage;
     const spy=jest.spyOn(intakeStorageQuota,'materialUsage').mockImplementationOnce(async client=>{entered();await gate;return usage(client);});
@@ -799,7 +800,7 @@ describe('resume intake isolated PostgreSQL and HTTP',()=>{
   });
   it('extracts a selected part onto the same intake with source/revision/role guards and idempotent binding',async()=>{
     const original={key:'manual20-source',id:'manual20-message',receivedAt:new Date('2037-01-02T00:00:00Z')},gateway=mailbox as any;let scope=original.key;
-    const bytes=Buffer.alloc(13*1024*1024,32);bytes.write('%PDF-1.4\n');bytes.write('\n%%EOF',bytes.length-6);
+    const bytes=resumePdfFixture({size:13*1024*1024});
     const selected={id:'recruitment-mail',sourceKey:scope,stateId:'manual20',listAttachments:jest.fn(async()=>[{id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf'}]),readAttachment:jest.fn(async()=>({id:'2',fileName:'portfolio.pdf',mimeType:'application/pdf',bytes}))};
     gateway.sourceForKey=()=>({mailboxId:'recruitment-mail'});gateway.select=()=>({...selected,sourceKey:scope});
     const seed=()=>db.recruitmentIntake.create({data:{transport:'email',state:'needs_material',createdById:editor.id,ownerId:editor.id,mailboxKey:original.key,messageId:randomUUID(),sourcePartId:'body',receivedAt:original.receivedAt,issues:['file_too_large']}});

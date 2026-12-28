@@ -23,6 +23,9 @@ jobs:
         working-directory: ./api
         run: npm ci
 
+      - name: Install PDF structure validator
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf util-linux
+
       - name: Run Layer A E2E
         working-directory: ./api
         run: npm run test:e2e
@@ -70,6 +73,9 @@ jobs:
       - name: Install API dependencies
         working-directory: ./api
         run: npm ci
+
+      - name: Install PDF structure validator
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qpdf util-linux
 
       # StorageService checks its bucket at startup. Keep this service on the
       # disposable GitHub runner, with per-job credentials and no host volume.

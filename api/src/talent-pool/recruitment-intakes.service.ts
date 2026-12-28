@@ -780,7 +780,10 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
           let issue=unit.issue;
           if(unit.attachment&&!issue) {
             const file=this.multer(unit.attachment);
-            try {await validateResumeFile(file);}catch{issue='unsupported_attachment';}
+            try {await validateResumeFile(file);}catch(error){
+              if(error instanceof ServiceUnavailableException)throw error;
+              issue='unsupported_attachment';
+            }
             if(!issue)stored=await this.storage.uploadIntakeFile(file,page.mailboxKey);
           }
           const outcome=await this.db.$transaction(async tx=>{
@@ -889,7 +892,10 @@ export class RecruitmentIntakesService implements OnModuleDestroy {
         const item:{unit:typeof unit;stored?:StoredFileMeta}={unit};prepared.push(item);
         if(unit.attachment&&!unit.issue) {
           const file=this.multer(unit.attachment);
-          try{await validateResumeFile(file);}catch{unit.issue='unsupported_attachment';unit.state='needs_material';}
+          try{await validateResumeFile(file);}catch(error){
+            if(error instanceof ServiceUnavailableException)throw error;
+            unit.issue='unsupported_attachment';unit.state='needs_material';
+          }
           if(!unit.issue)item.stored=await this.storage.uploadIntakeFile(file,page.mailboxKey);
         }
       }

@@ -228,6 +228,30 @@ export function acquireFixedPreviewFixture(workspace, baseURL) {
   }
 }
 
+function previewApiImageWithPdfTools(image) {
+  const available = docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+    '--entrypoint', 'sh', image, '-c', 'if command -v qpdf >/dev/null && command -v prlimit >/dev/null; then echo yes; else echo no; fi']).trim();
+  if (available === 'yes') return image;
+  if (available !== 'no' || !/^sha256:[a-f0-9]{64}$/.test(image)) throw new Error('Cannot verify preview PDF tools');
+  const config = JSON.parse(docker(['image', 'inspect', image]))[0].Config;
+  const user = config.User || 'root';
+  if (!/^[a-zA-Z0-9_-]+(?::[a-zA-Z0-9_-]+)?$/.test(user)) throw new Error('Cannot preserve preview API image user');
+  const digest = image.slice(7, 19);
+  const base = 'hrm-preview-api-pdf-base:' + digest;
+  const target = 'hrm-preview-api-pdf:' + digest;
+  if (!docker(['image', 'ls', '--quiet', target]).trim()) {
+    docker(['image', 'tag', image, base]);
+    docker(['build', '--pull=false', '-t', target, '-'], [
+      'FROM ' + base, 'USER root',
+      'RUN apt-get update -y && apt-get install -y --no-install-recommends qpdf util-linux && rm -rf /var/lib/apt/lists/*',
+      'USER ' + user, '',
+    ].join('\n'));
+  }
+  docker(['run', '--rm', '--pull', 'never', '--network', 'none', '--read-only',
+    '--entrypoint', 'sh', target, '-c', 'qpdf --version && prlimit --version']);
+  return target;
+}
+
 // The entrypoint and recruitment wrapper both hold the shared lock for this operation.
 export async function startPreviewUnderLock() {
   const before = productionIds();
@@ -303,7 +327,8 @@ export async function startPreviewUnderLock() {
       if (!mount) throw new Error(`Missing existing ${service} dependencies volume`);
       env[`PREVIEW_${service.toUpperCase()}_MODULES`] = mount.Name;
     }
-    env[`PREVIEW_${service.toUpperCase()}_IMAGE`] = containers[service].Image;
+    env[`PREVIEW_${service.toUpperCase()}_IMAGE`] = service === 'api'
+      ? previewApiImageWithPdfTools(containers.api.Image) : containers[service].Image;
   }
   validatePreviewConfig(env);
   if (Object.values(env).some((value) => typeof value !== 'string' || /[\r\n]/.test(value))) throw new Error('Invalid environment value');
