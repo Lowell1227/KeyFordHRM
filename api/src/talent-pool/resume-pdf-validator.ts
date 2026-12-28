@@ -58,7 +58,26 @@ function dereference(objects: PdfDict, value: unknown): unknown {
   return typeof value === 'string' && /^\d+ \d+ R$/.test(value) ? dict(objects['obj:' + value])?.value : value;
 }
 
-function clickableLinks(objects: PdfDict, pages: Set<string>) {
+function isClickableAddress(address: string, allowBareEmail: boolean): boolean {
+  // Some exporters leave one carriage return at the very end of an absolute web link.
+  if (address.endsWith('\r') && /^https?:\/\/[^/\\?#]/i.test(address) && !address.includes('\\')) {
+    address = address.slice(0, -1);
+  }
+  if (!address || /[\x00-\x20\x7f-\x9f]/.test(address)) return false;
+  // A bare email attached to a page link must be a single ASCII token, with no
+  // document base URI, path separators, percent escapes or action parameters.
+  if (allowBareEmail && address.length <= 254 &&
+      /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}$/.test(address)) return true;
+
+  try {
+    const url = new URL(address);
+    return ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function clickableLinks(objects: PdfDict, pages: Set<string>, allowBareEmail: boolean) {
   const links = new Set<PdfDict>();
   const actions = new Set<PdfDict>();
   for (const page of pages) {
@@ -74,20 +93,16 @@ function clickableLinks(objects: PdfDict, pages: Set<string>) {
       if (typeof encoded !== 'string') continue;
       const address = encoded.startsWith('u:') ? encoded.slice(2)
         : /^b:(?:[0-9a-f]{2})+$/i.test(encoded) ? Buffer.from(encoded.slice(2), 'hex').toString('latin1') : '';
-      if (!address || /[\x00-\x20\x7f-\x9f]/.test(address)) continue;
-      try {
-        const url = new URL(address);
-        if (!['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) || url.username || url.password) continue;
-        links.add(link);
-        actions.add(action);
-      } catch { /* Malformed addresses are not ordinary clickable links. */ }
+      if (!isClickableAddress(address, allowBareEmail)) continue;
+      links.add(link);
+      actions.add(action);
     }
   }
   return { links, actions };
 }
 
-function containsRestrictedStructure(objects: PdfDict, pages: Set<string>, allowedOpen: PdfDict | undefined): boolean {
-  const { links, actions } = clickableLinks(objects, pages);
+function containsRestrictedStructure(objects: PdfDict, pages: Set<string>, catalog: PdfDict): boolean {
+  const { links, actions } = clickableLinks(objects, pages, !hasOwn(catalog, '/URI'));
   const values = Object.values(objects);
   while (values.length) {
     const value = values.pop();
@@ -105,7 +120,7 @@ function containsRestrictedStructure(objects: PdfDict, pages: Set<string>, allow
     if (record['/S'] === '/URI' && !actions.has(record)) return true;
     if (dict(dereference(objects, record['/A']))?.['/S'] === '/URI' && !links.has(record)) return true;
     for (const [key, item] of Object.entries(record)) {
-      if (ACTIVE_NAMES.has(key) || (key === '/OpenAction' && record !== allowedOpen)) return true;
+      if (ACTIVE_NAMES.has(key) || (key === '/OpenAction' && record !== catalog)) return true;
       values.push(item);
     }
   }
@@ -226,7 +241,7 @@ export async function hasSafeResumePdfStructure(buffer: Buffer): Promise<boolean
     }
     const open = hasOwn(catalog, '/OpenAction');
     if (open && !isInternalDestination(catalog['/OpenAction'], pages)) return false;
-    if (containsRestrictedStructure(objects, pages, open ? catalog : undefined)) return false;
+    if (containsRestrictedStructure(objects, pages, catalog)) return false;
 
     const hits = restrictedNameHits(buffer.toString('latin1'));
     const openHits = hits.filter(hit => hit.name === '/OpenAction');
